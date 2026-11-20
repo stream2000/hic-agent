@@ -70,7 +70,7 @@ def trace_outputs(receipt, compiled, bindings, store):
                 items.extend(earlier(run).get(oid, ()))
         return list({(i['name'], i['origin'], i['revision']): i for i in items}.values())
 
-    receipt['object_basis'] = {oid: items for oid in inputs.keys() | own.keys() if (items := basis(oid))}
+    receipt['object_basis'] = {oid: items for oid in sorted(inputs.keys() | own.keys()) if (items := basis(oid))}
     for row in receipt['outputs']:
         if 'object_id' in row:
             row['supporting_definitions'] = basis(row['object_id'])

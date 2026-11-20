@@ -734,7 +734,7 @@ def _expand(library, query, base, errors, bind_parameter, default_parameter=None
                 if _optional(child["inputs"][slot]):
                     child_bind[slot] = []  # one error, not another for every step reading it
                     child_empty[slot] = {"where": where + ".bind." + slot, "how": f"include {alias_path} ({name}) does not bind {slot}"}
-            for slot in original.get("bind", {}).keys() - child["inputs"].keys():
+            for slot in sorted(original.get("bind", {}).keys() - child["inputs"].keys()):  # B23: sorted, errors are user-visible
                 errors.append({"where": where + ".bind." + slot, "what": "unknown include input"})
             notes[prefix + original["as"]] = {"include": name, "params": {k: how.get(k, "default") for k in declared}}
             child_origins = {k: _origin(refs[k], origins) if k in supplied else
@@ -2627,7 +2627,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     # D95: a call sets only runtime slots of the measures this template computes (measure_schema.check_call)
     from .measure_schema import check_call
     errors.extend(check_call(library, query, supplied, profile))
-    for name in supplied.keys() & fixed.keys():
+    for name in [n for n in supplied if n in fixed]:  # B23: request (supplied) order
         if supplied[name] != fixed[name]:
             errors.append({"where": "params." + name, "what": "fixed by the flow", "fixed": fixed[name],
                            "got": supplied[name]})
@@ -2767,7 +2767,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     measure_names = measure_registry(library)
     from .depth_rule import SEEDS, retired_hint
     rule_params = list(query.get("depth_rule") or {})
-    for name in supplied.keys() - declarations.keys() - dotted.keys():
+    for name in [n for n in supplied if n not in declarations and n not in dotted]:  # B23: request (supplied) order
         if name in measure_names:
             # a measure name given as a parameter (library_qc=[] to leave the quantity out of a composition)
             composed = str(query.get("name", "")).startswith("composed-")
@@ -2791,7 +2791,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
         issue("params." + name, "unknown query parameter",
               hint=f"{name} is not a parameter of this pipeline; " + (f"did you mean {', '.join(close)}? " if close else '')
                    + f"parameters you can give: {', '.join(declarations)}. Leave out values you do not need.")
-    for name in accept - library.checks.keys() - ENGINE_CHECKS:
+    for name in sorted(accept - library.checks.keys() - ENGINE_CHECKS):  # B23: sorted
         issue("accept", "unknown check", got=name)
     invalid = set()
     # The generated log-bin rule can read range and switch defaults declared after the scale.
@@ -3020,7 +3020,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     step_names = {s["id"] for s in steps}
     # A provided object may replace one named output of a step (step.output), e.g. the expected
     # table of contact_decay; the step itself is then dropped if nothing else uses it.
-    for name in replacements.keys() - step_names:
+    for name in sorted(replacements.keys() - step_names):  # B23: sorted
         if name.rpartition(".")[0] in step_names:
             continue
         issue("inputs." + replacements[name] + ".replaces", "unknown replaced step", got=name)
@@ -3383,7 +3383,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
                 without[slot] = sorted({p for r in dropped for p in lost(r).get("params", [])})
         if without:
             step["without"] = without
-        for slot in incoming.keys() - spec["inputs"].keys() - {CONVERTED}:
+        for slot in [s for s in incoming if s not in spec["inputs"] and s != CONVERTED]:  # B23: binding order
             issue(where + ".in." + slot, "unknown operator slot")
         for slot in [s for s in spec["inputs"] if s not in incoming]:
             if _optional(_slot(spec["inputs"][slot])):
@@ -3475,7 +3475,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
                            + f"); put each object in one role only. The selection comes from {origin(refs)}; change these parameters so that the selections do not overlap.")
         raw_params = step["params"]
         actual = replace_parameters(raw_params, values)
-        for name in actual.keys() - spec.get("params", {}).keys():
+        for name in [n for n in actual if n not in spec.get("params", {})]:  # B23: step params order
             # Scripts may omit parameter type declarations; params always holds actual values.
             if "operator" in step or step.get("parameters"):
                 issue(where + ".params." + name, "unknown operator parameter")
@@ -3598,7 +3598,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
         for slot, binding in incoming.items():
             if slot == CONVERTED:
                 continue
-            for kind in set().union(*(types.get(ref, set()) for ref in input_refs(binding))):
+            for kind in sorted(set().union(*(types.get(ref, set()) for ref in input_refs(binding)))):  # B23: sorted; sets the order of scheduled checks
                 for name in library.types.get(kind, {}).get("combine_checks", []):
                     if name not in spec.get("combine_checks", [name]):
                         continue
