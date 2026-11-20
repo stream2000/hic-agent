@@ -1,0 +1,72 @@
+site_name: HiCAgent
+docs_dir: docs
+use_directory_urls: false
+nav:
+  - Home: index.md
+  - Design:
+      - The problem: design/problem.md
+      - Goals and claims: design/claims.md
+      - Asset layers: design/asset-layers.md
+      - Design principles: design/principles.md
+      - Relation to existing practice: design/existing-practice.md
+      - Datasets and queries: design/datasets-and-queries.md
+      - One analysis, step by step: design/one-analysis.md
+      - Check semantics: design/checks.md
+      - Contribution: design/contribution.md
+      - Related tools: design/related-tools.md
+      - Design decisions: design/decisions.md
+      - Roadmap: design/roadmap.md
+  - Method:
+      - Engine overview: method/engine-overview.md
+      - Compile and execute: method/compile-and-execute.md
+      - Provenance and reproducibility: method/provenance-and-reproducibility.md
+  - Guides:
+      - Writing assets:
+          - How the library is built: guides/assets/index.md
+          - Rules for assets and engine changes: guides/assets/authoring-standard.md
+          - Write your own asset set: guides/assets/write-a-set.md
+          - Writing operators: guides/assets/operators.md
+          - Measures and question templates: guides/assets/measures-and-queries.md
+          - Attaching checks: guides/assets/checks.md
+          - Latent failures: guides/assets/latent-failures.md
+          - Checklists: guides/assets/checklist.md
+          - Pitfalls and guards: guides/assets/pitfalls.md
+          - Promotion: guides/assets/promotion.md
+      - Writing these docs: guides/contributing-docs.md
+  - Library:
+      - Catalogue: queries/index.md
+      - Time course endpoints: queries/time-course-endpoints.md
+      - Structure change and recovery: queries/structure-change-recovery.md
+      - Treatment and factor comparison: queries/treatment-factor-comparison.md
+      - Boundary multifactor enrichment: queries/custardpy-boundary-multifactor.md
+      - Compartment-stratified domains: queries/custardpy-compartment-domains.md
+      - Reference DRF segments: queries/custardpy-reference-drf.md
+      - Glossary: queries/glossary.md
+  - Evaluation:
+      - What evaluation must read out: evaluation/index.md
+      - Paired design: evaluation/paired-design.md
+      - Metrics: evaluation/metrics.md
+      - Reference answers and tolerances: evaluation/gold-and-tolerance.md
+      - Judging: evaluation/judging.md
+      - Run environment and isolation: evaluation/environment-and-isolation.md
+      - Short trap questions: evaluation/trap-questions.md
+      - Long chains: evaluation/long-chains.md
+      - Verify questions: evaluation/verify-questions.md
+      - Checklist: evaluation/checklist.md
+      - Known limitations: evaluation/limitations.md
+      - Open questions: evaluation/open-questions.md
+  - Reference:
+      - Index: reference/index.md
+      - MCP tools and Python interface: reference/operations.md
+      - Measure parameters: reference/measure-parameters.md
+      - Juicer .hic input: reference/hic-input.md
+      - Query format: reference/query-format.md
+      - Operators: reference/operators.md
+      - Checks: reference/checks.md
+      - Library layout: reference/library-layout.md
+      - Data and workspace: reference/data-and-workspace.md
+      - Delivery and save: reference/delivery-and-save.md
+      - Tests and environment: reference/tests-and-env.md
+      - Testing: TESTING.md
+  - Release notes:
+      - 0.1.0: release/0.1.0.md

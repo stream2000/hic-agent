@@ -1,0 +1,42 @@
+objects:
+  reference_set:
+  - b
+  tracks:
+  - a
+identities:
+  a:
+    facts:
+      condition:
+        value: Control
+        source: declared
+  b:
+    facts:
+      called_on:
+        value:
+        - sample: T1
+          condition: Treatment
+        source: declared
+params:
+  reference_condition: Control
+replay:
+  b:
+    facts:
+      called_on:
+        value:
+        - sample: C1
+          condition: Control
+        source: declared
+twin:
+  b:
+    facts:
+      derivation:
+        value:
+          method: another_caller
+        source: declared
+      called_on:
+        value:
+        - sample: C1
+          condition: Control
+        source: declared
+hint: 'Remove reference_set and rerun; control boundaries will be called on reference_samples'
+replay_action: omit reference_set and use newly called control boundaries

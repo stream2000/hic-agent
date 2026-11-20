@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hicagent"
+dynamic = ["version"]
+description = "Verified Hi-C analysis queries for agents: an engine that finds, plans and runs registered analyses with provenance"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{name = "stream2000"}]
+requires-python = ">=3.12"
+# Dependencies come from environment.yml (Conda; exact tested set in environment.lock.txt), not from pip.
+# Install editable (`pip install -e .`) inside that environment: the asset library is the assets/ submodule.
+
+[project.urls]
+Homepage = "https://github.com/stream2000/hic-agent"
+Source = "https://github.com/stream2000/hic-agent"
+Issues = "https://github.com/stream2000/hic-agent/issues"
+
+[tool.setuptools]
+py-modules = ["hicagent_config"]
+
+[tool.setuptools.dynamic]
+version = {attr = "hicagent.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/core", "tests/e2e"]
+pythonpath = ["src", "."]
+addopts = "-ra --strict-markers"
+markers = ["full: e2e cases that run only with `tier.sh e2e --full` (the five other shipped queries, fresh-workspace identity)"]
+timeout = 300

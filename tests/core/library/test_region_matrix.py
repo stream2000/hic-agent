@@ -1,0 +1,147 @@
+"""cooler_region_matrix (core group C01): the pixel table of a region pair of a cooler is cooler's own selector, the
+same rows as a .hic dump would give (stored upper triangle), and oe divides by the cis expected of the same matrix."""
+import cooler
+import numpy as np
+import pandas as pd
+import pytest
+
+from hicagent.schema import StepContext, StepInput
+import importlib
+import json
+import sys
+import types
+from pathlib import Path
+
+CORE = Path(__file__).resolve().parents[3] / 'assets/sets/core'
+
+
+def operator_module(name):
+    """sets/core/operators/<name>.py as a module (tests/helpers/library.py still points at the flat assets layout)."""
+    package = 'core_set_operators'
+    if package not in sys.modules:
+        parent = types.ModuleType(package)
+        parent.__path__ = [str(CORE / 'operators')]
+        sys.modules[package] = parent
+    return importlib.import_module(package + '.' + name)
+
+region_matrix = operator_module('cooler_region_matrix').run
+expected = operator_module('expected').run
+
+
+def make_cool(path):
+    bins = pd.DataFrame([(c, i * 10000, (i + 1) * 10000) for c in ['chr1', 'chr2'] for i in range(40)], columns=['chrom', 'start', 'end'])
+    rng = np.random.default_rng(3)
+    pairs = [(i, j, int(rng.poisson(200 / (1 + j - i)))) for i in range(80) for j in range(i, 80)]
+    pixels = pd.DataFrame(pairs, columns=['bin1_id', 'bin2_id', 'count']).query('count > 0')
+    cooler.create_cooler(str(path), bins, pixels, ordered=True)
+    cooler.balance_cooler(cooler.Cooler(str(path)), ignore_diags=2, store=True)
+    return path
+
+
+def step(tmp_path, name, path, facts):
+    return StepInput(name, 'matrix' if name.startswith('mat') else 'expected_table', path, None, facts)
+
+
+def run(tmp_path, path, exp=None, **params):
+    ctx = StepContext(tmp_path / 'staging', tmp_path / 'tmp', 1, {})
+    matrix = step(tmp_path, 'mat-a', path, {'sample': 'a', 'binning': {'bin_size': 10000}})
+    params = {'region2': None, 'resolution': 10000, 'normalization': 'weight', 'values': 'observed', **params}
+    result = region_matrix(ctx, {'matrix': [matrix], 'expected': [exp] if exp else []}, params)
+    return pd.read_csv(result.files['pixels'], sep='\t', float_precision='round_trip'), result
+
+
+def test_pixels_are_coolers_upper_triangle_raw_or_balanced_and_oe_divides_by_the_same_matrix_expected(tmp_path):
+    path = make_cool(tmp_path / 'a.cool')
+    clr = cooler.Cooler(str(path))
+    for norm, balance, column in (('NONE', False, 'count'), ('weight', True, 'balanced')):
+        table, result = run(tmp_path / norm, path, region='chr1:50,000-200000', region2='chr1:150000-300000', normalization=norm)
+        direct = clr.matrix(balance=balance, as_pixels=True, join=True).fetch('chr1:50000-200000', 'chr1:150000-300000')
+        assert list(table.columns) == ['chrom1', 'start1', 'end1', 'chrom2', 'start2', 'end2', 'value']
+        assert (table.start1 <= table.start2).all() and len(table) == len(direct)
+        np.testing.assert_array_equal(table.value.to_numpy(), direct[column].to_numpy(dtype=float))
+        assert result.facts['pixels']['normalization'] == norm
+    ctx = StepContext(tmp_path / 'exp', tmp_path / 'exptmp', 1, {})
+    out = expected(ctx, {'matrix': [step(tmp_path, 'mat-a', path, {'sample': 'a'})]},
+                   dict(contact_type='cis', view='chrom', chroms=[], weight='weight', ignore_diags=0, smooth=False,
+                        aggregate_smoothed=True, smooth_sigma=0.1, intra_only=True, chunksize=10000000))
+    exp = StepInput('exp-a', 'expected_table', out.files['expected'], None, out.facts['expected'])
+    oe, _ = run(tmp_path / 'oe', path, exp, region='chr2', values='oe')
+    obs, _ = run(tmp_path / 'obs', path, region='chr2')
+    avg = pd.read_parquet(out.files['expected']).query("region1 == 'chr2'").set_index('dist')['balanced.avg']
+    want = obs.value.to_numpy() / avg.reindex((obs.start2 - obs.start1) // 10000).to_numpy()
+    np.testing.assert_allclose(oe.value.to_numpy(), want, equal_nan=True)
+    assert np.isnan(oe.value[obs.start1 == obs.start2]).all()    # the masked diagonals have no expected
+    # the chromosome spelled without chr reads the same pixels (the library's alias rule)
+    bare, _ = run(tmp_path / 'bare', path, region='1:50,000-200000', region2='1:150000-300000')
+    spelled, _ = run(tmp_path / 'spelled', path, region='chr1:50,000-200000', region2='chr1:150000-300000')
+    assert bare.equals(spelled) and (bare.chrom1 == 'chr1').all()
+    with pytest.raises(ValueError, match='bin size'):
+        run(tmp_path / 'res', path, region='chr1', resolution=5000)
+    with pytest.raises(ValueError, match='one chromosome'):
+        run(tmp_path / 'trans', path, exp, region='chr1', region2='chr2', values='oe')
+
+
+def test_pearson_is_the_correlation_of_the_rows_of_the_chromosomes_oe_and_the_region_selects_entries(tmp_path):
+    """values=pearson (Lieberman-Aiden 2009): rows of the whole chromosome's balanced observed over its cis expected, correlated
+    pairwise-complete (masked entries missing); the region only picks the entries written. Direct: pandas corr of the dense matrix."""
+    path = make_cool(tmp_path / 'a.cool')
+    clr = cooler.Cooler(str(path))
+    ctx = StepContext(tmp_path / 'exp', tmp_path / 'exptmp', 1, {})
+    out = expected(ctx, {'matrix': [step(tmp_path, 'mat-a', path, {'sample': 'a'})]},
+                   dict(contact_type='cis', view='chrom', chroms=[], weight='weight', ignore_diags=0, smooth=False,
+                        aggregate_smoothed=True, smooth_sigma=0.1, intra_only=True, chunksize=10000000))
+    exp = StepInput('exp-a', 'expected_table', out.files['expected'], None, out.facts['expected'])
+    a = clr.matrix(balance='weight').fetch('chr2')
+    avg = pd.read_parquet(out.files['expected']).query("region1 == 'chr2'").set_index('dist')['balanced.avg']
+    n = a.shape[0]
+    e = np.full(n, np.nan)
+    e[avg.index.to_numpy()] = avg.to_numpy()
+    i, j = np.indices((n, n))
+    want = pd.DataFrame(a / e[np.abs(i - j)]).corr(min_periods=3).to_numpy()
+    whole, result = run(tmp_path / 'whole', path, exp, region='chr2', values='pearson')
+    got = np.full((n, n), np.nan)
+    got[(whole.start1 // 10000) % n, (whole.start2 // 10000) % n] = whole.value
+    iu = np.triu_indices(n)
+    finite = np.isfinite(want[iu])
+    assert len(whole) == int(finite.sum()) and (whole.start1 <= whole.start2).all()
+    np.testing.assert_allclose(got[iu][finite], want[iu][finite], atol=1e-12)
+    assert whole.value.between(-1, 1).all() and np.allclose(whole.value[whole.start1 == whole.start2], 1.0)
+    # a region keeps the rows of the whole chromosome: its entries are the whole map's entries
+    part, _ = run(tmp_path / 'part', path, exp, region='chr2:100000-300000', values='pearson')
+    key = ['start1', 'start2']
+    merged = part.merge(whole, on=key, suffixes=('_p', '_w'))
+    assert len(merged) == len(part) > 0
+    np.testing.assert_allclose(merged.value_p.to_numpy(), merged.value_w.to_numpy(), atol=1e-12)   # the same entries; the sums run over other row blocks (last bits)
+    with pytest.raises(ValueError):
+        run(tmp_path / 'trans', path, exp, region='chr1', region2='chr2', values='pearson')
+
+
+def test_pearson_is_refused_unless_the_caller_is_a_correlation_map_measure(tmp_path, capsys):
+    """A contact-map measure (contact_map, contact_map_ratio) with map_values=pearson used to deliver a correlation map under a contact map's
+    id. The map operators refuse it unless map_kind=correlation, which only the two correlation fragments set; the message names them."""
+    maps = operator_module('condition_region_maps').run
+    ctx = StepContext(tmp_path / 'staging', tmp_path / 'tmp', 1, {})
+    with pytest.raises(ValueError, match='contact_correlation_map_juicer'):
+        maps(ctx, {}, {'values': 'pearson'})
+    with pytest.raises(ValueError, match='contact_correlation_map_juicer'):
+        maps(ctx, {}, {'values': 'pearson', 'map_kind': 'contact'})
+    hic = operator_module('hic_region_matrix')
+    facts = {'sample': 's', 'reference': {'chroms': [['chr1', 1000000]]}, 'resolutions': [100000], 'normalizations': ['SCALE']}
+    job = tmp_path / 'job.json'
+    job.write_text(json.dumps({'inputs': {'hic': [{'facts': facts}]}, 'tmp': str(tmp_path), 'output_dir': str(tmp_path / 'out'),
+                               'params': {'resolution': 100000, 'normalization': 'SCALE', 'values': 'pearson', 'region': 'chr1', 'region2': None}}))
+    with pytest.raises(SystemExit):
+        hic.main(str(job))
+    assert 'contact_correlation_map' in capsys.readouterr().err
+
+
+def test_only_the_correlation_fragments_set_map_kind_correlation():
+    import yaml
+    def steps(name):
+        return {s['id']: s for s in yaml.safe_load((CORE / 'fragments' / name / 'fragment.yaml').read_text())['steps']}
+    for name, ids in (('correlation-maps', ['maps']), ('correlation-maps-juicer', ['hic', 'maps'])):
+        for i in ids:
+            assert steps(name)[i]['params']['map_kind'] == 'correlation' and steps(name)[i]['params']['values'] == 'pearson'
+    for name in ('region-maps',):
+        for step in steps(name).values():
+            assert 'map_kind' not in step['params'] and step['params'].get('values') != 'pearson'

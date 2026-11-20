@@ -1,0 +1,95 @@
+format: 1
+kind: query
+name: boundary-summary
+question: Test fixture for saved summaries, provenance checks and foreach receipts.
+parameters:
+  reference_condition:
+    type: condition
+  conditions:
+    type: list[condition]
+  reference_samples:
+    type: list[sample]
+  bin_size:
+    type: int
+  window:
+    type: int
+    default: 500000
+  bins_per_decade:
+    type: int
+    default: 10
+inputs:
+  matrices:
+    type: matrix
+    select:
+      conditions:
+      - $reference_condition
+      - $conditions
+      bin_size: $bin_size
+  reference_matrices:
+    type: matrix
+    select:
+      samples: $reference_samples
+      bin_size: $bin_size
+  reference_set:
+    type: boundary_set
+    count:
+      min: 1
+      max: 1
+    replaces: ref.boundaries
+steps:
+- id: insulation
+  operator: insulation
+  in:
+    matrix: matrices
+  for_each: matrices
+  params:
+    window: $window
+- include: boundary-call
+  as: ref
+  bind:
+    matrices: reference_matrices
+  params:
+    samples: $reference_samples
+    bin_size: $bin_size
+    chroms: []
+    window: $window
+- id: report
+  script: summary.py
+  in:
+    reference_set: ref.boundaries
+    tracks: insulation
+  inputs:
+    reference_set:
+      type: boundary_set
+      count:
+        min: 1
+        max: 1
+    tracks:
+      type: insulation_track
+      count:
+        min: 1
+  outputs:
+    summary:
+      type: feature_summary_table
+  parameters:
+    reference_condition:
+      type: condition
+    bins_per_decade:
+      type: int
+  params:
+    reference_condition: $reference_condition
+    bins_per_decade: $bins_per_decade
+  checks:
+  - check: refset_provenance
+    'on':
+    - reference_set
+    - tracks
+  method:
+    does: Count boundaries in a summary table.
+    reference:
+      source: test fixture
+    limits: Engine contract fixture only.
+outputs:
+  summary:
+    type: feature_summary_table
+    from: report.summary

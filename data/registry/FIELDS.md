@@ -1,0 +1,81 @@
+# Registering a dataset
+
+No dataset ships with HiCAgent: register your own. A dataset is one YAML file in the registry directory (`registry`
+in the configuration, `HICAGENT_REGISTRY`, or `--registry`); its name is the file name without the extension. People
+who know the data write it once, before asking questions, and update it only when the data change. The engine reads it
+directly and never edits it.
+
+## A minimal registration
+
+Two control and two treated samples, each one mcool:
+
+```yaml
+assembly: hg38                       # the reference assembly of the coordinates
+species: Homo sapiens
+samples:
+  C1:
+    condition: Control
+    replicate: 1
+    files:
+      mcool:
+        path: /data/hic/ctrl_rep1.mcool
+        size: 1234567890             # bytes
+        mtime_ns: 1731000000000000000
+        sha256: 3f5c…                 # 64 hex digits of the whole file
+        resolutions:
+          25000:
+            chromsizes: {chr1: 248956422, chr2: 242193529}   # every chromosome of that resolution
+            weight_columns: [weight]
+  C2: {condition: Control, replicate: 2, files: {mcool: {…}}}
+  T1: {condition: Treatment, replicate: 1, files: {mcool: {…}}}
+  T2: {condition: Treatment, replicate: 2, files: {mcool: {…}}}
+conditions:
+  Control: {aliases: [untreated, WT]}
+  Treatment: {aliases: [knockdown]}
+defaults:
+  reference_condition: Control
+```
+
+The file facts can be filled from the files themselves:
+
+```python
+import cooler, yaml
+from pathlib import Path
+from hicagent.schema import sha256_file
+
+def mcool_record(path):
+    path = Path(path)
+    resolutions = {}
+    for uri in cooler.fileops.list_coolers(str(path)):
+        c = cooler.Cooler(f"{path}::{uri}")
+        resolutions[int(c.binsize)] = {"chromsizes": {str(k): int(v) for k, v in c.chromsizes.items()},
+                                       "weight_columns": [col for col in c.bins().columns if col == "weight"]}
+    stat = path.stat()
+    return {"path": str(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+            "sha256": sha256_file(path), "resolutions": resolutions}
+```
+
+## Fields
+
+| Field | Meaning |
+| --- | --- |
+| `assembly`, `species`, `coordinate_system` | The reference assembly, the species, and the coordinate convention (zero-based, half-open) |
+| `samples.<name>.condition` | The experimental condition. Give every sample a condition, or none (then each sample stands for itself). |
+| `samples.<name>.replicate` | The replicate number; `null` when the sample is not a numbered replicate. Required. |
+| `samples.<name>.paired_control` | Optional: the control sample this one was paired with in the experiment. Per-sample changes then use the pair; per-condition changes use the whole control group. |
+| `samples.<name>.files.mcool` | A cooler/mcool: whole-file `path`, `size`, `mtime_ns`, `sha256`; `resolutions.<bp>` with `chromsizes` and `weight_columns` (optionally `weight_attributes`, the balancing settings cooler stores). With one `.cool` per resolution, each `resolutions.<bp>` has its own `path`, `size`, `mtime_ns`, `sha256`. |
+| `samples.<name>.files.hic` | A Juicer `.hic`: `path`, `size`, `mtime_ns`, `sha256`, `resolutions` (a list of bin sizes), `chromsizes`, `normalizations` (the vectors the file holds, for example `[KR, SCALE, VC, VC_SQRT]`). How it is read: `docs/reference/hic-input.md`. |
+| `samples.<name>.files.juicer_dense` | Juicer dense intra-chromosomal matrices: `normalization`, optional `what` (`observed`), and `resolutions.<bp>` with `chromsizes` and `files.<chrom>` records (`path`, `size`, `mtime_ns`, `sha256`). |
+| `samples.<name>.files.features` | Optional annotation files the dataset brings, by role (`tad`, `loop`), each a file record; registered calls are used where a measure can read them. |
+| `samples.<name>.alignment_stats` | Optional mapping and pairing reports (pairtools stats, Juicer `inter.txt`, HiC-Pro `.mpairstat`, CustardPy `mapping_stats.txt`), as a file record or a list. |
+| `samples.<name>.batch` | Optional sequencing or library batch, one value or a list. |
+| `samples.<name>.perturbation_target`, `perturbation_agent` | Optional: what was perturbed (gene symbols, `[none]` for a control) and with what; `perturbation_target_evidence` records where it comes from. |
+| `samples.<name>.<time field>`, top-level `time_axis` | Optional time axis: `time_axis: {field: treatment_duration_hours, unit: h}` names the sample field that holds each sample's time. Only samples with a value lie on the axis. |
+| `conditions.<name>` | `aliases` used in requests, and optionally `members` (which may overlap other groups). Without `conditions`, each sample's `condition` is used without aliases. |
+| `defaults` | Defaults for template parameters, by name: `reference_condition`, `bin_size`, `exclude_samples`, `chroms`, …; `accept: [<check>]` accepts a check for this dataset. A caller's value always wins, and the plan says where each value came from. |
+| `external_sets.<name>` | Preregistered external files (peaks, sites, tracks); the declaration format is on `describe(names=["external_sets"])`. |
+
+A matrix is made from the first format that has the asked resolution, in the order mcool, juicer_dense, hic. Every
+file the engine reads must have its `sha256`. At compile the engine compares each used file's size and modification
+time with the registration, and refuses to start when they differ. Other fields (where the data came from, how the
+files were made) are records for people; the engine does not read them.

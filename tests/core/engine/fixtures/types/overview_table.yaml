@@ -1,0 +1,10 @@
+description: wide overview table, one row per condition, assembled from metric tables
+  sharing one grouping record
+storage: parquet + result/overview generic tables and conclusions.json
+prefix: ovw
+identity_fields:
+- groups
+- reference_condition
+- sources
+- scope
+combine_checks: []

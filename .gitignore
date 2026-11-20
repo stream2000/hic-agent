@@ -1,0 +1,28 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+# tool state directories
+.codex/
+.agents/
+.aws/
+# local scratch
+scratch/
+.idea/
+*.research.lock
+
+# Generated matrices and reference caches
+*.cool
+*.mcool
+*.h5
+*.hdf5
+*.parquet
+*.npz
+.conda/
+.venv/
+.env
+
+# synthetic test fixtures are small and must be versioned (lead 2026-11-11)
+!tests/fixtures/synth/*.cool
+!tests/fixtures/synth/*.mcool
+!tests/fixtures/synth/*.parquet

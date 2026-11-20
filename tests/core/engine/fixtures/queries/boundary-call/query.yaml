@@ -1,0 +1,58 @@
+format: 1
+kind: query
+name: boundary-call
+title: Call sample boundaries
+question: Calculate insulation and call boundaries for each sample.
+questions:
+- Call boundaries for selected samples.
+use_when: Sample boundary calls are needed.
+avoid_when: Condition comparisons are needed.
+requires: []
+inputs:
+  matrices:
+    type: matrix
+    count:
+      min: 1
+    select:
+      samples: $samples
+      bin_size: $bin_size
+parameters:
+  samples:
+    type: list[sample]
+  bin_size:
+    type: int
+    suggest: shared_bin_sizes
+  chroms:
+    type: list[string]
+    default_from: assembly.autosomes
+  window:
+    type: int
+    default: 500000
+  threshold:
+    type:
+    - string
+    - float
+    default: Li
+steps:
+- id: insulation
+  operator: insulation
+  in:
+  - matrices
+  for_each: matrices
+  params:
+    window: $window
+    chroms: $chroms
+- id: boundaries
+  operator: call_boundaries
+  in:
+    track: insulation
+  for_each: insulation
+  params:
+    window: $window
+    threshold: $threshold
+outputs:
+  boundaries:
+    type: boundary_set
+    from: boundaries
+limits:
+- Calls each sample independently.

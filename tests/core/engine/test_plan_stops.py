@@ -1,0 +1,207 @@
+"""C-COMP-4: a plan computes what was asked and stops in the quantity's own words when the inputs do not meet its needs.
+
+The depth rule is asked only of measures that declare one and agrees with the registry; a named measure is computed or
+stops saying what to give; a composition without a default control still computes what needs none. The notes-verbs
+check is a `render.py --check` rule (library self-check), not a test here. Synthetic toy registry."""
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.helpers.engine import one_sample, render_module, toy_workspace
+
+
+from tests.helpers.library import SET  # the library tree: core + lab + the test set
+QUERIES = ('compartment-stratified-domains', 'boundary-multifactor-enrichment', 'reference-drf-segments',
+           'time-course-endpoints', 'structure-change-recovery', 'treatment-factor-comparison')
+
+
+_render = render_module
+
+
+# the engine names no parameter of any reading: each verdict declares which parameters hold what (depth_rule.KINDS);
+# these toy names are not any shipped measure's
+SECOND_BASELINE = {'kind': 'second_baseline', 'baseline': 'first_cond', 'compared': 'later_cond', 'when': 'later_on',
+                   'what': 'the first condition {baseline} against the later one {compared}'}
+ORDERED = {'kind': 'ordered_steps', 'order': 'series'}
+
+
+def _rule(monkeypatch, depths, values, sources=None, asked=None):
+    from hicagent import depth_rule
+    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c: {s: depths[s] for s in samples})
+    query = {'depth_rule': {'loop_depth_seeds': {'loop_strength': {'sensitive': False}, 'loop_count_change': {'sensitive': True}}}}
+    values = {'reference_condition': 'C', 'bin_size': 10000, 'chroms': ['chr1'], 'depth_seeds': [0],
+              'loop_depth_seeds': [0], **({'measures': asked} if asked else {}), **values}
+    groups = {'C': ['c1', 'c2'], 'T': ['t1', 't2']}
+    plan = depth_rule.depth_plan(query, None, None, values, dict(sources or {}), groups)
+    return plan['loop_depth_seeds'], values['loop_depth_seeds']
+
+
+def test_same_depth_runs_with_three_seeds_only_when_depths_are_not_covered_and_a_measure_is_sensitive(monkeypatch):
+    covered = {'c1': 100, 'c2': 200, 't1': 150, 't2': 120}      # within 2.0x covers cross up to 1.67x
+    apart = {'c1': 100, 'c2': 110, 't1': 300, 't2': 280}       # cross 3.0x, within 1.1x
+    p, seeds = _rule(monkeypatch, covered, {})
+    assert seeds == [] and p['covered'] and p['measures']['loop_count_change']['reads'] == 'full depth'
+    p, seeds = _rule(monkeypatch, apart, {})
+    assert seeds == [0, 1, 2] and not p['covered']
+    assert {m: (x['sensitive'], x['reads'], x['branch']) for m, x in p['measures'].items()} == {
+        'loop_strength': (False, 'full depth', 'main'), 'loop_count_change': (True, 'same depth', 'depth')}
+    # only a measure not declared sensitive asked: not computed
+    p, seeds = _rule(monkeypatch, apart, {}, asked=['loop_strength'])
+    assert seeds == []
+    # turned off by the caller ([], the only value the compiler lets through): off even where the rule would run it
+    p, seeds = _rule(monkeypatch, apart, {'depth_seeds': [], 'loop_depth_seeds': []}, {'depth_seeds': 'caller'})
+    assert seeds == [] and p['measures']['loop_count_change']['branch'] == 'main'
+    # one reference replicate: no ratio to cover with
+    from hicagent import depth_rule
+    assert depth_rule.ratios({'c1': 1, 't1': 2}, {'C': ['c1'], 'T': ['t1']}, 'C') == ([], [2.0])
+
+
+def test_coverage_is_checked_on_the_pairs_each_measure_compares(monkeypatch):
+    # review 11-15 #8, flows #4: the rule looked only at the reference replicates and reference x other. Two treated
+    # conditions each near the control in depth can differ from each other (recovery, a time-course step), and a
+    # condition's own replicates can differ more than any other replicate pair (the agreement rule's outlier)
+    from hicagent import depth_rule
+    depths = {'c1': 100, 'c2': 120, 't1': 118, 't2': 120, 'w1': 100, 'w2': 102, 'x1': 100, 'x2': 200}
+    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c: {s: depths[s] for s in samples})
+    groups = {'C': ['c1', 'c2'], 'T': ['t1', 't2'], 'W': ['w1', 'w2']}
+    rule = {'compartment_depth_seeds': {'strength': {'sensitive': True, 'basis': None},
+                                        'recovery': {'sensitive': True, 'basis': None, 'compares': [SECOND_BASELINE]},
+                                        'course': {'sensitive': True, 'basis': None, 'compares': [ORDERED]}}}
+
+    def plan(asked, extra=None, groups=groups):
+        values = {'reference_condition': 'C', 'bin_size': 10000, 'chroms': ['chr1'], 'compartment_depth_seeds': [],
+                  'measures': asked, 'later_on': ['enabled'], 'first_cond': 'T', 'later_cond': 'W',
+                  'series': ['C', 'T', 'W'], **(extra or {})}
+        return depth_rule.depth_plan({'depth_rule': rule}, None, None, values, {}, groups)['compartment_depth_seeds']
+    # against the control every pair is within the control replicates' 1.2x: the reference comparison is covered
+    assert plan(['strength'])['seeds'] == [] and plan(['strength'])['measures']['strength']['branch'] == 'main'
+    # T against W differs up to 1.2x, beyond the T replicates (1.02x): the recovery and the step T -> W are not covered
+    for asked in (['recovery'], ['course']):
+        p = plan(asked)
+        assert p['seeds'] == [0, 1, 2] and p['measures'][asked[0]]['branch'] == 'depth', asked
+    # recovery off, no condition order: their extra pairs are not compared
+    assert plan(['recovery', 'course'], {'later_on': [], 'series': []})['seeds'] == []
+    # the agreement rule: X's replicates 2x apart, the other replicate pairs at most 1.2x
+    rule['compartment_depth_seeds']['agreement'] = {'sensitive': True, 'basis': None, 'compares': ['replicates']}
+    p = plan(['agreement'], groups={**groups, 'X': ['x1', 'x2']})
+    assert p['measures']['agreement']['branch'] == 'depth' and p['measures']['agreement']['covered'] is False
+    assert plan(['agreement'])['measures']['agreement']['covered'] is False  # C 1.2x beyond T 1.02x, W 1.02x
+    even = {'C': ['c1', 'c2'], 'T': ['t1', 't2'], 'X': ['c1', 'c2']}
+    assert plan(['agreement'], groups=even)['measures']['agreement']['covered'] is True
+
+
+def test_a_single_sample_time_course_is_covered_by_the_control_replicates_not_beaten_by_an_empty_baseline(monkeypatch):
+    # lead 11-16: time points with one sample each have no replicate pair, and an empty baseline was read as "every
+    # ratio goes beyond it": a 1.02x depth difference started the three seeds (429 of 977 steps of the six-sample run)
+    from hicagent import depth_rule
+    depths = {'c1': 100, 'c2': 130, 'c3': 110, 'a': 105, 'b': 107, 'd': 300}
+    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c: {s: depths[s] for s in samples})
+    rule = {'compartment_depth_seeds': {'strength': {'sensitive': True, 'basis': None, 'compares': [ORDERED]}}}
+
+    def plan(groups, order, reference='C'):
+        values = {'reference_condition': reference, 'bin_size': 10000, 'chroms': ['chr1'], 'compartment_depth_seeds': [],
+                  'measures': ['strength'], 'series': order}
+        return depth_rule.depth_plan({'depth_rule': rule}, None, None, values, {}, groups)['compartment_depth_seeds']
+    groups = {'C': ['c1', 'c2', 'c3'], 'A': ['a'], 'B': ['b']}
+    p = plan(groups, ['C', 'A', 'B'])
+    steps = {c['what']: c for c in p['measures']['strength']['compared'] if 'step' in c['what']}
+    # the step A -> B (1.02x) is set against the control replicates (up to 1.3x): covered, no seeds
+    assert p['seeds'] == [] and steps['the time-course step A -> B']['within'] == 1.3
+    assert steps['the time-course step A -> B']['covered'] is True and p['measures']['strength']['branch'] == 'main'
+    assert 'control' not in p['why'] and 'any replicate pair (none)' not in p['measures']['strength']['reason']
+    # a step that really is deeper than the control replicates ever differ still triggers the branch
+    p = plan({**groups, 'D': ['d']}, ['C', 'A', 'B', 'D'])
+    assert p['seeds'] == [0, 1, 2] and p['measures']['strength']['branch'] == 'depth'
+    # no replicate pair anywhere (a single control sample): nothing to be beyond, not judged, branch stays off
+    p = plan({'C': ['c1'], 'A': ['a'], 'B': ['b']}, ['C', 'A', 'B'])
+    assert p['seeds'] == [] and all(c['covered'] is None for c in p['measures']['strength']['compared'])
+
+
+def test_every_template_s_depth_rule_says_what_the_registry_says():
+    # the hand-written templates (boundary-survey, loop-call, multi-condition-loop-apa) carry their depth rule as text:
+    # a registry change to depth_sensitive must reach them, or their plan decides on an old declaration
+    render = _render()
+    measures = render.registry()
+    # (a measure read along condition_order in that template also compares adjacent steps: compares has course)
+    stale = {(path.parent.name, m): (v, render.depth_declared(measures[m]))
+             for path in sorted((SET / 'queries').glob('*/query.yaml'))
+             for listed in (yaml.safe_load(path.read_text()).get('depth_rule') or {}).values()
+             for m, v in listed.items() if v not in (render.depth_declared(measures[m]),
+                                                     render.depth_declared(measures[m], course=True))}
+    assert not stale, stale
+
+
+def no_default_control(raw):
+    del raw['defaults']['reference_condition']
+
+
+@pytest.fixture
+def one(tmp_path):
+    return toy_workspace(tmp_path, one_sample)
+
+
+def test_one_sample_stops_a_comparison_query_in_its_quantitys_terms(one):
+    out = one.run('treatment-factor-comparison', plan_only=True)
+    assert out['status'] == 'needs_input'
+    assert out['errors'] and all(e['where'].startswith('measures.') and e['got'] == 1 for e in out['errors'])
+
+
+def test_one_sample_never_stops_a_shipped_query_on_a_step_count(one):
+    for name in QUERIES:
+        out = one.run(name, plan_only=True)
+        assert out['status'] in ('plan', 'needs_input'), name
+        assert not [e for e in out['errors'] if e['where'].startswith('steps.')], (name, out['errors'])
+
+
+def test_one_sample_composition_computes_what_it_can_and_names_what_it_switches_off(one):
+    out = one.compose(['reference_pc1', 'compartment_sign'], plan_only=True)
+    assert out['status'] == 'completed', out['errors']
+    assert {s['param'] for s in out['switched_single']} >= {'depth_seeds'}
+    stopped = one.compose(['loop_count_per_sample', 'decay_slope'], plan_only=True)
+    assert stopped['status'] == 'needs_input'
+    assert {e['where'] for e in stopped['errors']} >= {'measures.loop_count_per_sample', 'measures.decay_slope'}
+
+
+@pytest.mark.parametrize('measure,status', [('decay_slope', 'completed'), ('compartment_domain_reference', 'needs_input'),
+                                            ('registered_tad_count', 'needs_input'), ('library_batches', 'completed')])
+def test_a_named_measure_is_computed_or_stops_saying_what_to_give(tmp_path, measure, status):
+    out = toy_workspace(tmp_path).compose([measure], plan_only=True)
+    assert out['status'] == status
+    if status == 'needs_input':
+        assert out['errors'] or out['needs'] or out['preconditions'], out
+    else:
+        assert out['plan'] and out['how']['steps']['total']
+
+
+def test_a_composition_without_the_default_control_still_computes_what_needs_none(tmp_path):
+    ws = toy_workspace(tmp_path, no_default_control)
+    free = ws.compose(['sample_grouping'], plan_only=True)
+    assert free['status'] == 'completed' and free['how']['steps']['total'], free['errors']
+    needs = ws.compose(['loop_strength'], plan_only=True)
+    assert needs['status'] == 'needs_input'
+
+
+def test_the_extra_pairs_come_from_the_declaration_not_from_parameter_names_in_the_engine():
+    # a toy verdict naming its own parameters gets the pairs the declaration says; the same data under other names is
+    # the same pairs; an entry the rule cannot read is refused, not ignored
+    from hicagent import depth_rule
+    groups = {'C': ['c1', 'c2'], 'T': ['t1', 't2'], 'W': ['w1']}
+    values = {'first_cond': 'T', 'later_cond': 'W', 'later_on': ['enabled'], 'series': ['C', 'T', 'W']}
+    got = depth_rule.pairs(groups, 'C', values, [SECOND_BASELINE, ORDERED])
+    assert [what for what, *_ in got] == ['reference', 'the first condition T against the later one W',
+                                         'the time-course step C -> T', 'the time-course step T -> W']
+    assert got[1][1:] == ([('t1', 't2')], [('t1', 'w1'), ('t2', 'w1')])
+    renamed = {'kind': 'second_baseline', 'baseline': 'x', 'compared': 'y', 'when': 'z', 'what': SECOND_BASELINE['what']}
+    other = depth_rule.pairs(groups, 'C', {'x': 'T', 'y': 'W', 'z': True, 'o': ['C', 'T', 'W']},
+                             [{'kind': 'ordered_steps', 'order': 'o'}, renamed])
+    assert other == got
+    # the lab names the engine used to know mean nothing without a declaration
+    assert depth_rule.pairs(groups, 'C', {'recovery': ['enabled'], 'treated_condition': 'T', 'recovery_condition': 'W',
+                                          'condition_order': ['C', 'T', 'W']}, []) == got[:1]
+    # switch off or a condition missing: no extra pair
+    assert depth_rule.pairs(groups, 'C', {**values, 'later_on': []}, [SECOND_BASELINE]) == got[:1]
+    assert depth_rule.pairs(groups, 'C', {**values, 'later_cond': 'Z'}, [SECOND_BASELINE]) == got[:1]
+    for bad in ('recovery', {'kind': 'second_baseline', 'baseline': 'a'}, {'kind': 'nope'}, {**ORDERED, 'extra': 1}):
+        with pytest.raises(ValueError, match='depth_rule compares'):
+            depth_rule.declared({'compares': [bad]})
