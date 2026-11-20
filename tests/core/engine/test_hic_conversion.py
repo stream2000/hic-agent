@@ -60,6 +60,21 @@ def test_a_hic_only_sample_gets_one_conversion_step_and_its_consumer_waits_for_i
     assert steps["call"]["in"].get(CONVERTED) is None                  # a step that reads no matrix is untouched
 
 
+def test_a_hic_matrix_named_by_several_inputs_is_converted_by_one_step_once(env):
+    """B3: one sample set bound under three input names gave three conversion steps (22 jobs for 8 files)."""
+    library, dataset, store, _ = env
+    with_hic(library, dataset, store)
+    store.add("mat-h2", "matrix", "h2", "Control", matrix_format="juicer_hic", normalizations=["KR"],
+              binning={"bin_size": 25_000})
+    inputs = {"matrices": ["mat-c1", "mat-h1", "mat-h2"], "reference_matrices": ["mat-h2", "mat-h1"], "qc": ["mat-h1"]}
+    steps = [{"id": f"score_{ref}", "operator": "score", "in": {"matrix": ref}, "for_each": ref} for ref in inputs]
+    out, extra = insert_conversions(library, deepcopy(steps), inputs, store, set(inputs))
+    [conv] = [s for s in out if s.get("operator") == OPERATOR]
+    [(name, (ids, sources))] = extra.items()
+    assert conv["for_each"] == name and ids == ["mat-h1", "mat-h2"] and sources == list(inputs)
+    assert all(s["in"][CONVERTED] == [conv["id"] + ".matrix"] for s in out if s is not conv)
+
+
 def test_nothing_is_inserted_for_a_cooler_an_operator_that_reads_hic_or_a_library_without_the_converter(env):
     library, dataset, store, _ = env
     with_hic(library, dataset, store)

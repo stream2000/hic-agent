@@ -359,7 +359,7 @@ def test_a_fully_strict_group_takes_its_shared_defaults_from_its_measures(tmp_pa
     params = plan['query']['parameters']
     assert params['slope_ranges']['default'] == [[100000, 1000000], [1000000, 10000000]]
     assert params['ratio_range']['default'] == [100000, 10000000]
-    assert params['bin_size']['default_from'] == 'dataset.finest_shared_resolution:mcool'
+    assert params['bin_size']['default_from'] == 'dataset.shared_resolution_near:1000:mcool'
 
 
 # ---- id parts: a resolved input or parameter that chooses the positions enters the canonical id (DESIGN §12 Q1) ----

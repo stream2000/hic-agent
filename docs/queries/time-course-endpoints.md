@@ -106,7 +106,7 @@ result:
 | `windows` | 200 kb and 500 kb | one analysis per window |
 | `threshold` | `Li` | rule for calling boundaries (Li, Otsu or a number) |
 | `support_fraction` | 0.66 | smallest share of valid pixels for an evaluable bin |
-| `decay_bin_size` | dataset value, else the finest shared resolution | |
+| `decay_bin_size` | dataset value, else the shared cooler resolution nearest 1 kb (cooltools P(s) tutorial) | |
 | `slope_ranges` | 100 kb–1 Mb and 1–10 Mb | one verdict per range; no common default exists in the field |
 | `split_half_samples` | none | off in this query; give samples to split to get a noise ruler for a single-sample condition (weak evidence: half depth, counting noise only) |
 | `label_check`, `batch_check` | on | the engine turns them off with fewer than two conditions or fewer than three samples |

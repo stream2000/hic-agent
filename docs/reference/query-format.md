@@ -100,7 +100,7 @@ it. In a caller flow, a literal `default` takes precedence over the dataset defa
 | `dataset.factor_order` | the control, then the compared conditions (treatment factors, not a time order) |
 | `dataset.time_order`, `dataset.condition_times`, `dataset.time_unit` | the groups ordered by the registered time axis; their times; the axis unit |
 | `dataset.finest_shared_resolution` | the finest bin size every selected sample registers |
-| `dataset.shared_resolution_near:<bp>` | the shared bin size closest to `<bp>` |
+| `dataset.shared_resolution_near:<bp>[:<formats>]` | the shared bin size closest to `<bp>`; with formats (`mcool`, `mcool,juicer_dense`), only sizes every sample has in one of them |
 | `dataset.matrix_chroms_except:<chrom,…>` | the chromosomes the registered matrices cover, except those named |
 | `dataset.paired_controls`, `dataset.single_samples`, `dataset.library_qc` | the registry's paired controls; samples alone in their condition; on when the registry has library statistics |
 | `dataset.registered_loops`, `dataset.registered_boundaries[:<bin>:<windows>]`, `dataset.registered_features:<role>` | switches that are on when every selected sample registers its own loop calls, boundary calls at that scale, or annotations of that role |

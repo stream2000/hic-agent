@@ -221,3 +221,59 @@ def test_the_default_is_said_with_its_rule_and_a_narrower_call_keeps_the_exclude
     row, = records({'chroms': ['chr1']}, sets, ['chr1', 'chrX'])
     assert 'excluded_by_chroms' in chrom_scope_lines([row])[0]
     assert records({'chroms': ['chr1', 'chrX']}, sets, ['chr1', 'chrX']) == []
+
+
+def test_the_dots_view_can_be_set_and_requires_a_registered_arm_table(ws, monkeypatch):
+    measure = 'loop_count_per_sample'
+    lib = ws.library()
+    flow = generate(lib, request_of([measure]))['flow']
+    call = {'registered_sample_loops': [], 'hiccups_sample_loops': []}
+    for params, want in [({}, 'chrom'), ({'view': 'arms'}, 'arms')]:
+        plan = compile_query(lib, ws.dataset, ws.store, copy.deepcopy(flow), {**call, **params})
+        assert not plan['errors'], plan['errors']
+        steps = list(_steps(plan['steps']))
+        for operator in ('expected', 'call_loops'):
+            selected = [s for s in steps if s['operator'] == operator]
+            assert selected and {s['params']['view'] for s in selected} == {want}
+        assert any(r['id'] == f'{measure}[view="{want}"]' for r in plan['how']['measure_recipes'])
+
+    monkeypatch.delitem(lib.references['synth1'], 'arms')
+    refused = compile_query(lib, ws.dataset, ws.store, flow, {**call, 'view': 'arms'})
+    assert any(e.get('assembly') == 'synth1' and e.get('track') == 'arms'
+               and 'arm table' in e['what'] for e in refused['errors']), refused['errors']
+
+
+def test_the_domain_overlap_threshold_is_forwarded_and_names_the_recipe(ws):
+    measure = 'domain_retention_overlap'
+    lib = ws.library()
+    flow = generate(lib, request_of([measure]))['flow']
+    for params, want in [({}, 0.9), ({'overlap_fraction': 0.8}, 0.8)]:
+        plan = compile_query(lib, ws.dataset, ws.store, copy.deepcopy(flow), params)
+        assert not plan['errors'], plan['errors']
+        steps = [s for s in _steps(plan['steps']) if s['operator'] == 'domain_pair_retention']
+        assert steps and {s['params']['overlap_fraction'] for s in steps} == {want}
+        ids = [r['id'] for r in plan['how']['measure_recipes'] if r['measure'] == measure]
+        assert ids and all(f'overlap_fraction={want}' in i for i in ids)
+
+
+def test_a_mixed_composition_records_the_dots_view_under_the_loop_recipe(ws):
+    measure = 'loop_count_per_sample'
+    plan = ws.compose([measure, 'compartment_strength'], plan_only=True,
+                      params={'loop_view': 'arms', 'compartment_view': 'chrom'})
+    assert plan['status'] == 'completed', plan.get('errors')
+    assert any(r['id'] == f'{measure}[view="arms"]' for r in plan['how']['measure_recipes'])
+
+
+def test_site_pair_shift_controls_can_override_the_default(ws, tmp_path):
+    from tests.helpers.external_sets import declaration
+
+    sites = tmp_path / 'sites.bed'
+    sites.write_text('chrA\t200000\t200100\nchrA\t400000\t400100\n')
+    external = {'toy_sites': declaration(sites, type_='peak_set', adapter='peak_bed', assembly='synth1')}
+    measure = 'site_pair_contacts'
+    for params, want in [({}, 10), ({'shift_controls': 3}, 3)]:
+        plan = ws.compose([measure], plan_only=True, params={'site_pair_sets': ['toy_sites'], **params},
+                          external_sets=external)
+        assert plan['status'] == 'completed', plan.get('errors')
+        assert values(plan)['shift_controls']['value'] == want
+        assert any(r['id'] == f'{measure}[shift_controls={want}]' for r in plan['how']['measure_recipes'])

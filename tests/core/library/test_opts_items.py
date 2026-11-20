@@ -213,6 +213,7 @@ def test_the_headline_of_a_size_card_value_is_the_size_not_a_stray_number_of_the
     spec = importlib.util.spec_from_file_location('opts_cards_head', SET / 'tools' / 'cards.py')
     cards = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cards)
-    line = cards._headline({}, (None, [], [('Auxin2days', '20kb'), ('Untreated', '20kb–100kb')]), 'Untreated', [], '')
+    line = cards._headline({}, (None, [], [('Auxin2days', '20kb', 'domains/sizes.tsv'), ('Untreated', '20kb–100kb', 'domains/sizes.tsv')]), 'Untreated', [], '')
     assert line['numbers'] == 'Auxin2days 20kb (control 20kb)', line['numbers']
-    assert cards._headline({}, (None, [], [('A', '3.5'), ('Untreated', '2')]), 'Untreated', [], '')['numbers'] == 'A 3.5 (control 2)'
+    assert line['table'] == 'domains/sizes.tsv', line['table']
+    assert cards._headline({}, (None, [], [('A', '3.5', 't.tsv'), ('Untreated', '2', 't.tsv')]), 'Untreated', [], '')['numbers'] == 'A 3.5 (control 2)'

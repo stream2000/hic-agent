@@ -21,6 +21,8 @@ samples:
         path: /data/hic/ctrl_rep1.mcool
         size: 1234567890             # bytes
         mtime_ns: 1731000000000000000
+        ctime_ns: 1731000000000000000 # with ino: lets a plan take sha256 on a stat match (below)
+        ino: 62282558961
         sha256: 3f5c…                 # 64 hex digits of the whole file
         resolutions:
           25000:
@@ -52,6 +54,7 @@ def mcool_record(path):
                                        "weight_columns": [col for col in c.bins().columns if col == "weight"]}
     stat = path.stat()
     return {"path": str(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+            "ctime_ns": stat.st_ctime_ns, "ino": stat.st_ino,
             "sha256": sha256_file(path), "resolutions": resolutions}
 ```
 
@@ -90,5 +93,13 @@ def mcool_record(path):
 
 A matrix is made from the first format that has the asked resolution, in the order mcool, juicer_dense, hic. Every
 file the engine reads must have its `sha256`. At compile the engine compares each used file's size and modification
-time with the registration, and refuses to start when they differ. Other fields (where the data came from, how the
+time with the registration, and refuses to start when they differ.
+
+How a plan attests a registered file's content (D115; the plan receipt's `input_freshness.attested` says which, per
+file): when the record has `ctime_ns` and `ino` and the file at the registered path has the same `size`, `mtime_ns`,
+`ctime_ns` and `ino`, the registered `sha256` is taken ("stat match at registered path"); `st_dev` is not compared, as
+one NFS file has another device number on each host. Otherwise the file is hashed ("sha256 recomputed"; a digest of a
+file of 1 MiB or more is kept in the user cache by its full stat key, so each machine hashes it once). Records without
+`ctime_ns`/`ino` keep working; registering again fills them. Stat the file when its `sha256` is taken, so the two
+describe the same version. Other fields (where the data came from, how the
 files were made) are records for people; the engine does not read them.

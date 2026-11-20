@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Measures
+
+- decay_slope, decay_ratio, decay_range_share (and the lab decay_slope_recovery): the default resolution moves from
+  the finest shared cooler layer to the shared cooler layer nearest 1 kb, the resolution of the cooltools
+  contacts_vs_distance tutorial. Numbers move only on data with a cooler layer finer than 1 kb (GSE162617: 500 bp
+  becomes 1 kb); pass `decay_bin_size` for the old value.
+
 ## 0.1.0
 
 The first release. Grouped by what a user of the engine or an author of assets notices.

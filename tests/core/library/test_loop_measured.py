@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from hicagent.schema import StepContext, StepInput
-from tests.helpers.library import SET, operator_module
+from tests.helpers.library import SET, defaults, operator_module, shipped
 
 common = operator_module('_common')
 BIN, N = 10000, 300
@@ -257,7 +257,7 @@ def test_the_pooled_control_readout_is_coolpups_and_weights_close_loops_by_their
     assert pooled == pytest.approx((near + 8 * far1 + 8 * far2) / (near + far1 + far2), rel=0.05)
 
 
-def site_pair_run(tmp_path, nproc=1, site_summary=True, monkeypatch=None):
+def site_pair_run(tmp_path, nproc=1, site_summary=True, shift_controls=2):
     """Sites at 400, 800, 1200 and 1600 kb, every cis pair 400 kb to 1.2 Mb apart (5 pairs) measured as loops in C1 and
     T1; in T1 the pairs of the site at 800 kb have 3x at the centre, the pair 1200-1600 kb 2x."""
     ctx = step(tmp_path, 'out', nproc)
@@ -285,7 +285,7 @@ def site_pair_run(tmp_path, nproc=1, site_summary=True, monkeypatch=None):
     ref = StepInput('loops', 'loop_set', common.write_table(ctx, 'loops.parquet', frame), None, {})
     params = dict(feature_kind='loop', view='chrom', chroms=[], weight='weight', flank=50000, center_window=3, min_diag=2,
                   min_distance=100000, max_distance=2000000, batch_size=2, expected_value_col='balanced.avg',
-                  common_support='center', result_key='site_pair_contacts', depth_seed=None, shift_controls=2, min_shift=100000,
+                  common_support='center', result_key='site_pair_contacts', depth_seed=None, shift_controls=shift_controls, min_shift=100000,
                   max_shift=300000, shift_seed=0, backgrounds=['p2ll'], site_summary=site_summary)
     return operator_module('measure_features').run(ctx, {'matrices': matrices, 'expecteds': expecteds, 'reference_set': [ref]}, params)
 
@@ -332,3 +332,41 @@ def test_the_site_summary_ranks_each_site_by_the_mean_change_over_its_evaluable_
     assert not (off.files['values'].parent / 'sites.parquet').exists()
     for name in ('values', 'summary', 'cells'):
         pd.testing.assert_frame_equal(common.read_table(off.files[name])[0], common.read_table(result.files[name])[0])
+
+
+def test_site_pair_shift_count_controls_how_many_control_pixels_are_measured(tmp_path):
+    default = defaults(shipped(), 'measure_loops')['shift_controls']
+    for count in (default, 2, 0):
+        result = site_pair_run(tmp_path / str(count), shift_controls=count)
+        rows = common.read_table(result.files['summary'])[0]
+        centre = rows.loc[rows.metric.eq('center_oe'), 'n_total'].to_numpy()
+        control = rows.loc[rows.metric.eq('center_oe_shifted_control'), 'n_total'].to_numpy()
+        if count:
+            np.testing.assert_array_equal(control, count * centre)
+        else:
+            assert control.size == 0 and centre.size == 2
+
+
+@pytest.mark.parametrize('view_name', ['chrom', 'arms'])
+def test_dots_receives_the_same_view_as_its_cis_expected(tmp_path, monkeypatch, view_name):
+    arm_file = tmp_path / 'arms.tsv'
+    arm_file.write_text('chrom\tstart\tend\tname\nchrA\t0\t1400000\tchrA_p\nchrA\t1600000\t3000000\tchrA_q\n')
+    matrix = cool_input(tmp_path, 'C1', 4.0, 2000)
+    ctx = replace(step(tmp_path, 'out'), references={'toy': {'arms': str(arm_file)}})
+    lib = shipped()
+    view_params = {} if view_name == 'chrom' else {'view': view_name}
+    expected = operator_module('expected').run(ctx, {'matrix': [matrix]},
+        defaults(lib, 'expected', exclude_all_n_arms=False, **view_params))
+    table = StepInput('expected', 'expected_table', expected.files['expected'], None, expected.facts['expected'])
+    seen = []
+
+    def dots(clr, expected, *, view_df, **kwargs):
+        seen.extend(view_df.itertuples(index=False, name=None))
+        assert set(expected.region1) == set(view_df.name) == set(expected.region2)
+        return pd.DataFrame(columns=operator_module('overview_science').BEDPE)
+
+    monkeypatch.setattr(cooltools, 'dots', dots)
+    operator_module('call_loops').run(ctx, {'matrix': [matrix], 'expected': [table]},
+                                    defaults(lib, 'call_loops', **view_params))
+    assert seen == ([('chrA', 0, 3000000, 'chrA')] if view_name == 'chrom' else
+                    [('chrA', 0, 1400000, 'chrA_p'), ('chrA', 1600000, 3000000, 'chrA_q')])

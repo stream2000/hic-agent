@@ -85,8 +85,20 @@ def unreadable(path):
     return not os.access(path, os.R_OK)
 
 
+PARAM = '\0param\0'
+
+
 class UnbalancedLayer(ValueError):
-    """A selected matrix layer whose registered balancing did not converge; its text names the sizes that work."""
+    """A selected matrix layer whose registered balancing did not converge; its text names the sizes that work and the
+    parameter that chooses them, `bin_size` unless the caller knows the name the request uses (`naming`)."""
+
+    def __init__(self, text):
+        self.text = text
+        super().__init__(text.replace(PARAM, 'bin_size'))
+
+    def naming(self, param):
+        """The text with the parameter that selects this layer in the request (a composed query's decay_bin_size)."""
+        return self.text.replace(PARAM, param)
 
 
 class RegistryError(ValueError):
@@ -226,7 +238,7 @@ class Dataset:
             for sample, s in self.samples.items())))
         return (f'the balancing of sample {name} at {bin_size} bp cannot be used (its registered weight {columns} '
                 f'reads NaN attributes, as cooler leaves a balance it could not finish), so this layer cannot be used; '
-                + (f'resolutions where every sample converged: {", ".join(map(str, shared))}: give bin_size one of them'
+                + (f'resolutions where every sample converged: {", ".join(map(str, shared))}: give {PARAM} one of them'
                    if shared else 'no resolution has converged weights for every sample')
                 + f', or leave {name} out with exclude_samples')
 

@@ -43,9 +43,9 @@ def plant(root, notes=False, sources=False, generated=False, reference=False):
         for path in (assets / 'measures/boundary_count_change.yaml', assets / 'queries/structure-change-recovery/query.yaml',
                      assets / 'queries/treatment-factor-comparison/query.yaml'):
             text = path.read_text()
-            assert "value is each sample's number of evaluable boundaries" in text, path
-            path.write_text(text.replace("value is each sample's number of evaluable boundaries",
-                                         "value is each sample's number of registered boundary calls"))
+            assert "give each sample's selected boundary count" in text, path
+            path.write_text(text.replace("give each sample's selected boundary count",
+                                         "give each sample's number of registered boundary calls"))
     if sources:      # an operator that does not list a module it imports
         path = assets / 'operators/pair_contrast.yaml'
         text = path.read_text()

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 from hicagent_config import Config
 
-from . import chromnames
+from . import chromnames, reference_gc
 from .dataset import MATRIX_FORMATS, UnbalancedLayer, matrix_chroms, matrix_format, registered_files, sample_resolutions, unreadable
 from .conversion import CONVERTED, insert_conversions, swaps as converted_swaps, weight_refusals
 from .delivers import expand as expand_delivers
@@ -66,15 +66,12 @@ def _off(value, bind_parameter, where):
 
 def _missing_references(spec, parameters, references, bin_sizes):
     missing = []
-    for declaration in spec.get("references", []):
-        declaration = {"track": declaration} if isinstance(declaration, str) else declaration
-        if any(parameters.get(k) != v for k, v in declaration.get("when", {}).items()):
-            continue
+    for declaration in reference_gc.declarations(spec, parameters):
         track = declaration["track"]
         sizes = [declaration["bin_size"]] if "bin_size" in declaration else bin_sizes
         if track == "gc":
             for size in sizes:
-                if size not in references.get(track, {}) and str(size) not in references.get(track, {}):
+                if not references.get("fasta") and not reference_gc.registered(references, size):
                     missing.append(dict(track=track, bin_size=size))
         elif not references.get(track):
             missing.append(dict(track=track))
@@ -266,6 +263,14 @@ def _declare_hint(dataset, spec):
             "details in describe(names=[\"external_sets\"]).")
 
 
+def _shared_in_formats(dataset, formats):
+    """The resolutions every sample has in one of the listed formats (`mcool`, `mcool,juicer_dense`), ascending."""
+    kinds = [k.strip() for k in formats.split(",") if k.strip()]
+    sizes = [{r for r in {r for rs in sample_resolutions(s).values() for r in rs}
+              if matrix_format(s, r) in kinds} for s in dataset.samples.values()]
+    return sorted(set.intersection(*sizes)) if sizes else []
+
+
 def parameter_default(library, dataset, name, spec, context, included=False):
     # An include's literal defaults belong to that module. Parent bindings
     # override them explicitly; dataset defaults apply to public parameters.
@@ -356,15 +361,14 @@ def parameter_default(library, dataset, name, spec, context, included=False):
         # earlier format of MATRIX_FORMATS has is read from it, so a listed format later in the order counts only
         # where no earlier unlisted one has it. Without any, the finest shared resolution (the compile then says
         # which operator does not read the format).
-        kinds = [k.strip() for k in origin.split(":", 1)[1].split(",") if k.strip()]
-        sizes = [{r for r in {r for rs in sample_resolutions(s).values() for r in rs}
-                  if matrix_format(s, r) in kinds} for s in dataset.samples.values()]
-        shared = sorted(set.intersection(*sizes)) if sizes else []
+        shared = _shared_in_formats(dataset, origin.split(":", 1)[1])
         return (shared[0] if shared else min(dataset.options("shared_bin_sizes"))), "data"
     if origin and origin.startswith("dataset.shared_resolution_near:"):
-        # A conventional scale (e.g. 100 kb for compartments) mapped onto what the data has.
-        target = int(origin.split(":", 1)[1])
-        return min(dataset.options("shared_bin_sizes"), key=lambda r: (abs(r - target), r)), "data"
+        # A conventional scale (e.g. 100 kb for compartments, 1 kb for P(s)) mapped onto what the data has; with
+        # :<format>[,<format>] only the resolutions every sample has in those formats (as finest_shared_resolution).
+        target, _, kinds = origin.split(":", 1)[1].partition(":")
+        shared = _shared_in_formats(dataset, kinds) if kinds else []
+        return min(shared or dataset.options("shared_bin_sizes"), key=lambda r: (abs(r - int(target)), r)), "data"
     if origin == "dataset.registered_loops":
         # Switch on when every selected sample has its own registered loop calls (files.features.loop): the
         # dataset's loops are used as they are, and calling loops again is the caller's explicit choice ([]).
@@ -954,7 +958,7 @@ def _key_params(library, step):
 
 def reuse_key(library, store, step, inputs):
     """The executor can use this same key once its input objects are registered."""
-    content, assemblies = {}, set()
+    content, assemblies, axes = {}, set(), set()
     for slot, ids in inputs.items():
         content[slot] = []
         for object_id in ids:
@@ -963,6 +967,7 @@ def reuse_key(library, store, step, inputs):
             reference = facts.get("reference", {}).get("value", {})
             if reference.get("assembly"):
                 assemblies.add(reference["assembly"])
+                axes.add((reference["assembly"], facts.get("binning", {}).get("value", {}).get("bin_size")))
             entry = {"hash": identity["content"]["hash"],
                      "internal": store.resolve(object_id).internal,
                      "facts": {name: _by_content(facts.get(name, {}).get("value"))
@@ -980,6 +985,10 @@ def reuse_key(library, store, step, inputs):
            "inputs": content, "params": _key_params(library, step),
            "references": {a: sha256_json(library.references[a]["content"]) for a in sorted(assemblies)
                           if a in library.references}}
+    calculated = reference_gc.requested(step["spec"], step["params"], library.references, axes)
+    if calculated:
+        key["computed_gc"] = {assembly: [reference_gc.track_identity(library.references[assembly], size) for size in sizes]
+                              for assembly, sizes in calculated.items()}
     if "operator" not in step:
         # A script's output identity (e.g. reference: inherit) is declared in the query, not the file.
         key["outputs"] = step["spec"].get("outputs")
@@ -3058,6 +3067,8 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
                         "Declare unregistered files in run's external_sets (how: describe(names=[\"external_sets\"]))."
                         if isinstance(exc, KeyError) and 'external_sets' in spec['select'] else '')
                 missing_set = exc.args[0] if isinstance(exc, KeyError) and 'external_sets' in spec['select'] else None
+                if isinstance(exc, UnbalancedLayer) and isinstance(size, str) and size.startswith('$'):
+                    exc = exc.naming(size[1:])   # the parameter this request has (B10: decay_bin_size, not bin_size)
                 issue("inputs." + slot + ".select", str(exc), **({'hint': hint} if hint else {}),
                       **({'external_set': missing_set} if missing_set else {}))
         elif "replaces" in spec:
@@ -3148,12 +3159,13 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
         return step_execution_identity(config, library, environment)
 
     skip_groups, skip_fragments = cache(lambda: selected_groups(dataset, values)), cache(lambda: fragment_measures(library))
-    # A sample registered with only a .hic, read by an operator that reads coolers: one hic_to_cooler step per input
-    # reference converts it first (hicagent.conversion), and the consumer reads the converted cooler.
+    # A sample registered with only a .hic, read by an operator that reads coolers: one hic_to_cooler step converts every
+    # such matrix first, each once (hicagent.conversion), and the consumers read the converted coolers.
     steps, hic_inputs = insert_conversions(library, steps, inputs, store, set(types) | {s["id"] for s in steps})
-    for name, (ids, source) in hic_inputs.items():
+    for name, (ids, named_by) in hic_inputs.items():
         inputs[name], bindings[name], types[name], counts[name] = ids, ids, {"matrix"}, len(ids)
-        ancestry[name], lineage[name], input_specs[name] = [store.get(oid) for oid in ids], lineage.get(source, {source}), input_specs.get(source, {})
+        ancestry[name], input_specs[name] = [store.get(oid) for oid in ids], input_specs.get(named_by[0], {})
+        lineage[name] = set().union(*(lineage.get(ref, {ref}) for ref in named_by))
     for step in steps:
         incoming = step["in"]
         redirect = lambda ref: passthrough.get(ref, ref)

@@ -2,8 +2,9 @@
 
 What the engine does, and where:
 - compile (`insert_conversions`): a step whose operator does not list `juicer_hic` in `matrix_formats`, bound to a matrix
-  input that holds a sample registered from a .hic (no cooler at that bin size), gets one `hic_to_cooler` step per input
-  reference, walking the .hic matrices only. The consumer waits for it (`in.converted`, a reserved key naming the
+  input that holds a sample registered from a .hic (no cooler at that bin size), waits for one `hic_to_cooler` step that
+  walks every .hic matrix the converting steps read, each once, however many inputs name it (B3: one sample set bound as
+  hic_matrices, hic_reference_matrices and hic_qc_matrices was three steps and 22 jobs for 8 files). The consumer waits for it (`in.converted`, a reserved key naming the
   conversion's output) and reads the converted cooler in place of the .hic matrix (`swaps`, applied by bind_inputs).
   Without the operator in the library the old refusal stands (compiler, "matrix format the operator does not read").
 - run: the conversion is an ordinary step (reuse key = operator version, .hic content hash, bin size, normalization
@@ -52,13 +53,13 @@ def _synthetic_name(ref, taken):
 
 
 def insert_conversions(library, steps, inputs, store, taken):
-    """(steps, {synthetic input name: .hic matrix ids, source input reference}).
+    """(steps, {synthetic input name: (.hic matrix ids, source input references)}).
 
-    `steps` get the conversion steps in front and `in.converted` on the consumers. `taken` holds the names already used
+    `steps` get the conversion step in front and `in.converted` on the consumers. `taken` holds the names already used
     by inputs and steps. Only direct query inputs are converted, as only they are checked for their format."""
     if OPERATOR not in library.operators:
         return steps, {}
-    extra, made, consumers = {}, {}, {}
+    ids, refs, consumers = {}, [], []
     for step in steps:
         if "operator" not in step or step["operator"] not in library.operators:
             continue
@@ -69,33 +70,31 @@ def insert_conversions(library, steps, inputs, store, taken):
         incoming = step["in"]
         if not isinstance(incoming, dict):
             incoming = dict(zip(spec["inputs"], incoming))
-        needed = []
+        needed = False
         for slot, binding in incoming.items():
             if slot not in spec["inputs"] or "matrix" not in slot_kinds(_slot(spec["inputs"][slot])["type"]):
                 continue
             for ref in _refs(binding):
-                ids = [] if ref not in inputs else [o for o in inputs[ref] if _hic(store, o)]
-                if ids:
-                    needed.append(ref)
-                    if ref not in made:
-                        name = _synthetic_name(ref, taken | set(extra))
-                        extra[name] = (ids, ref)
-                        made[ref] = name
+                found = [] if ref not in inputs else [o for o in inputs[ref] if _hic(store, o)]
+                if found:
+                    needed = True
+                    if ref not in refs:
+                        refs.append(ref)
+                    ids.update(dict.fromkeys(found))
         if needed:
             step["in"] = incoming
-            consumers[step["id"]] = list(dict.fromkeys(needed))
-    if not made:
+            consumers.append(step)
+    if not ids:
         return steps, {}
-    conversion_steps = []
-    for ref, name in made.items():
-        sid = f'{OPERATOR}__{name}'
-        conversion_steps.append({"id": sid, "operator": OPERATOR, "in": {"matrix": name}, "for_each": name,
-                                 "params": {}, "param_refs": {}, "inserted": "conversion"})
-        taken.add(sid)
-    for step in steps:
-        if step["id"] in consumers:
-            step["in"][CONVERTED] = [f'{OPERATOR}__{made[ref]}.matrix' for ref in consumers[step["id"]]]
-    return conversion_steps + steps, extra
+    # one step over every .hic matrix read: the conversion of a matrix does not depend on which input named it
+    name = _synthetic_name(refs[0] if len(refs) == 1 else 'inputs', set(taken))
+    sid = f'{OPERATOR}__{name}'
+    taken.add(sid)
+    for step in consumers:
+        step["in"][CONVERTED] = [f'{sid}.matrix']
+    conversion = {"id": sid, "operator": OPERATOR, "in": {"matrix": name}, "for_each": name,
+                  "params": {}, "param_refs": {}, "inserted": "conversion"}
+    return [conversion] + steps, {name: (list(ids), refs)}
 
 
 def _hic(store, object_id):

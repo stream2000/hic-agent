@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import time
 
-from hicagent import conversion, step_store
+from hicagent import conversion, reference_gc, step_store
 from hicagent.library.load import operator_of
 from hicagent.failure import call_without, describe, nothing_left
 from hicagent.runners import (configured_memory_limit, environment, initial_paths, job_paths, make_runner,
@@ -505,6 +505,8 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
 
     nproc = max(1, int(os.environ.get("HICAGENT_MAX_PROCS", max(1, (os.cpu_count() or 1) - 4))))
     config = Config()
+    gc_tracks = reference_gc.GCTracks(config.cache)
+    used_gc = {}
     scratch = config.scratch
     conversions = conversion.store_root(config)
     conversions = conversion.ConversionStore(conversions) if conversions else None
@@ -611,6 +613,8 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                     if isinstance(error, dict):
                         raise FileNotFoundError(error["errno"], error["strerror"], error["filename"])
                     raise _StepError(error, fault=trace.get("fault"))
+                if job.get("gc_tracks"):
+                    output.stats["gc_tracks"] = job["gc_tracks"]
                 started = time.monotonic()
                 try:
                     prepared = _prepare(library, store, step, row["inputs"], job["each"],
@@ -647,6 +651,8 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 report = step["spec"].get("report", [])
                 stats = (result[0].stats if result else
                          store.get(row["outputs"][0])["provenance"]["stats"]) if row["outputs"] else {}
+                for track in stats.get("gc_tracks", []):
+                    used_gc.setdefault((track["assembly"], track["bin_size"]), dict(track, status="reused"))
                 if stats.get("settings") or step["spec"].get("settings"):
                     # Library-call values the operator actually passed and values it computed
                     # (method notes and the delivered parameters table print them).
@@ -657,6 +663,11 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 for key in ("effective_params", "unused_params", "filtered"):
                     if stats.get(key):
                         row[key] = stats[key]
+                # what a job found about its input data that the run goes on with (rebalance_matrix: a balance
+                # that did not converge, D114): the reply's Data: lines
+                for note in stats.get("data_notes") or []:
+                    if note not in receipt.setdefault("dataset_notes", []):
+                        receipt["dataset_notes"].append(note)
                 if report:
                     reports.append({"job": row["job"],
                                     "stats": {k: stats[k] for k in report if k in stats}})
@@ -991,9 +1002,25 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                         image = operator_of(library, step).container if "operator" in step else None
                         if image:
                             job["row"]["container"] = image.provenance()
-                        job["context"] = StepContext(directory, tmp, cores, job["references"], receipt["run_id"],
-                                                     image.bind(directory, tmp) if image else None)
                         try:
+                            references = job["references"]
+                            axes = ((item.facts.get("reference", {}).get("assembly"),
+                                     item.facts.get("binning", {}).get("bin_size"))
+                                    for items in job["inputs"].values() for item in items)
+                            for assembly, sizes in reference_gc.requested(step["spec"], step["params"],
+                                                                          references, axes).items():
+                                reference = references[assembly]
+                                paths, computed = dict(reference["gc"]), {}
+                                for size in sizes:
+                                    path, track = gc_tracks.get(reference, size)
+                                    paths[size] = str(path)
+                                    computed[size] = track["method"]
+                                    track = dict(track, assembly=assembly)
+                                    used_gc.setdefault((assembly, size), track)
+                                    job.setdefault("gc_tracks", []).append(track)
+                                references[assembly] = dict(reference, gc=paths, computed_gc=computed)
+                            job["context"] = StepContext(directory, tmp, cores, references, receipt["run_id"],
+                                                         image.bind(directory, tmp) if image else None)
                             execution = environment(config, library, step)
                             verify_compiled_environment(step, execution)
                             interpreter = None
@@ -1081,6 +1108,8 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
     # writes from it, are stable. Checks carry no step: order them by name and content key.
     order = {step["id"]: index for index, step in enumerate(compiled["steps"])}
     receipt["steps"].sort(key=lambda row: (order[row["id"]], row["job"]))
+    if used_gc:
+        receipt["gc_tracks"] = [used_gc[key] for key in sorted(used_gc)]
     if converted := conversion.receipt_rows(store, receipt["steps"]):
         receipt["conversions"] = converted
     receipt["checks"].sort(key=lambda row: (row["check"], row["key"]))

@@ -1,10 +1,13 @@
 """Fingerprint the filesystem dependencies exposed by a compiled plan."""
 from functools import lru_cache
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import stat as filemode
+
+from hicagent_config import Config
 
 from .compiler import input_refs
 from .runners import reference_paths
@@ -20,14 +23,50 @@ def _stat_key(stat):
             stat.st_dev, stat.st_ino, stat.st_mode)
 
 
+# Files at least this large keep their digest across processes (a plan of eight 2.4 GB .hic files otherwise
+# hashed 19 GB on every compile, B2). Smaller files are cheaper to hash than to look up.
+KEEP_DIGEST_BYTES = 1 << 20
+
+
+def _kept(path, key):
+    """Where a digest of this exact file version is kept: the user cache of this machine, keyed by the path and the
+    full stat key, so a hit attests no less than the in-process cache (a replaced or rewritten file has a new key)."""
+    name = hashlib.sha256(json.dumps([str(path.absolute()), *key]).encode()).hexdigest()
+    return Config().cache / 'file-digests' / name[:2] / name
+
+
+def _remembered(path, key):
+    try:
+        digest = _kept(path, key).read_text().strip()
+    except OSError:
+        return None
+    return digest if re.fullmatch(r'[0-9a-f]{64}', digest) else None
+
+
+def _remember(path, key, digest):
+    target = _kept(path, key)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(f'{target.name}.{os.getpid()}.partial')
+        partial.write_text(digest)
+        partial.replace(target)
+    except OSError:
+        pass  # a read-only cache only costs the next process a rehash
+
+
 @lru_cache(maxsize=8192)
 def _digest(path, key):
+    keep = key[0] >= KEEP_DIGEST_BYTES
+    if keep and (digest := _remembered(path, key)):
+        return digest
     with path.open('rb') as stream:
         if _stat_key(os.fstat(stream.fileno())) != key:
             raise InputChanged(f'File changed before hashing: {path}')
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         if _stat_key(os.fstat(stream.fileno())) != key or _stat_key(path.stat()) != key:
             raise InputChanged(f'File changed while hashing: {path}')
+    if keep:
+        _remember(path, key, digest)
     return digest
 
 
@@ -36,10 +75,37 @@ def _expected(record):
     return digest if re.fullmatch(r'[0-9a-f]{64}', digest) else None
 
 
+# D115: what a registered record attests. A registered sha256 stands for the file at its registered path while its size,
+# mtime, ctime and inode all equal the record. st_dev is left out: one NFS file has a different st_dev on each host
+# (git's core.checkStat=minimal idea). A replacement, a rewrite or a restored mtime changes the ctime or the inode.
+REGISTERED_STAT = ('size', 'mtime_ns', 'ctime_ns', 'ino')
+STAT_MATCH = 'stat match at registered path (size, mtime_ns, ctime_ns, ino)'
+RECOMPUTED = 'sha256 recomputed'
+
+
 def _registered_key(record):
-    # Legacy size/mtime records cannot attest to a replacement or a restored mtime.
+    # Records without ctime_ns or ino (registered before D115) cannot attest to a replacement or a restored mtime.
     return (record.get('size', record.get('size_bytes')), record.get('mtime_ns'),
-            record.get('ctime_ns'), record.get('dev'), record.get('ino'))
+            record.get('ctime_ns'), record.get('ino'))
+
+
+def _attested_key(stat_key):
+    size, mtime_ns, ctime_ns, _dev, ino, _mode = stat_key
+    return (size, mtime_ns, ctime_ns, ino)
+
+
+def stat_matches(record, stat_key):
+    return None not in _registered_key(record) and _registered_key(record) == _attested_key(stat_key)
+
+
+def attestation(path, record):
+    """How the content of a registered file is attested now: STAT_MATCH or RECOMPUTED (hashed in this process, or a
+    digest this machine kept by the full stat key)."""
+    try:
+        stat = Path(path).stat()
+    except FileNotFoundError:
+        return None
+    return STAT_MATCH if record and _expected(record) and stat_matches(record, _stat_key(stat)) else RECOMPUTED
 
 
 def content(path, *, record=None, exclude=None):
@@ -56,7 +122,7 @@ def content(path, *, record=None, exclude=None):
     if not filemode.S_ISREG(stat.st_mode):
         raise OSError(f'Expected a regular file: {path}')
     key = _stat_key(stat)
-    if record and (digest := _expected(record)) and _registered_key(record) == key[:5]:
+    if record and (digest := _expected(record)) and stat_matches(record, key):
         return {'sha256': digest}
     return {'sha256': _digest(path, key)}
 
@@ -160,13 +226,15 @@ def compiled_inputs(plan, dataset, library, store, live_store, provide, *, impor
     # actual digest at capture, but cannot shortcut later stat checks.
     files = {}
     registered = {}
+    attested = {}
     for path, record in sorted(paths.items()):
         result = content(path, record=record)
         if (expected := _expected(record)) and result != {'sha256': expected}:
             raise InputChanged(f'File does not match its registered SHA-256: {path}')
         files[str(path)] = result
+        if expected:
+            attested[str(path)] = attestation(path, record)
         if expected and None not in _registered_key(record):
-            registered[str(path)] = {**dict(zip(('size', 'mtime_ns', 'ctime_ns', 'dev', 'ino'),
-                                                _registered_key(record))), 'sha256': expected}
+            registered[str(path)] = {**dict(zip(REGISTERED_STAT, _registered_key(record))), 'sha256': expected}
     return {'inputs': sha256_json(identities),
-            'files': files, 'registered': registered}
+            'files': files, 'registered': registered, 'attested': attested}

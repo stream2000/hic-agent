@@ -354,8 +354,8 @@ def id_part_problems(root, name, m):
     quals = {next(iter(q)) if isinstance(q, dict) else q for q in m.get('qualifiers') or []}
     for part, spec in parts.items():
         at = f'{where}.{part}'
-        if part in quals or part in (declared(m) or {}):
-            out.append(f'{at}: an id part takes a name of its own, not a qualifier\'s or a parameter\'s')
+        if part in quals:
+            out.append(f'{at}: an id part cannot share a qualifier\'s name')
         cases = spec.get('cases') if isinstance(spec, dict) else None
         if not isinstance(cases, list) or not cases or not all(isinstance(c, dict) for c in cases):
             out.append(f'{at}: cases lists maps {{when: {{<parameter>: on | off | <value>}}, kind: <word>}}, the last '
@@ -1106,10 +1106,14 @@ def recipe_rows(library, query, values, profile=None):
         why += [f'{q} {r}' for q, r in dropped.items()]
         quals = [next(iter(q)) if isinstance(q, dict) else q for q in m.get('qualifiers') or []]
         sweeps = []
+        group = group_of(library.root, m) if quals else None
         for q in quals:
             if q in dropped:
                 continue
             names = template_names(q, concepts)
+            if group:
+                prefix = group.removesuffix('-family') + '_'
+                names += [prefix + n for n in names]
             v = next((values[n] for n in reversed(names) if n in values), None)
             sweeps.append((q, v if isinstance(v, list) else [v]))
         items = [(q, [json.dumps(v) for v in vs if v is not None]) for q, vs in sweeps]

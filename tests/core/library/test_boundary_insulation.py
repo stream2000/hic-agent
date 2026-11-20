@@ -10,9 +10,12 @@ import pytest
 import yaml
 
 from assets.operators import insulation
+from hicagent.compiler import compile_query
+from hicagent.composing import generate, request_of
 from hicagent.dataset import Dataset
 from hicagent.schema import StepContext, StepInput
 from hicagent.workspace.store import Store
+from tests.helpers.engine import toy_workspace
 from tests.helpers.library import context, defaults, matrix_input, operator_module, shipped, write_cooler
 
 RES = 25000
@@ -183,6 +186,68 @@ def test_registered_boundary_calls_are_evaluable_exactly_where_the_calls_made_he
     key = ['chrom', 'start', 'end', 'evaluable']
     pd.testing.assert_frame_equal(registered[key].reset_index(drop=True), called[key].reset_index(drop=True))
     assert int(registered.evaluable.sum()) == 4                          # 15 (support), 20 (bad bin) and 38 (edge) are not evaluable
+
+
+def test_boundary_count_comparison_delivers_both_counts_and_uses_the_selected_count(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ws = toy_workspace(tmp_path)
+    library = ws.library()
+    flow = generate(library, request_of(['boundary_count_change']))['flow']
+    references = {'toy': {'chromsizes_lengths': {'a': 400_000}}}
+    window = SIZES_WINDOW
+    bins = pd.DataFrame({'chrom': 'a', 'start': np.arange(40) * BIN, 'end': (np.arange(40) + 1) * BIN})
+    table = bins.assign(is_bad_bin=False, **{f'log2_insulation_score_{window}': -0.5,
+                                           f'n_valid_pixels_{window}': 6})
+    table.loc[10, f'n_valid_pixels_{window}'] = 5
+    table.loc[15, 'is_bad_bin'] = True
+    table.loc[20, f'log2_insulation_score_{window}'] = np.nan
+    calls = []
+    read = operator_module('_common').read_table
+    for sample, condition, peaks, eligible in [
+        ('A', 'Control', [1, 3, 10, 15, 20, 36, 37], [3, 36]),
+        ('B', 'Treatment', [1, 3, 10], [3]),
+    ]:
+        path = tmp_path / f'{sample}.parquet'
+        table.assign(**{f'boundary_strength_{window}': table.index.isin(peaks).astype(float)}).to_parquet(path)
+        track = StepInput(sample, 'insulation_track', path, None,
+                          {'sample': sample, 'condition': condition, 'reference': {'assembly': 'toy'}})
+        output = library.operators['call_boundaries'].run(
+            context(tmp_path, sample, references=references), {'track': [track]},
+            {'window': window, 'threshold': 0.5, 'support_fraction': 0.66},
+        )
+        called = read(output.files['boundaries'])[0]
+        assert called.start.tolist() == [i * BIN for i in peaks]
+        assert called.loc[called.evaluable, 'start'].tolist() == [i * BIN for i in eligible]
+        calls.append(StepInput(sample, 'boundary_set', output.files['boundaries'], None, track.facts))
+
+    retention = library.operators['set_retention'].run(
+        context(tmp_path, 'retention'), {'reference': calls[:1], 'calls': calls, 'support': []},
+        defaults(library, 'set_retention', window=window, reference_condition='Control'),
+    )
+    summary = StepInput('summary', 'metric_table', retention.files['summary'], None, {})
+    recipes = {}
+    for mode, given, selected in [('all', {}, (7, 3)), ('evaluable', {'calls': 'evaluable'}, (2, 1))]:
+        compiled = compile_query(library, ws.dataset, ws.store, flow,
+                                 {'windows': [500_000], 'boundary_depth_seeds': [], **given})
+        assert not compiled['errors'], compiled['errors']
+        recipes[mode] = {row['id'] for row in compiled['how']['measure_recipes']
+                         if row['measure'] == 'boundary_count_change'}
+        pair_step = next(step for step in compiled['steps']
+                         if step.get('operator') == 'sample_pair_difference'
+                         and step['params'].get('result_key') == 'boundary_count')
+        result = library.operators['sample_pair_difference'].run(
+            context(tmp_path, f'pair-{selected[0]}'), {'values': [summary]}, pair_step['params'],
+        )
+        pair, = pd.read_csv(result.files['pairs'].with_suffix('.tsv'), sep='\t').itertuples(index=False)
+        assert (pair.value_a, pair.value_b) == selected
+        assert (pair.n_called_raw_a, pair.n_called_raw_b) == (7, 3)
+        assert (pair.n_called_evaluable_a, pair.n_called_evaluable_b) == (2, 1)
+        assert pair.difference == pytest.approx(abs(np.log2(selected[1] / selected[0])))
+    assert recipes == {
+        mode: {f'boundary_count_change[boundary_source=called,calls={mode},window=500000]'}
+        for mode in ('all', 'evaluable')
+    }
+    assert 'boundary_count_change[boundary_source=called,window=500000]' not in recipes['all']
 
 
 CROSS_WINDOW = 50000

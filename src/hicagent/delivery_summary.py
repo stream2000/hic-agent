@@ -1043,6 +1043,9 @@ def attach_delivery_summary(receipt, destination):
         lines.extend(f'Library setting: {value}: {reason}' for (verb, value, reason) in settings if verb == name)
     from .conversion import methods_lines
     lines.extend(methods_lines(receipt.get('conversions') or []))
+    for track in receipt.get('gc_tracks', []):
+        lines.append(f"GC track for {track['assembly']} at {track['bin_size']} bp was {track['status']} using "
+                     f"{track['method']}. FASTA sha256 {track['fasta_sha256']}, track sha256 {track['sha256']}.")
     lines.append(f"Trace: query={receipt['query']['name']}, run={receipt['run_id']}, environment lock sha256={receipt['environment']}; "
                  "the file, sha256 and object ID of each card are in basis; the full operator metadata is in the receipt's expanded.")
     # Full text: the run return is layered (methodology comes on request via detail), and a cap here dropped actual parameters.

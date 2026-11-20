@@ -1,7 +1,14 @@
 """What the first screen says about the positions a run measured (core-set B, R4/R5 11-19): where they come from (a call
 in this run, a call reused from an earlier run, a registered set), what a parameter left out before measuring, and only
 the limits whose condition the run meets."""
+import csv
 import importlib.util
+import re
+from statistics import mean
+
+import pytest
+
+from hicagent.delivery_summary import run_readme
 
 from tests.helpers.library import SET  # the library tree: core + lab + the test set
 
@@ -14,6 +21,50 @@ def load_cards():
 
 
 cards = load_cards()
+
+
+@pytest.mark.parametrize('measure', ['compartment_strength', 'loop_strength'])
+def test_delivery_headline_and_readme_point_to_the_tables_behind_the_numbers(tmp_path, measure):
+    readings = cards._render().registry()[measure]['readings']
+    primary, secondary = readings['primary'], readings['secondary']
+    specs = [primary, *(secondary if isinstance(secondary, list) else [secondary])]
+    conditions = {'a': 'Control', 'b': 'Control', 'c': 'Treated', 'd': 'Treated'}
+    folder = 'result/contrast'
+    tables = {}
+    for i, spec in enumerate(specs):
+        tables.setdefault(spec['table'], []).extend(
+            dict(sample=sample, condition=condition, **spec['where'], value=10 * i + j)
+            for j, (sample, condition) in enumerate(conditions.items(), start=1)
+        )
+    delivers = []
+    for table, rows in tables.items():
+        path = tmp_path / folder / table
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('w', newline='') as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter='\t')
+            writer.writeheader()
+            writer.writerows(rows)
+        delivers.append(dict(measure=measure, table=table, path=f'{folder}/{table}', quantity=table))
+    query = {'name': 'contrast', 'measures': [{'measure': measure, 'primary': True}]}
+    receipt = dict(run_id='run-1', dataset='toy', query=query, delivery_folder=folder, delivers=delivers,
+                   steps=[], expanded=[], checks=[], outputs=[],
+                   how={'params': [{'name': 'reference_condition', 'value': 'Control'}]})
+    rendered = cards.cards(receipt, query, conditions, tmp_path)
+    receipt['card_details'] = rendered
+    readme = run_readme(receipt, tmp_path, None, query, cards.HERE.parent)
+    opening = next(line for line in rendered['page'].splitlines() if f' ({measure}): ' in line)
+    card_table = opening.rsplit('; table ', 1)[1]
+    readme_table = next(line.partition(': ')[2] for line in readme.splitlines() if line.startswith('Main table: '))
+    shown = tuple(float(number) for number in re.search(r'Treated ([\d.]+) \(control ([\d.]+)\)', opening).groups())
+    for table in (card_table, readme_table):
+        with (tmp_path / folder / table).open(newline='') as handle:
+            rows = list(csv.DictReader(handle, delimiter='\t'))
+        metric = next(spec['where']['metric'] for spec in specs if spec['table'] == table)
+        assert shown == tuple(mean(float(row['value']) for row in rows
+                                   if row['condition'] == condition and row['metric'] == metric)
+                              for condition in ('Treated', 'Control'))
+    for table in tables:
+        assert table in rendered['measures'][measure]
 
 
 def test_a_card_states_the_registered_calls_limit_only_when_the_registered_calls_were_taken():

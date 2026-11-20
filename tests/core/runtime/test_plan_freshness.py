@@ -8,6 +8,7 @@ import shutil
 import pytest
 import yaml
 
+from hicagent import plan_freshness
 from hicagent.runtime_protocol import ProtocolError
 from hicagent.schema import sha256_file
 from tests.core.runtime.test_protocol import project  # shared synthetic operator fixture
@@ -18,7 +19,7 @@ def _map_record(path, *, complete=False):
     result = {'path': str(path), 'size': info.st_size, 'mtime_ns': info.st_mtime_ns,
               'sha256': sha256_file(path), 'resolutions': {50000: {'chromsizes': {'chrA': 2000000}}}}
     if complete:
-        result.update(ctime_ns=info.st_ctime_ns, dev=info.st_dev, ino=info.st_ino)
+        result.update(ctime_ns=info.st_ctime_ns, ino=info.st_ino)
     return result
 
 
@@ -136,6 +137,27 @@ def test_registered_digest_shortcuts_only_a_matching_full_stat(project, selectio
     assert hashed == [selected]
 
 
+def test_a_large_input_is_hashed_once_across_processes_and_a_replacement_is_still_caught(project, selection, monkeypatch):
+    """B2: a plan of eight 2.4 GB .hic files rehashed all of them on every compile. The digest is kept by path and full
+    stat key, so a new process reuses it and a file replaced with the same size and mtime is hashed again."""
+    _, flow, selected, _ = selection
+    monkeypatch.setattr(plan_freshness, 'KEEP_DIGEST_BYTES', 0)
+    hashed = _count_map_hashes(monkeypatch, selected)
+    first = project.reopen().explain(flow=flow, params={'choice': 1})
+    assert first['status'] == 'ready', first['decisions']
+    plan_freshness._digest.cache_clear()  # what a new process starts with
+    ws = project.reopen()
+    second = ws.explain(flow=flow, params={'choice': 2})
+    assert second['status'] == 'ready', second['decisions']
+    assert hashed == [selected]
+    _replace_with_same_size_and_mtime(selected)
+    plan_freshness._digest.cache_clear()
+    with pytest.raises(ProtocolError) as error:
+        ws.run_plan(second['plan_id'])
+    assert error.value.code == 'stale_plan'
+    assert hashed == [selected, selected]
+
+
 def test_fingerprints_reference_payloads_for_the_bound_assembly(project, selection, monkeypatch):
     ws, flow, _, _ = selection
     manifest = project.assets / 'operators' / 'toy.yaml'
@@ -173,3 +195,41 @@ def test_fingerprints_reference_payloads_for_the_bound_assembly(project, selecti
     with pytest.raises(ProtocolError) as error:
         ws.run_plan(plan['plan_id'])
     assert error.value.code == 'stale_plan'
+
+
+def test_a_registered_digest_stands_while_size_mtime_ctime_and_inode_match_whatever_the_device(tmp_path, monkeypatch):
+    """D115: one NFS file has another st_dev on each host, so the registered sha256 is taken on a stat match of size,
+    mtime_ns, ctime_ns and ino at the registered path; any field off rehashes; a record without them falls back."""
+    path = tmp_path / 'map.hic'
+    path.write_bytes(b'contact bytes' * 100)
+    record = _map_record(path, complete=True)
+    hashed = _count_map_hashes(monkeypatch, path)
+    digest = {'sha256': record['sha256'].removeprefix('sha256:')}
+
+    assert plan_freshness.content(path, record={**record, 'dev': -1}) == digest
+    assert plan_freshness.attestation(path, record) == plan_freshness.STAT_MATCH
+    assert hashed == []
+    for field in ('size', 'mtime_ns', 'ctime_ns', 'ino'):
+        plan_freshness._digest.cache_clear()
+        off = {**record, field: record[field] + 1}
+        assert plan_freshness.content(path, record=off) == digest
+        assert plan_freshness.attestation(path, off) == plan_freshness.RECOMPUTED
+        assert len(hashed) == 1, field
+        hashed.clear()
+    plan_freshness._digest.cache_clear()
+    old = _map_record(path)   # registered before D115: no ctime_ns, no ino
+    assert plan_freshness.content(path, record=old) == digest
+    assert plan_freshness.attestation(path, old) == plan_freshness.RECOMPUTED and hashed == [path]
+
+
+def test_the_plan_receipt_says_how_each_registered_input_was_attested(project, selection):
+    ws, flow, selected, _ = selection
+    registry = project.registry / 'toy.yaml'
+    raw = yaml.safe_load(registry.read_text())
+    raw['samples']['A']['files']['mcool'] = _map_record(selected, complete=True)
+    registry.write_text(yaml.safe_dump(raw))
+    ws = project.reopen()
+    plan = ws.explain(flow=flow, params={'choice': 1})
+    assert plan['status'] == 'ready', plan['decisions']
+    stored = ws.store.get_record('plans', plan['plan_id'])
+    assert stored['fingerprints']['attested'] == {str(selected): plan_freshness.STAT_MATCH}

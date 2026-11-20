@@ -381,3 +381,25 @@ def test_nan_balancing_attributes_still_refuse_the_layer(tmp_path):
     assert dataset.unbalanced == {('Control_1', 25000): ['weight']}
     with pytest.raises(ValueError, match='cannot be used'):
         dataset.matrix('Control_1', 25000, Store(tmp_path / 'workspace'))
+
+
+def test_the_refusal_of_an_unusable_layer_names_the_parameter_the_request_selects_it_by(env, tmp_path, monkeypatch):
+    """B10: a composed query selects the decay maps by decay_bin_size; the refusal said "give bin_size", which that
+    request does not have, so every caller's next call was refused again."""
+    from hicagent import compiler
+    library, dataset, store, _ = env
+    real = scalar_registry(tmp_path, converged=False, var=float('nan'))
+    layers = real.samples['Control_1']['files']['mcool']['resolutions']
+    layers[50000] = {'chromsizes': {'chr1': 100000}, 'weight_columns': ['weight']}   # a layer that converged
+    monkeypatch.setattr(compiler, 'select_with_earlier',
+                        lambda *a, **k: [real.matrix('Control_1', 25000, Store(tmp_path / 'workspace'))])
+    library.queries['composed'] = {
+        'name': 'composed', 'parameters': {'decay_bin_size': {'type': 'int'}},
+        'inputs': {'matrices': {'type': 'matrix', 'select': {'samples': ['Control_1'], 'bin_size': '$decay_bin_size'}}},
+        'steps': [{'id': 'score', 'operator': 'score', 'in': ['matrices'], 'for_each': 'matrices'}],
+        'outputs': {'track': {'type': 'track', 'from': 'score'}}}
+    result = compile_query(library, dataset, store, 'composed', params={'decay_bin_size': 25000})
+    [error] = [e for e in result['errors'] if e['where'] == 'inputs.matrices.select']
+    assert 'give decay_bin_size one of them' in error['what'] and '50000' in error['what']
+    with pytest.raises(ValueError, match='give bin_size one of them'):   # a caller that knows no name gets bin_size
+        real.matrix('Control_1', 25000, Store(tmp_path / 'workspace2'))

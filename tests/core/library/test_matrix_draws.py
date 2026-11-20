@@ -273,9 +273,12 @@ def test_a_draw_that_cannot_be_balanced_is_a_limit_of_the_data_naming_the_chromo
     with pytest.raises(Exception) as caught:
         run(shallow, 'shallow')
     assert getattr(caught.value, 'data_unavailable', False) and 'beta' in str(caught.value)              # a limit of the data naming the chromosome
-    with pytest.raises(Exception) as slow:
-        run(deep, 'one-iteration', cis_only=True, tol=1e-30, max_iters=1)
-    assert getattr(slow.value, 'data_unavailable', False) and 'did not converge' in str(slow.value)
+    # D114: a balance that did not converge keeps its final weights (cooler store_final) and says so
+    slow = run(deep, 'one-iteration', cis_only=True, tol=1e-30, max_iters=1)
+    [note] = slow.stats['data_notes']
+    assert 'did not converge after 1 iterations' in note and 'seed 0' in note and 'alpha' in note
+    assert False in slow.facts['matrix']['weights']['weight']['converged']
+    assert np.isfinite(cooler.Cooler(str(slow.files['matrix'])).bins()['weight'][:]).any()
     # beta is not analysed: balanced on alpha alone, beta keeps NaN weights and is marked not analysed
     out = run(shallow, 'alpha-only', cis_only=True, chroms=['alpha'])
     weights = cooler.Cooler(str(out.files['matrix'])).bins()[:]

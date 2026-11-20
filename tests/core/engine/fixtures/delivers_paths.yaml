@@ -54,7 +54,7 @@ structure-change-recovery:
   - pair_contrast/contrast.tsv | analysis=boundary_insulation
   - compare_positions/summary.tsv
   - compare_positions/positions.tsv
-  - sample_pair_difference/pairs.tsv | metric=n_called_evaluable
+  - sample_pair_difference/pairs.tsv | analysis=boundary_count
   - pair_contrast/contrast.tsv | analysis=boundary_count
   - set_retention/summary.tsv | sample=
   - call_boundaries/thresholds.tsv
@@ -185,7 +185,7 @@ time-course-endpoints:
   - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
   - saddle/region_strength.tsv
   - saddle/cells.tsv
-  - sample_pair_difference/pairs.tsv | metric=n_called_evaluable
+  - sample_pair_difference/pairs.tsv | analysis=boundary_count
   - pair_contrast/contrast.tsv | analysis=boundary_count
   - sample_pair_difference/pairs.tsv | analysis=decay_slope
   - pair_contrast/contrast.tsv | analysis=decay_slope
@@ -288,7 +288,7 @@ treatment-factor-comparison:
   - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
   - saddle/region_strength.tsv
   - saddle/cells.tsv
-  - sample_pair_difference/pairs.tsv | metric=n_called_evaluable
+  - sample_pair_difference/pairs.tsv | analysis=boundary_count
   - pair_contrast/contrast.tsv | analysis=boundary_count
   - sample_pair_difference/pairs.tsv | analysis=decay_slope
   - pair_contrast/contrast.tsv | analysis=decay_slope

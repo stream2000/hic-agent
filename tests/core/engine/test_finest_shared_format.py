@@ -45,3 +45,15 @@ def test_cooler_only_data_gives_the_same_bin(tmp_path):
 def test_without_the_format_the_finest_shared_bin(tmp_path):
     data = dataset(tmp_path, mcool_res=[], hic_res=[1000, 5000])
     assert default(data, 'dataset.finest_shared_resolution:mcool') == (1000, 'data')
+
+
+def test_the_decay_scale_is_the_cooler_resolution_nearest_1_kb_not_the_finest(tmp_path):
+    """B9: a registry with a 500 bp layer gave a 500 bp P(s) for a 100 kb-10 Mb slope. The decay measures take the shared
+    cooler resolution nearest 1 kb (the cooltools contacts_vs_distance tutorial's), passing over a .hic-only 1 kb."""
+    near = 'dataset.shared_resolution_near:1000:mcool'
+    for sub in ('a', 'b'):
+        (tmp_path / sub).mkdir()
+    assert default(dataset(tmp_path, mcool_res=[500, 1000, 5000], hic_res=[]), near) == (1000, 'data')
+    assert default(dataset(tmp_path / 'a', mcool_res=[5000, 25000], hic_res=[1000]), near) == (5000, 'data')
+    assert default(dataset(tmp_path / 'b', mcool_res=[500, 10000], hic_res=[]), near) == (500, 'data')   # nearest
+
