@@ -75,6 +75,8 @@ def _parameter_bindings(plan, declarations, given, authored, prefix, settings):
         spec = parameters[name]
         if "requires" in spec:
             spec["requires"] = replace_parameters(declarations[key]["requires"], expressions)
+        if "logbin_ranges" in spec:
+            spec["logbin_ranges"] = replace_parameters(declarations[key]["logbin_ranges"], expressions)
         if "default_from" in spec:
             spec["default_from"] = rename_default(declarations[key]["default_from"], renamed)
             if default_reads(declarations[key]) & changed:

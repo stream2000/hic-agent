@@ -11,7 +11,7 @@ from hicagent_config import Config
 
 from .compiler import input_refs
 from .runners import reference_paths
-from .schema import sha256_json
+from .schema import recorded_size, sha256_json
 
 
 class InputChanged(ValueError):
@@ -85,7 +85,7 @@ RECOMPUTED = 'sha256 recomputed'
 
 def _registered_key(record):
     # Records without ctime_ns or ino (registered before D115) cannot attest to a replacement or a restored mtime.
-    return (record.get('size', record.get('size_bytes')), record.get('mtime_ns'),
+    return (recorded_size(record), record.get('mtime_ns'),
             record.get('ctime_ns'), record.get('ino'))
 
 

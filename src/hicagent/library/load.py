@@ -297,6 +297,9 @@ def check_execution(name, spec):
     cores = execution.get('cores', 'all')
     if cores != 'all' and (type(cores) is not int or cores < 1):
         raise ValueError(f"{name}.execution.cores: expected 'all' or a positive integer, got {cores!r}")
+    when = execution.get('when', {})
+    if not isinstance(when, dict) or any(key not in spec.get('params', {}) for key in when):
+        raise ValueError(f"{name}.execution.when: expected a mapping of operator parameters to values")
 
 
 def bind_environment(library, name, spec):

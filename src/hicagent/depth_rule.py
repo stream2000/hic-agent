@@ -5,7 +5,7 @@ declared depth-sensitive (`depth_rule:`, generated from the registry's `depth_se
 
 - **Depth.** Each selected sample's cis contacts on the analysed chromosomes at the family's bin size (one read of
   the matrix per sample and chromosome, kept in the workspace's `cis_contacts.json`, keyed by the file's path, size
-  and modification time).
+  and modification time). For a .hic-only layer, read the stored cis sums from its matrix headers.
 - **Covered.** Each measure is checked on the sample pairs its own verdict compares (pairs()): the reference
   condition's replicate pairs against the reference with each other condition; for a verdict that sets one condition
   against another's baseline (a second baseline) also that condition's replicates against it x the compared one; for an
@@ -14,33 +14,27 @@ declared depth-sensitive (`depth_rule:`, generated from the registry's `depth_se
   (`compares`, see KINDS), never the engine's. When on every one of them the largest depth
   ratio (deeper / shallower) of the compared pairs is no larger than that of the baseline replicate pairs, depth
   differences of that size are already in the baseline: the main number reads full depth.
-- **Not covered.** When an asked measure declared depth-sensitive is not covered, the family's same-depth branch is
-  computed and that measure's main number reads it; the others of the family read full depth (equal depth beside them
-  as a check). With none declared sensitive the branch is not computed: not needed, the depth difference adds noise
-  that the replicate comparison carries.
-- **Not the caller's to set** (three seeds agreeing is not evidence that a change is not noise). The seeds follow
-  this rule only (CRITERION). A call gives a seeds parameter (the family's own, or depth_seeds for all) only as [] to
-  leave same depth out, which the plan follows and each card's reason
-  says; seeds it gives are refused, and so is the retired same_depth switch (taking and ignoring a value silently
-  changes what the call meant; the compiler's refusal says the rule and how to turn it off, retired_hint).
+- **Opt-in (D119).** Draws are off by default. A measured depth gap beyond the baseline
+  replicate pairs is a hint for an asked depth-sensitive measure. The family seeds parameter
+  accepts [] or the fixed list SEEDS, and depth_seeds can set the same choice for every family.
 - **Depth in a measure's definition is not this rule.** A measure computed on maps brought to
   equal depth as part of what it is (registry equal_depth_definition: replicate_scc as HiCRep does it,
   and on its draw replicate_decay_difference, sample_grouping, condition_separation; depth_difference) draws in its own step, with its own seeds, whenever it is asked;
   the rule does not list it and [] does not turn it off; its card says it is computed at equal depth by definition
   (depth_reads `definition`), not that a same-depth check ran.
-- **Which branch a main number reads.** Same depth when the branch runs, the depths are not covered and the measure
+- **Which branch a main number reads.** Same depth when the branch runs by request and the measure
   is declared depth-sensitive; else full depth.
   Each delivered measure gets {branch: main|depth, reason} in the receipt (depth_reads), the reason one clause a
   card prints as it stands.
 - **Seeds.** Whenever the branch is computed it runs with MIN_SEEDS seeds (0, 1, 2), as parallel jobs: one draw
   cannot show how much the draw itself moves a verdict, three can show a disagreement (measures/same_depth.yaml).
-- **No comparison.** With no sample of another condition (one condition described) the branch is not computed; a
+- **No comparison.** With no sample of another condition (one condition described) the branch has no default recommendation; a
   descriptive measure (registry verdict: none) is never declared sensitive (assets/tools/render.py checks it),
   so alone it never turns the branch on.
 - **One source.** This plan's choice per measure (receipt depth_reads) is what the cards, the plan page and the
   delivery read; the registry says only whether a measure is declared depth-sensitive (depth_sensitive) or computed at
   equal depth by definition (equal_depth_definition), never which branch is "primary".
-- A sample whose depth cannot be read (no mcool at that bin size) leaves the ratios unknown: treated as not covered.
+- Unread depths leave their comparisons unknown and do not trigger hints.
 - **An empty baseline is not "beaten by everything".** A time-course step with no replicate pair of its own conditions is set against the
   reference condition's replicate pairs, the ruler trajectory_steps lists beside the step; a comparison that has no
   baseline pair even then is not judged (covered None) and never turns the branch on: with no replicate there is no
@@ -53,13 +47,9 @@ import json
 from pathlib import Path
 
 MIN_SEEDS = 3
+SEEDS = list(range(MIN_SEEDS))
 CACHE = 'cis_contacts.json'
-# what the plan page says about the seeds, in place of a parameter to fill (lines below)
-CRITERION = ('the plan sets them, they are not a parameter of the call: same depth runs, with 3 seeds, only when an '
-             'asked measure declared depth-sensitive (registry depth_sensitive) compares sample pairs that differ in depth '
-             'beyond the replicate pairs it compares them with; otherwise it is not computed. Seeds are draws of the same '
-             'samples, not replicates: seeds that agree say the draw barely moves a number, not that a change is '
-             'beyond replicate variation. A call gives a seeds parameter only as [] to leave same depth out')
+RAW_CIS = 'raw cis contacts'
 
 
 # what agreeing seeds say, where no verdict card says it (delivery_summary.depth_lines; the cards say it themselves)
@@ -77,17 +67,26 @@ def _layer(dataset, sample, bin_size):
     return layer.get('path', record.get('path')), layer.get('internal', f'/resolutions/{bin_size}')
 
 
-def cis_contacts(dataset, store, samples, bin_size, chroms):
+def cis_contacts(dataset, store, samples, bin_size, chroms, bases=None):
     """{sample: cis contacts on chroms at bin_size, or None when it cannot be read}, read once per file and
     chromosome (cached in the workspace)."""
+    bases = {} if bases is None else bases
     path = Path(store.root) / CACHE if store is not None else None
     cache = json.loads(path.read_text()) if path and path.is_file() else {}
     out, changed = {}, False
     for sample in samples:
         layer = _layer(dataset, sample, bin_size)
         if layer is None:
-            out[sample] = None
+            from .hic_depth import cis_depth
+            hic = (dataset.samples[sample].get('files') or {}).get('hic') or {}
+            read = (cis_depth(hic['path'], bin_size, chroms)
+                    if hic.get('path') and bin_size in hic.get('resolutions', []) else None)
+            if read is None:
+                out[sample] = None
+            else:
+                out[sample], bases[sample] = read
             continue
+        bases[sample] = RAW_CIS
         file, internal = layer
         stat = Path(file).stat()
         total, clr = 0, None
@@ -117,14 +116,15 @@ def ratios(depths, groups, reference):
     condition and every cross-condition pair."""
     if any(v is None for v in depths.values()):
         return None, None
-    r = lambda a, b: max(depths[a], depths[b]) / max(1, min(depths[a], depths[b]))
+    def ratio(a, b):
+        return max(depths[a], depths[b]) / max(1, min(depths[a], depths[b]))
     if reference not in groups:
-        within = [r(a, b) for members in groups.values() for a, b in itertools.combinations(members, 2)]
-        cross = [r(a, b) for (c, ms), (d, ns) in itertools.combinations(groups.items(), 2) for a in ms for b in ns]
+        within = [ratio(a, b) for members in groups.values() for a, b in itertools.combinations(members, 2)]
+        cross = [ratio(a, b) for (c, ms), (d, ns) in itertools.combinations(groups.items(), 2) for a in ms for b in ns]
         return within, cross
     ref = groups.get(reference) or []
-    within = [r(a, b) for a, b in itertools.combinations(ref, 2)]
-    cross = [r(a, b) for a in ref for c, members in groups.items() if c != reference for b in members]
+    within = [ratio(a, b) for a, b in itertools.combinations(ref, 2)]
+    cross = [ratio(a, b) for a in ref for c, members in groups.items() if c != reference for b in members]
     return within, cross
 
 
@@ -204,23 +204,47 @@ def pairs(groups, reference, values, compares=()):
     return out
 
 
-def coverage(depths, comparisons):
-    """[{what, within, cross, covered, baseline}] of the comparisons with a compared pair: within / cross the largest
-    depth ratio (deeper / shallower) of the baseline and of the compared pairs, None when a depth is unknown; covered
-    when the compared pairs differ in depth no more than the baseline pairs do, False when they differ more, and
-    None (not judged) when there is no baseline pair at all: an empty set has no ratio to be beyond, so it never
-    turns the same-depth branch on (a comparison is (what, baseline pairs, compared pairs[, where the baseline
-    came from])). baseline: where a baseline taken from elsewhere than the compared conditions came from."""
-    r = lambda a, b: max(depths[a], depths[b]) / max(1, min(depths[a], depths[b]))
-    known = all(depths.get(s) is not None for _, base, comp, *_ in comparisons for p in base + comp for s in p)
+def coverage(depths, comparisons, bases=None):
+    """Compare each verdict's largest depth ratio with its own replicate baseline.
+
+    For a stored symmetric sum S, the raw count lies between S/2 and S. A
+    recommendation requires the compared ratios to exceed the baseline even
+    at the ends of those intervals. An unread or ambiguous pair stays unknown.
+    """
+    bases = bases or {}
+
+    def bounds(sample):
+        total = depths[sample]
+        return (total if bases.get(sample, RAW_CIS) == RAW_CIS else total / 2, total)
+
+    def ratio_bounds(pair):
+        (a_low, a_high), (b_low, b_high) = map(bounds, pair)
+        return (max(1, a_low / max(1, b_high), b_low / max(1, a_high)),
+                max(1, a_high / max(1, b_low), b_high / max(1, a_low)))
+
     out = []
     for what, base, comp, *source in comparisons:
         if not comp:
             continue
-        within = max((r(*p) for p in base), default=None) if known else None
-        cross = max(r(*p) for p in comp) if known else None
+        samples = {s for pair in base + comp for s in pair}
+        stored = any(bases.get(s, RAW_CIS) != RAW_CIS for s in samples)
+        within = cross = covered = unknown = None
+        if any(depths.get(s) is None for s in samples):
+            unknown = 'sample depths could not all be read'
+        else:
+            cross_low, cross_high = map(max, zip(*map(ratio_bounds, comp)))
+            cross = cross_low
+            if base:
+                within_low, within_high = map(max, zip(*map(ratio_bounds, base)))
+                within = within_high
+                if cross_low > within_high:
+                    covered = False
+                elif cross_high <= within_low:
+                    cross, within, covered = cross_high, within_low, True
+                else:
+                    unknown = 'the stored .hic cis matrix sums do not establish whether the compared pairs exceed the replicate baseline'
         out.append({'what': what, 'within': within, 'cross': cross, 'baseline': source[0] if source else '',
-                    'covered': None if known and within is None else (known and cross <= within)})
+                    'stored': stored, 'unknown': unknown, 'covered': covered})
     return out
 
 
@@ -229,6 +253,8 @@ def _x(v):
 
 
 def _cover(c):
+    if c['unknown']:
+        return f"for {c['what']}, {c['unknown']}"
     if c['covered'] is None:
         return (f"for {c['what']}, no replicate pair to set the depth ratios (up to {_x(c['cross'])}) against: not judged, "
                 'not counted as beyond')
@@ -240,34 +266,33 @@ def _cover(c):
 
 
 def _beyond(c):
-    if c['cross'] is None:
-        return 'the sample depths could not all be read'
+    compared = (f"at least {_x(c['cross'])} from stored .hic cis matrix sums" if c['stored']
+                else f"up to {_x(c['cross'])}")
     if c['what'] == 'reference':
-        return (f"the cross-condition depth ratios (up to {_x(c['cross'])}) go beyond those between the reference "
+        return (f"the cross-condition depth ratios ({compared}) go beyond those between the reference "
                 f"replicates (up to {_x(c['within'])})")
-    return (f"for {c['what']}, the depth ratios (up to {_x(c['cross'])}) go beyond the baseline replicates"
+    return (f"for {c['what']}, the depth ratios ({compared}) go beyond the baseline replicates"
             f"{' (' + c['baseline'] + ')' if c.get('baseline') else ''} (up to {_x(c['within'])})")
 
 
 def reason(param, d, seeds, off, checked):
     """(branch, reason) of one measure: main (full depth) or depth (same depth), and why in one clause a card prints
     verbatim ("reads same depth (why: <reason>)", "full depth only this time (same depth not computed: <reason>)");
-    off: the call turned same depth off (<param>: []), the only seeds value a call gives (the compiler refuses others);
+    off: the call explicitly turned same depth off;
     checked: its coverage (coverage(): one entry per comparison its verdict makes)."""
     basis = f" (registry basis: {d['basis']})" if d.get('basis') else ''
     beyond = [c for c in checked if c['covered'] is False]
     if off:
-        return 'main', f'the call turned same depth off ({param}: [])'
+        return 'main', f'the call turned same depth off ({param}=[])'
+    if seeds and d['sensitive']:
+        return 'depth', f'the call requested a same-depth reading and this measure is declared depth-sensitive{basis}'
     if not checked:
         return 'main', 'there is no cross-condition pair, so no depth difference enters a change'
-    if not beyond:
-        return 'main', '; '.join(_cover(c) for c in checked) + ('' if not seeds else
-                                                                  ', so the main number reads full depth; same depth runs beside it for another measure of the family')
+    if beyond and d['sensitive']:
+        return 'main', '; '.join(_beyond(c) for c in beyond)
     if not d['sensitive']:
-        return 'main', (f'same depth is not needed: this measure is not declared depth-sensitive{basis}' if not seeds else
-                        f'this measure is not declared depth-sensitive{basis}, so the main number reads full depth; same '
-                        'depth runs beside it as a check')
-    return 'depth', f"{'; '.join(_beyond(c) for c in beyond)}, and this measure is declared depth-sensitive{basis}, so the main number reads same depth"
+        return 'main', f'this measure is not declared depth-sensitive{basis}'
+    return 'main', '; '.join(_cover(c) for c in checked)
 
 
 def depth_plan(query, dataset, store, values, sources, groups, readable=None):
@@ -291,32 +316,45 @@ def depth_plan(query, dataset, store, values, sources, groups, readable=None):
         family = param.removesuffix('depth_seeds').removesuffix('_')
         bin_size = values.get(f'{family}_bin_size', values.get('bin_size'))
         chroms = values.get(f'{family}_chroms', values.get('chroms')) or []
-        depths = cis_contacts(dataset, store, samples, bin_size, chroms)
-        within, cross = ratios(depths, groups, reference)
+        bases = {}
+        depths = cis_contacts(dataset, store, samples, bin_size, chroms, bases)
+        exact = all(basis == RAW_CIS for basis in bases.values())
+        within, cross = ratios(depths, groups, reference) if exact else (None, None)
         every = {m: declared(v) for m, v in listed.items()}
-        checked = {m: coverage(depths, pairs(groups, reference, values, d['compares'])) for m, d in every.items()}
+        checked = {m: coverage(depths, pairs(groups, reference, values, d['compares']), bases) for m, d in every.items()}
         named = {m: d for m, d in every.items() if not asked or m in asked}
-        off = sources.get(param) == 'caller' or sources.get('depth_seeds') == 'caller'   # the compiler refused any seeds a call gave but []
-        beyond = {m for m in named if any(c['covered'] is False for c in checked[m])}
-        if off:
-            seeds, why = [], f'the call turned same depth off ({param}: [])'
+        supplied = next((key for key in (param, 'depth_seeds') if sources.get(key) == 'caller'), None)
+        off = supplied is not None and not values.get(supplied)
+        seeds = SEEDS if named and supplied is not None and not off else []
+        comparisons = [c for m in named for c in checked[m]]
+        hit = sorted(m for m, d in named.items() if d['sensitive'] and
+                     any(c['covered'] is False for c in checked[m]))
+        hint = None
+        if hit and supplied is None:
+            gap = '; '.join(dict.fromkeys(_beyond(c) for m in hit for c in checked[m] if c['covered'] is False))
+            hint = gap + ', and ' + ', '.join(hit) + (' is' if len(hit) == 1 else ' are') + ' declared depth-sensitive'
+        if seeds:
+            why = f'the call set {supplied}={SEEDS}'
+        elif off:
+            why = f'the call set {supplied}=[]'
         elif not named:
-            seeds, why = [], 'no asked measure of this family has a same-depth reading'
-        elif not any(checked[m] for m in named):
-            seeds, why = [], 'no sample of another condition is compared with the reference, so no depth difference enters a change'
-        elif not beyond:
-            seeds, why = [], 'not needed: ' + '; '.join(dict.fromkeys(_cover(c) for m in named for c in checked[m]))
-        elif not any(named[m]['sensitive'] for m in beyond):
-            seeds, why = [], ('not needed: no asked measure of this family changes its expected value with depth (each '
-                              'says why below), so depth differences between the samples add noise only, which the '
-                              'replicate comparison carries')
+            why = 'no asked measure of this family has a same-depth reading'
+        elif not comparisons:
+            why = 'no sample of another condition is compared with the reference'
+        elif hint:
+            why = hint
+        elif any(c['unknown'] for c in comparisons):
+            why = '; '.join(dict.fromkeys(_cover(c) for c in comparisons if c['unknown']))
+            unknown = ', '.join(s for s, count in depths.items() if count is None)
+            if unknown:
+                why += f' ({unknown})'
+        elif any(c['covered'] is False for c in comparisons):
+            why = 'no asked measure with a depth gap beyond the baseline is declared depth-sensitive'
         else:
-            seeds = list(range(MIN_SEEDS))
-            hit = sorted(m for m in beyond if named[m]['sensitive'])   # beyond is a set: its order changed with the hash seed
-            why = ('; '.join(dict.fromkeys(_beyond(c) for m in hit for c in checked[m] if c['covered'] is False))
-                   + ', and ' + ', '.join(hit) + ' are declared depth-sensitive')
+            why = '; '.join(dict.fromkeys(_cover(c) for c in comparisons))
         values[param] = seeds
-        sources[param] = 'depth_rule'
+        if sources.get(param) != 'caller':
+            sources[param] = 'depth_rule'
         # every measure the family lists (a composer's added measure is computed though not asked); `asked` marks
         # the ones the seeds decision and the plan page went by
         measures = {}
@@ -330,19 +368,17 @@ def depth_plan(query, dataset, store, values, sources, groups, readable=None):
                        'covered': not any(c['covered'] is False for m in named for c in checked[m]), 'off': off,
                        'within': [round(x, 3) for x in within] if within is not None else None,
                        'cross_max': round(max(cross), 3) if cross else None,
-                       'depths': depths, 'measures': measures}
+                       'depths': {s: count for s, count in depths.items() if bases.get(s, RAW_CIS) == RAW_CIS},
+                       'stored_matrix_sums': {s: count for s, count in depths.items() if bases.get(s, RAW_CIS) != RAW_CIS},
+                       'measures': measures, 'hint': hint}
     return plan
 
 
 def retired_hint(name, params):
-    """What a refused call reads: same_depth (retired 11-15) or seeds the call gave; the rule same depth follows now;
-    how to turn it off (the family's seeds parameter, or every one, given as [])."""
     family = name.removesuffix('same_depth').removesuffix('depth_seeds').removesuffix('_')
     own = [p for p in params if family and p.removesuffix('depth_seeds').removesuffix('_') == family] or list(params)
-    what = (f'{name} is retired: equal depth is no longer a switch of the call' if name.endswith('same_depth') else
-            f'{name} no longer takes seeds from the call')
-    return (f"{what}. Same-depth seeds: {CRITERION.split('. A call gives')[0]}. To leave same depth out, give "
-            + ' and '.join(f'{p}: []' for p in own) + f'; otherwise drop {name} from params and the plan decides.')
+    choices = ', '.join(f'{p}={SEEDS}' for p in own)
+    return f'Same-depth draws use fixed seeds. To run them, give {choices}. To leave them out, give [] or omit the parameter.'
 
 
 NO_DEPTH = 'this measure has no same-depth reading'
@@ -368,11 +404,8 @@ def lines(plan):
     main number reads."""
     if not plan:
         return []
-    out = ['Depth branch (the main number of each measure reads the branch named; depths are cis contacts on the analysed '
-           f'chromosomes). Same-depth seeds: {CRITERION}:']
+    out = []
     for param, p in plan.items():
-        runs = f"same depth runs with seeds {p['seeds']}" if p['seeds'] else 'same depth not computed'
-        reads = '; '.join(f"{m} reads {x['reads']} ({'declared depth-sensitive' if x['sensitive'] else 'not declared depth-sensitive'})"
-                          for m, x in p['measures'].items() if x.get('asked', True))
-        out.append(f"- {p['family'] or 'family'} ({param}): {runs}: {p['why']}." + (f' {reads}.' if reads else ''))
+        if p['seeds']:
+            out.append(f"- {p['family'] or 'family'} same depth runs with seeds {p['seeds']}: {p['why']}.")
     return out

@@ -9,6 +9,8 @@
   contacts_vs_distance tutorial. Numbers move only on data with a cooler layer finer than 1 kb (GSE162617: 500 bp
   becomes 1 kb); pass `decay_bin_size` for the old value.
 
+- Decay now defaults to the coarsest shared cooler layer with enough diagonal spacing for the lowest requested range (cooltools 0.7.0 logbin_expected). Results can move wherever this selects a different layer (GSE162617 moves from 1 kb to 20 kb). Pass the previous layer as `decay_bin_size` to reproduce it.
+
 ## 0.1.0
 
 The first release. Grouped by what a user of the engine or an author of assets notices.

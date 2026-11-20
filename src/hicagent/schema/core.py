@@ -18,6 +18,15 @@ def sha256_json(value):
     return sha256_bytes(canonical_json(value).encode())
 
 
+# A file record names its size under one of these keys: registries built at different times use size, size_bytes or
+# (conversion provenance: source_hic, source_image) bytes.
+SIZE_KEYS = ('size', 'size_bytes', 'bytes')
+
+
+def recorded_size(record):
+    return next((record[key] for key in SIZE_KEYS if key in record), None)
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with Path(path).open('rb') as handle:

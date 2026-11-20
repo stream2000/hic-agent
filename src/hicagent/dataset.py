@@ -5,7 +5,7 @@ import yaml
 
 from hicagent_config import registry_file
 
-from hicagent.schema import make_object_id, sha256_json
+from hicagent.schema import make_object_id, recorded_size, sha256_json
 
 
 def matrix_chroms(dataset):
@@ -579,7 +579,7 @@ class Dataset:
                     errors.append({'where': f'dataset.{file["path"]}', 'what': str(e)})
                     continue
                 now = {'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
-                registered = {'size': file.get('size', file.get('size_bytes')), 'mtime_ns': file['mtime_ns']}
+                registered = {'size': recorded_size(file), 'mtime_ns': file['mtime_ns']}
                 if now != registered:
                     errors.append({'where': f'dataset.{file["path"]}', 'what': 'file does not match its registration',
                                    'registered': registered, 'now': now})

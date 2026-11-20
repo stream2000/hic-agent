@@ -2,6 +2,7 @@
 that only the .hic has is passed over for the decay family (its operators read cooler). Synthetic registry."""
 from types import SimpleNamespace
 
+import pytest
 import yaml
 
 from hicagent.compiler import parameter_default
@@ -57,3 +58,18 @@ def test_the_decay_scale_is_the_cooler_resolution_nearest_1_kb_not_the_finest(tm
     assert default(dataset(tmp_path / 'a', mcool_res=[5000, 25000], hic_res=[1000]), near) == (5000, 'data')
     assert default(dataset(tmp_path / 'b', mcool_res=[500, 10000], hic_res=[]), near) == (500, 'data')   # nearest
 
+
+
+@pytest.mark.parametrize("cooler, bands, density, expected", [
+    ([1000, 10000, 25000, 50000], [[100000, 1000000]], 10, 25000),
+    ([1000, 10000, 25000, 50000], [[1000000, 10000000], [50000, 100000]], 10, 10000),
+    ([1000, 10000, 25000, 50000], [100000, 1000000], 5, 50000),
+    ([1000, 10000, 50000], [], 10, 1000),
+    ([1000, 10000, 50000], [[100, 10000]], 10, 1000),
+])
+def test_decay_default_preserves_nominal_log_bins_on_shared_cooler_layers(tmp_path, cooler, bands, density, expected):
+    data = dataset(tmp_path, mcool_res=cooler, hic_res=[20000])
+    spec = {"type": "int", "default_from": "dataset.shared_resolution_for_log_bins:mcool",
+            "logbin_ranges": [dict(measure="decay_slope", range="$band", bins_per_decade=density, when=[])]}
+    value, _ = parameter_default(SimpleNamespace(), data, "decay_bin_size", spec, {"band": bands})
+    assert value == expected

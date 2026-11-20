@@ -5,6 +5,8 @@ In e2e, not core: it runs three included measures and the comparison on the synt
 import pandas as pd
 import yaml
 
+from hicagent.depth_rule import SEEDS
+
 from tests.helpers.engine import toy_workspace
 
 
@@ -17,8 +19,10 @@ def test_factor_include_matches_the_named_effects_for_the_measures_it_reads(tmp_
     windows = [250000]
     slope_ranges = [[100000, 1000000]]
     factors = ["Control", "Treatment", "FactorB"]
+    # same-depth draws are opt-in (D119): the fixed seeds turn them on, so the include, the named question and the
+    # composition each deliver both branches and are compared on both
     common = {"chroms": ["chrA"], "condition_order": factors,
-              "label_check": [], "batch_check": [], "plots": []}
+              "label_check": [], "batch_check": [], "plots": [], "depth_seeds": SEEDS}
     flow = {
         "name": "toy-factor-subset",
         "parameters": {

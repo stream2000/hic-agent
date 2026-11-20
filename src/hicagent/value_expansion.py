@@ -131,8 +131,7 @@ def expand_values(steps, parameters, bind_parameter, exported=None, later_copies
                 if child.get('for_each'):
                     child['for_each'] = local(child['for_each'])
                 if 'bind' in child:
-                    child['bind'] = {k: v if v == [] else [local(x) for x in v] if isinstance(v, list) else local(v)
-                                     for k, v in child['bind'].items()}
+                    child['bind'] = {k: remap(v) for k, v in child['bind'].items()}
                 # Where the copy sits (block ids, outer first) and the values its sweeps bound: an include
                 # inside passes them on (same-named parameters), every step carries them as labels.
                 child['_scope'] = [('block', original['id'])] + child.get('_scope', [])

@@ -920,6 +920,7 @@ class Workspace:
     @staticmethod
     def _replay_parameters(rows, target):
         """Carry caller choices that the lowered target still accepts."""
+        from .depth_rule import SEEDS
         from .planning import DEFAULT_SOURCES
         excluded = {name for name, spec in target.get('parameters', {}).items() if spec.get('after_results')}
         declared = target.get('parameters', {})
@@ -937,8 +938,8 @@ class Workspace:
             reason = None
             if actual not in declared and '.' not in param:
                 reason = 'retired or absent from the current template'
-            elif actual in planned and p['value']:
-                reason = 'seeds are set by the current plan'
+            elif actual in planned and p['value'] and p['value'] != SEEDS:
+                reason = 'the current plan uses the fixed same-depth seeds'
             elif not caller:
                 reason = f'not a caller choice (source: {origin or "unknown"})'
             if reason:

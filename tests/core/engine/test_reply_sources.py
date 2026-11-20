@@ -122,3 +122,27 @@ def test_a_verdict_line_gives_the_replicate_pairs_own_values_beside_their_spread
     text = cards._margin_text(row)
     assert all(value in text for value in ('-0.0417', '0.0599', '0.061', '0.00113'))
     assert cards._margin_text(dict(row, margin='')) == ''
+
+
+def test_index_keeps_the_answering_cards_verdict_when_the_doubt_above_takes_the_room():
+    """B21 (asset test W1, 11-20): three long labels in doubt above the index left no room, and the one card that answers
+    the request lost its verdict (`- name:…`) while the optional cards kept their names."""
+    direct = ('compartment_domain_contact_change', 'not judged', 'a reading of the contact change by class')
+    optional = [(f'optional_measure_{k} (optional)', 'not judged', 'reading') for k in range(4)]
+    listed = [direct, *optional]
+    for reserve in (1500, 1650, 1700, 1800, 5000):
+        index = cards._index(listed, 'result/x/cards.md', 13715, reserve=reserve)
+        lines = [x for x in index if x.startswith('- ')]
+        assert lines[0].startswith('- compartment_domain_contact_change: not judged')   # the verdict, whole
+        if reserve >= 1650:   # no room for the reading: the line ends with the verdict
+            assert lines[0] == '- compartment_domain_contact_change: not judged'
+            assert index[-2].startswith('… and ')   # the optional names that did not fit collapse into a count
+        if reserve <= 1700:   # the doubt leaves some room: the whole index fits in the first 2,000
+            assert len('\n'.join(index)) + reserve <= cards.INDEX_LIMIT
+    # with room to spare, every card keeps a line and the answering card its reading
+    index = cards._index(listed, 'result/x/cards.md', 13715)
+    assert len([x for x in index if x.startswith('- ')]) == 5 and ' | a reading' in index[1]
+    # a verdict longer than the room is cut inside, its first word stays
+    long = [('answering', 'moves strongly toward the active compartment ' * 40, ''), *optional]
+    line = cards._index(long, 'result/x/cards.md', 13715, reserve=1500)[1]
+    assert line.startswith('- answering: moves') and line.endswith('…')

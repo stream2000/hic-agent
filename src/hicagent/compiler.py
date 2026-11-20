@@ -6,6 +6,7 @@ import difflib
 from functools import cache
 import heapq
 import json
+import math
 import re
 
 from pathlib import Path
@@ -42,6 +43,10 @@ def _when(value, bind_parameter, where):
         if "equals" in value:
             name, expected = value["equals"]
             return bind_parameter(name, ["string"], where) == expected
+        if "contains" in value:
+            name, member = value["contains"]
+            bound = bind_parameter(name, "list[string]", where)
+            return isinstance(bound, list) and member in bound
         return not _when(value["not"], bind_parameter, where)
     # Keep each switch separate: flattening lists erases an empty component.
     if isinstance(value, list) and any(isinstance(item, dict) for item in value):
@@ -57,8 +62,12 @@ def _off(value, bind_parameter, where):
     for item in value if isinstance(value, list) else [value]:
         if isinstance(item, dict):
             if not _when(item, bind_parameter, where):
-                off.append(f"{str(item['equals'][0]).lstrip('$')} is not {item['equals'][1]}" if "equals" in item
-                           else "not " + str(item["not"]).lstrip("$"))
+                if "contains" in item:
+                    off.append(str(item["contains"][0]).lstrip("$"))
+                elif "equals" in item:
+                    off.append(f"{str(item['equals'][0]).lstrip('$')} is not {item['equals'][1]}")
+                else:
+                    off.append("not " + str(item["not"]).lstrip("$"))
         elif not _enabled(bind_parameter(item, SWITCH, where)):
             off.append(str(item).lstrip("$"))
     return off
@@ -263,15 +272,62 @@ def _declare_hint(dataset, spec):
             "details in describe(names=[\"external_sets\"]).")
 
 
-def _shared_in_formats(dataset, formats):
+def _shared_in_formats(dataset, formats, samples=None):
     """The resolutions every sample has in one of the listed formats (`mcool`, `mcool,juicer_dense`), ascending."""
     kinds = [k.strip() for k in formats.split(",") if k.strip()]
+    records = dataset.samples.values() if samples is None else (dataset.samples[name] for name in samples)
     sizes = [{r for r in {r for rs in sample_resolutions(s).values() for r in rs}
-              if matrix_format(s, r) in kinds} for s in dataset.samples.values()]
+              if matrix_format(s, r) in kinds} for s in records]
     return sorted(set.intersection(*sizes)) if sizes else []
 
 
-def parameter_default(library, dataset, name, spec, context, included=False):
+def _logbin_resolution(dataset, spec, context, formats):
+    """The coarsest layer whose diagonal spacing fits the tightest nominal log bin."""
+    limits = []
+    asked = context.get("measures")
+    for rule in spec.get("logbin_ranges", []):
+        if asked and rule["measure"] not in asked:
+            continue
+        if any(not _enabled(context.get(gate[1:])) for gate in rule["when"]):
+            continue
+        bands = context.get(rule["range"][1:])
+        if not isinstance(bands, list) or not bands:
+            continue
+        if not isinstance(bands[0], list):
+            bands = [bands]
+        density = rule["bins_per_decade"]
+        for band in bands:
+            if not isinstance(band, list) or len(band) != 2:
+                continue
+            lo, hi = band
+            if all(isinstance(v, (float, int)) and math.isfinite(v) for v in band) and 0 <= lo < hi:
+                # Fixed logbin_expected edges are rounded to whole diagonals. Use the spacing before rounding
+                # to preserve the nominal density rather than count the wider bins the rounding leaves.
+                limits.append((lo * math.expm1(math.log(10) / density), lo, hi, density))
+    chosen = min(limits) if limits else None
+    if chosen:
+        limit, lo, hi, density = chosen
+        samples = selected_samples(dataset, context) or None
+        eligible = [r for r in _shared_in_formats(dataset, formats, samples) if r <= limit]
+        if eligible:
+            size = max(eligible)
+            return size, (f"Decay layer {_distance_label(size)} is the coarsest shared layer that fits "
+                          f"the nominal log bins at {_distance_label(lo)}–{_distance_label(hi)} "
+                          f"(cooltools logbin_expected, {density} bins per decade).")
+    shared = _shared_in_formats(dataset, formats) or dataset.options("shared_bin_sizes")
+    size = min(shared, key=lambda r: (abs(r - 1000), r))
+    why = ("no shared layer fits the nominal log-bin spacing" if chosen else "there is no active distance range")
+    return size, f"Decay layer {_distance_label(size)} uses the nearest-1 kb default because {why}."
+
+
+def _distance_label(bp):
+    for unit, factor in (("Mb", 1_000_000), ("kb", 1_000)):
+        if bp >= factor:
+            return f"{bp / factor:g} {unit}"
+    return f"{bp:g} bp"
+
+
+def parameter_default(library, dataset, name, spec, context, included=False, basis=None):
     # An include's literal defaults belong to that module. Parent bindings
     # override them explicitly; dataset defaults apply to public parameters.
     if included and "default" in spec:
@@ -363,6 +419,11 @@ def parameter_default(library, dataset, name, spec, context, included=False):
         # which operator does not read the format).
         shared = _shared_in_formats(dataset, origin.split(":", 1)[1])
         return (shared[0] if shared else min(dataset.options("shared_bin_sizes"))), "data"
+    if origin and origin.startswith("dataset.shared_resolution_for_log_bins:"):
+        value, why = _logbin_resolution(dataset, spec, context, origin.split(":", 1)[1])
+        if basis is not None:
+            basis[name] = why
+        return value, "data"
     if origin and origin.startswith("dataset.shared_resolution_near:"):
         # A conventional scale (e.g. 100 kb for compartments, 1 kb for P(s)) mapped onto what the data has; with
         # :<format>[,<format>] only the resolutions every sample has in those formats (as finest_shared_resolution).
@@ -2543,6 +2604,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     supplied, provide, accept = params or {}, provide or {}, set(accept or []) | set(dataset.defaults.get("accept") or [])
     declarations = query.get("parameters", {})
     values, sources, pending = {}, {}, {}
+    parameter_basis = {}
     aliases = {alias: name for name, spec in dataset.conditions.items() for alias in spec.get("aliases", [])}
     # The user's wording and the registered name are the same condition: a group keyed by a
     # registered alias is renamed to the registered name (Control) once, here.
@@ -2691,7 +2753,8 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     def default_parameter(name, spec, context, included=False, report=True):
         context = replace_parameters(context, values)
         try:
-            return parameter_default(library, dataset, name, spec, context if included else scoped_values(name, context), included)
+            return parameter_default(library, dataset, name, spec, context if included else scoped_values(name, context),
+                                     included, basis=parameter_basis if report else None)
         except DefaultRefused as refusal:
             # only a default the plan takes refuses (the receipt's look at a given parameter's rule does not)
             if report and name not in refused:
@@ -2702,7 +2765,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     # "alias.param": a parameter of an included template or of a step, set by the caller (applied in _expand).
     dotted = {k: v for k, v in supplied.items() if "." in k and k not in declarations}
     measure_names = measure_registry(library)
-    from .depth_rule import retired_hint
+    from .depth_rule import SEEDS, retired_hint
     rule_params = list(query.get("depth_rule") or {})
     for name in supplied.keys() - declarations.keys() - dotted.keys():
         if name in measure_names:
@@ -2731,7 +2794,17 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     for name in accept - library.checks.keys() - ENGINE_CHECKS:
         issue("accept", "unknown check", got=name)
     invalid = set()
+    # The generated log-bin rule can read range and switch defaults declared after the scale.
+    from .param_use import default_reads
+    resolution_order = dict(declarations)
     for name, spec in declarations.items():
+        if str(spec.get("default_from") or "").startswith("dataset.shared_resolution_for_log_bins:"):
+            reads = default_reads(spec)
+            scope = contexts.get(name, {})
+            reads |= {scope.get(key, key) for key in reads}
+            before = {key: item for key, item in resolution_order.items() if key in reads}
+            resolution_order = {**before, **resolution_order}
+    for name, spec in resolution_order.items():
         if name in supplied:
             value, source = supplied[name], ("confirmed_groups" if name in derived else
                                              "condition_order" if name in narrowed else
@@ -2765,6 +2838,8 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
             continue
         before = len(errors)
         values[name] = normalize(value, spec["type"], "params." + name)
+        if len(errors) == before and "choices" in spec and values[name] not in spec["choices"]:
+            issue("params." + name, "unsupported parameter value", got=values[name], options=spec["choices"])
         if len(errors) != before:
             invalid.add(name)
         sources[name] = source
@@ -2832,13 +2907,12 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
             return value
         return normalize(replace_parameters(value, values), kind, where)
 
-    # seeds are the plan's: a call may only turn same depth off (<param>: []); any seeds it gives are refused
-    # (a template without a depth rule, depth-sensitivity, takes its seeds from the call: they are its question)
+    # For the optional draw, [] and the fixed seeds are the only switch values.
+    # The depth-sensitivity query has no depth rule and takes seeds as its main input.
     for name in rule_params + (["depth_seeds"] if rule_params and "depth_seeds" in declarations
                                and "depth_seeds" not in rule_params else []):
-        if sources.get(name) == "caller" and values.get(name) and name not in invalid:
-            issue("params." + name, "seeds are set by the plan", got=values[name], hint=retired_hint(name, rule_params))
-            values[name] = []   # the plan sets the seeds
+        if sources.get(name) == "caller" and name not in invalid and values.get(name) not in ([], SEEDS):
+            issue("params." + name, "use [] or the fixed seeds", got=values[name], hint=retired_hint(name, rule_params))
     # a parameter that only works beside another (`only_with: <name>` in its entry; the second site set beside the first)
     # is refused when given alone: it would be read by nothing
     for name, spec in declarations.items():
@@ -2867,7 +2941,14 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     from .depth_rule import depth_plan
     depth = None
     if query.get("depth_rule") and not errors and not invalid and not waiting:
-        readable = depth_readings(query, lambda w, k: _when(w, bind_parameter, "outputs." + k + ".when"))
+        # An off-by-default seeds parameter cannot say whether the optional output
+        # could be produced. Resolve its other switches with the draw enabled.
+        draw_values = dict.fromkeys((*rule_params, "depth_seeds"), SEEDS)
+
+        def bind_with_draw(value, kind, where):
+            return bind_parameter(replace_parameters(value, draw_values), kind, where)
+
+        readable = depth_readings(query, lambda w, k: _when(w, bind_with_draw, "outputs." + k + ".when"))
         if contexts:
             depth = {}
             for key, rule in query["depth_rule"].items():
@@ -3670,10 +3751,30 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
            "steps": {"total": total, "reused": reused, "skipped_by_provided": skipped,
                      **({"restored_from_store": restored} if restored else {}),
                      **({"left_out_by_measures": by_measures} if kept is not None else {})}}
+    from .label_rule import label_advice
+    named = [m for m in asked_measures(query, values) if m not in
+             {entry["measure"] for entry in query.get("auto_measures") or []}]
+    extras = [
+        {"what": f"{p['family'] or 'family'} same-depth draws", "why": p["why"],
+         "switch": param, "value": SEEDS, "recommended": bool(p.get("hint"))}
+        for param, p in (depth or {}).items() if not p["seeds"] and any(m["asked"] for m in p["measures"].values())
+    ]
+    label_why, label_hint = label_advice(labelled, steps, named)
+    if label_why:
+        extras.append({"what": "sample label check (including same-depth SCC)", "why": label_why,
+                       "switch": LABEL_CHECK, "value": ["enabled"], "recommended": bool(label_hint)})
+    from .extra_advice import side_products
+    extras.extend(side_products(named, values, sources))
+    if extras:
+        how["not_run"] = extras
+        how["hints"] = [{k: v for k, v in row.items() if k != "recommended"}
+                        for row in extras if row["recommended"]]
     from .measure_schema import annotate_params, recipe_rows
     annotate_params(library, query, how["params"], declarations,
                     lambda n: (default_parameter(n, declarations[n], dict(values), report=False) or (None,))[0])
     for row in how["params"]:
+        if row["name"] in parameter_basis:
+            row["basis"] = parameter_basis[row["name"]]
         if row["name"] in not_applied:
             row.update(applies=False, reason=not_applied[row["name"]])
     if not errors:
@@ -3846,8 +3947,8 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
             "label_plan": labelled,
             # the label check the rule turned off (no replicates) has its own line; it is not a switch to turn on
             "off_measures": [o for o in off_measures(query, values)
-                             if not (labelled and not labelled["on"] and labelled["given"] is None
-                                     and o["measure"] in LABEL_MEASURES)],
+                             if not (labelled and not labelled["on"] and o["measure"] in LABEL_MEASURES
+                                     and any(g["parameter"] == LABEL_CHECK for g in o["switches"]))],
             "used_registered": used_registered(query, values, sources, dataset),
             # the quantity a caller reads for each step (a failed step's error names it, not the step id)
             "items": {step["id"]: _item_name(step, notes, delivered_measures, skip_fragments()) for step in steps}}

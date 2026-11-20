@@ -1,25 +1,14 @@
-"""Whether a plan checks the sample labels before it reads a change between conditions.
+"""Plan the opt-in SCC screen for grouping, merge suitability and separation.
 
-A template or composition with a cross-condition verdict carries the label check (sample_grouping and
-condition_separation under the `label_check` switch, added by the asset set's generator, not by each template). At
-compile time, in the same place as the depth rule:
-
-- **On** when at least two conditions are compared and every compared condition has at least two samples: each
-  sample can then be checked against its own replicates and against the other conditions (the routine sample QC
-  before differential analysis: sample distances and PCA before testing, DESeq2 vignette; for Hi-C, replicate
-  against non-replicate SCC, Yang et al. 2017, Yardimci et al. 2019).
-- **On for the replicated conditions** when a compared condition has a single sample but another has replicates: the
-  replicated conditions are checked as usual and a single-sample condition is marked "no replicate to check" (its
-  label is not verified).
-- **Off** when fewer than two conditions are compared, or no compared condition has a replicate: there is nothing to
-  check a label against (a time course of one sample per point).
-- **Given by the caller**: used as given; [] leaves it out, and the plan page says so.
-The plan page has one line saying which and why; how to leave it out is on it.
+The DESeq2 vignette uses sample distances and PCA for QC before differential
+testing. The Hi-C counterpart compares replicate with non-replicate SCC
+(Yang et al. 2017 and Yardimci et al. 2019).
 """
 from __future__ import annotations
 
 PARAM = 'label_check'
 MEASURES = ('sample_grouping', 'condition_separation')
+SIMILARITY_MEASURES = {*MEASURES, 'replicate_scc', 'merge_suitability'}
 ON = ['enabled']
 
 
@@ -32,42 +21,41 @@ def added_by_generator(query, switch):
 
 
 def label_plan(query, values, sources, groups):
-    """{on, why, given, conditions: {condition: n samples}} and the switch it sets in values (source label_rule);
-    None for a template without the label check."""
+    """Resolve the opt-in switch and record which selected conditions have replicates.
+
+    Templates with an automatic label screen default to []. An explicit opt-in
+    adds its QC measures alongside the selected measures.
+    """
     if PARAM not in (query.get('parameters') or {}) or not added_by_generator(query, PARAM):
         return None
-    sizes = {c: len(m) for c, m in groups.items() if m}
-    if sources.get(PARAM) == 'caller':
-        on = bool(values.get(PARAM))
-        why = ('given by the caller' if on else
-               f'left out by the caller ({PARAM}=[]): no measure of this plan compares the sample labels with the maps, '
-               'and a swapped label reads like replicate variation')
-        return {'on': on, 'why': why, 'given': values.get(PARAM), 'conditions': sizes}
-    single = sorted(c for c, n in sizes.items() if n < 2)
-    replicated = [c for c, n in sizes.items() if n >= 2]
-    if len(sizes) < 2:
-        on, why = False, 'fewer than two conditions are compared'
-    elif not replicated:
-        on, why = False, ('every compared condition has a single sample: no replicate to check a label against '
-                          '(a time course of one sample per point)')
-    elif single:
-        # the conditions with replicates are checked as usual; a condition of one sample has no replicate of its own, so
-        # the check marks it "no replicate" and cannot say whether its label is right
-        on, why = True, (f"each sample of {', '.join(map(str, replicated))} is checked to group with its own condition on the "
-                         f"genome-wide SCC; {', '.join(map(str, single))} {'has' if len(single) == 1 else 'have'} a single sample: no "
-                         'replicate to check its label against, marked so (its label is not verified)')
-    else:
-        on, why = True, ('the plan compares conditions that each have replicates: before a change is read, each sample '
-                         'is checked to group with its own condition on the genome-wide SCC')
-    values[PARAM] = ON if on else []
-    sources[PARAM] = 'label_rule'
-    # a call naming some measures (measures=[...]) computes only those: the check is computed beside them all the
-    # same, whether the call went through a template or a composition, so it does not hang on the caller naming it
-    asked, added = values.get('measures'), []
-    if on and isinstance(asked, list) and asked and 'measures' in (query.get('parameters') or {}):
+    given = values.get(PARAM) if sources.get(PARAM) == 'caller' else None
+    if given is None:
+        values[PARAM], sources[PARAM] = [], 'label_rule'
+    added = []
+    asked = values.get('measures')
+    if given and isinstance(asked, list) and asked:
         added = [m for m in MEASURES if m not in asked]
         values['measures'] = asked + added
-    return {'on': on, 'why': why, 'given': None, 'conditions': sizes, 'added': added}
+    sizes = {c: len(m) for c, m in groups.items() if m}
+    return {'on': bool(given), 'given': given, 'conditions': sizes, 'added': added}
+
+
+def label_advice(plan, steps, named):
+    if not plan or plan['on']:
+        return None, None
+    if plan['given'] is not None:
+        return 'the call set label_check=[]', None
+    if len(plan['conditions']) < 2:
+        return 'fewer than two conditions are selected', None
+    if max(plan['conditions'].values()) < 2:
+        return 'each condition has one sample, so there are no replicate labels to compare', None
+    if any(step.get('operator') == 'merge_replicates' for step in steps):
+        reason = 'the plan pools replicates, so SCC can check whether the samples to be merged group together'
+    elif SIMILARITY_MEASURES.intersection(named):
+        reason = 'the plan names a measure of sample similarity, labels or merge suitability'
+    else:
+        return 'the plan contains no replicate pool or named label or similarity measure', None
+    return reason, reason
 
 
 BATCH_PARAM = 'batch_check'
@@ -93,10 +81,7 @@ def batch_plan(query, values):
 
 
 def lines(plan):
-    """The plan page's line: whether the labels are checked, why, and how to leave the check out."""
-    if not plan:
-        return []
-    what = ', '.join(MEASURES)
-    if plan['on']:
-        return [f'Label check ({what}): on, {plan["why"]}. To leave it out give {PARAM}=[].']
-    return [f'Label check ({what}): off, {plan["why"]}.']
+    """Describe an enabled label screen on the plan page."""
+    if plan and plan['on']:
+        return [f'Label check ({", ".join(MEASURES)}): on, requested with {PARAM}={ON}.']
+    return []

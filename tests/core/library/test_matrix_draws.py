@@ -1,6 +1,7 @@
 """C-LIB-6 matrix preparation on small synthetic coolers: same-depth draws (cooltools sampling, targets, reuse of bytes), resident
 balancing equal to cooler's own, balance settings a pool inherits only when its sources agree, and a draw too shallow to balance is
 a limit of the data (named chromosome), not an error."""
+from multiprocessing import active_children
 from types import SimpleNamespace
 
 import cooler
@@ -127,7 +128,7 @@ def test_resident_balance_equals_coolers_own_bit_for_bit_the_like_matrix_supplie
             expected, stats = cooler.balance_cooler(clr, **{k: params[k] for k in merge.BALANCE}, chunksize=params['chunksize'], store=True, store_name='custom')
             with clr.open() as group:
                 attrs = dict(group['bins']['custom'].attrs)
-            actual, resident = merge.balance_in_memory(clr, params, nproc=2)
+            actual, resident = merge.balance_in_memory(clr, params, nproc=1)
             np.testing.assert_array_equal(expected.view('u8'), actual.view('u8'))
             for key in stats:
                 np.testing.assert_equal(stats[key], resident[key])
@@ -163,6 +164,31 @@ def test_resident_balance_equals_coolers_own_bit_for_bit_the_like_matrix_supplie
                    rescale_marginals=True, chunksize=73, weight='weight')
     files = [rebalance.run(StepContext(tmp_path / n, tmp_path, 1, {}), {'matrix': [matrix]}, stamped).files['matrix'] for n in ('a', 'b')]
     assert sha256_file(files[0]) == sha256_file(files[1])
+
+
+def test_rebalance_uses_the_allotted_processes_and_preserves_weight_bits(tmp_path, monkeypatch):
+    path = toy_cool(tmp_path / 'matrix.cool', lambda i, j: 0 if i == 0 or j == 0 else 10 + (3 * i + j) % 17)
+    matrix = StepInput('toy', 'matrix', path, None, dict(sample='s', condition='c', reference={'assembly': 'toy'}))
+    params = {key: spec['default'] for key, spec in rebalance.spec['params'].items()}
+    params.update(chunksize=73, weight='custom')
+    balance = cooler.balance_cooler
+    before = {child.pid for child in active_children()}
+    workers = []
+
+    def observe_workers(*args, **kwargs):
+        result = balance(*args, **kwargs)
+        workers.append(len({child.pid for child in active_children()} - before))
+        return result
+
+    monkeypatch.setattr(cooler, 'balance_cooler', observe_workers)
+    files = []
+    for nproc in (1, 4):
+        ctx = StepContext(tmp_path / str(nproc), tmp_path, nproc, {})
+        files.append(rebalance.run(ctx, {'matrix': [matrix]}, params).files['matrix'])
+    assert workers == [0, 4]
+    weights = [cooler.Cooler(str(path)).bins()['custom'][:].to_numpy() for path in files]
+    assert np.isnan(weights[0]).any() and np.isfinite(weights[0]).any()
+    np.testing.assert_array_equal(weights[0].view('u8'), weights[1].view('u8'))
 
 
 FILTERS = dict(mad_max=5, ignore_diags=2, min_nnz=3, min_count=0, tol=1e-5)

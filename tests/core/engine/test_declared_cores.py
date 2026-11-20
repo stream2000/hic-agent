@@ -1,6 +1,8 @@
 """An operator's `execution: {cores: N}` caps the cores of each of its jobs, and the cores it leaves go to the other
 ready steps of the same pass (E2: a serial step held 6-16 cores since the scheduler gave every checked step its
 fair share). `cores: all` and no declaration are as before. Mock executor (tests/helpers/executor.py)."""
+import pytest
+
 from tests.helpers.executor import compiled, execute, step
 
 IDS = ["input-a", "input-b"]
@@ -53,3 +55,16 @@ def test_the_loop_pileup_operator_declares_one_core_because_its_pileups_are_seri
     steps = two_steps(monkeypatch, None)
     steps[0]["spec"]["execution"] = shipped().operators["measure_loops"].spec.get("execution", {})
     assert nprocs(execute(setup, compiled(steps))) == {("serial", 0): 1, ("wide", 0): 7}
+
+
+@pytest.mark.parametrize("pooled, expected", [(False, (4, 4)), (True, (8, 8))])
+def test_pooled_rebalance_gets_the_whole_budget_and_draws_share_it(setup, monkeypatch, pooled, expected):
+    from tests.helpers.library import shipped
+    execution = shipped().operators["rebalance_matrix"].spec["execution"]
+    steps = two_steps(monkeypatch, None)
+    steps[0]["params"]["inherit_contacts"] = pooled
+    steps[0]["spec"]["execution"] = execution
+    receipt = execute(setup, compiled(steps))
+    assert receipt["status"] == "completed"
+    result = nprocs(receipt)
+    assert (result[("serial", 0)], result[("wide", 0)]) == expected

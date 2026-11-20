@@ -47,7 +47,6 @@ structure-change-recovery:
   always:
   - replicate_retention/pairs.tsv
   - pair_contrast/contrast.tsv | analysis=boundary_retention
-  - chance_baseline/boundary_retention.tsv | analysis=boundary_retention
   - set_retention/summary.tsv
   - crossed_insulation_pairs/pairs.tsv
   - crossed_insulation_pairs/values.tsv
@@ -78,14 +77,6 @@ structure-change-recovery:
   - compartment_compare/sign_agreement.tsv
   - compartment_compare/segments.tsv
   - compartment_compare/bins.tsv
-  - sample_pair_difference/pairs.tsv | metric=compartment_strength
-  - pair_contrast/contrast.tsv | analysis=compartment_strength
-  - saddle/strength.tsv
-  - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
-  - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
-  - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
-  - saddle/region_strength.tsv
-  - saddle/cells.tsv
   - reference_track/pc1.tsv
   - sample_pair_difference/pairs.tsv | analysis=decay_slope
   - pair_contrast/contrast.tsv | analysis=decay_slope
@@ -143,12 +134,16 @@ structure-change-recovery:
   - plots/plot_loop_strength.tsv
   - plots/plot_loop_strength_apa.tsv
   - plots/plot_compartment_switching.tsv
-  - plots/plot_compartment_strength.tsv
-  - plots/plot_compartment_strength_saddle.tsv
   - plots/plot_reference_pc1.tsv
   - plots/plot_decay_slope.tsv
   - plots/plot_decay_slope_ps_curve.tsv
   - plots/plot_decay_slope_decay_slope_curve.tsv
+  plots,saddle_groupings has shared:
+  - saddle/cells.tsv
+  - plots/plot_compartment_strength.tsv
+  - plots/plot_compartment_strength_saddle.tsv
+  random_baseline:
+  - chance_baseline/boundary_retention.tsv | analysis=boundary_retention
   recovery:
   - recovery_status/status.tsv
   - pair_contrast/contrast.tsv | analysis=boundary_insulation_vs_treated
@@ -167,6 +162,15 @@ structure-change-recovery:
   - plots/plot_decay_slope_recovery.tsv
   registered_sample_boundaries,boundary_depth_seeds:
   - replicate_retention/pairs.tsv | analysis=registered_calls
+  saddle_groupings has own:
+  - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
+  - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
+  saddle_groupings has shared:
+  - sample_pair_difference/pairs.tsv | metric=compartment_strength
+  - pair_contrast/contrast.tsv | analysis=compartment_strength
+  - saddle/strength.tsv
+  - saddle/region_strength.tsv
   subset_name,boundary_peak_sets,position_sets:
   - match_boundaries/subset_near.tsv | analysis=retention
 time-course-endpoints:
@@ -177,14 +181,6 @@ time-course-endpoints:
   - measure_loops/summary.tsv | metric=['donut_oe', 'center_over_donut', 'apa_p2ll']
   - pair_contrast/contrast.tsv | analysis=['loop_strength_donut', 'loop_strength_p2ll']
   - measure_loops/values.tsv
-  - sample_pair_difference/pairs.tsv | metric=compartment_strength
-  - pair_contrast/contrast.tsv | analysis=compartment_strength
-  - saddle/strength.tsv
-  - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
-  - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
-  - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
-  - saddle/region_strength.tsv
-  - saddle/cells.tsv
   - sample_pair_difference/pairs.tsv | analysis=boundary_count
   - pair_contrast/contrast.tsv | analysis=boundary_count
   - sample_pair_difference/pairs.tsv | analysis=decay_slope
@@ -256,15 +252,26 @@ time-course-endpoints:
   plots:
   - plots/plot_loop_strength.tsv
   - plots/plot_loop_strength_apa.tsv
-  - plots/plot_compartment_strength.tsv
-  - plots/plot_compartment_strength_saddle.tsv
   - plots/plot_boundary_count_change.tsv
   - plots/plot_decay_slope.tsv
   - plots/plot_decay_slope_ps_curve.tsv
   - plots/plot_decay_slope_decay_slope_curve.tsv
   - plots/plot_reference_pc1.tsv
+  plots,saddle_groupings has shared:
+  - saddle/cells.tsv
+  - plots/plot_compartment_strength.tsv
+  - plots/plot_compartment_strength_saddle.tsv
   registered_sample_boundaries,boundary_depth_seeds:
   - replicate_retention/pairs.tsv | analysis=registered_calls
+  saddle_groupings has own:
+  - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
+  - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
+  saddle_groupings has shared:
+  - sample_pair_difference/pairs.tsv | metric=compartment_strength
+  - pair_contrast/contrast.tsv | analysis=compartment_strength
+  - saddle/strength.tsv
+  - saddle/region_strength.tsv
   sample_loop_calls:
   - loop_pair_retention/summary.tsv
   - sample_pair_difference/pairs.tsv | metric=loop_count
@@ -280,14 +287,6 @@ treatment-factor-comparison:
   - measure_loops/summary.tsv | metric=['donut_oe', 'center_over_donut', 'apa_p2ll']
   - pair_contrast/contrast.tsv | analysis=['loop_strength_donut', 'loop_strength_p2ll']
   - measure_loops/values.tsv
-  - sample_pair_difference/pairs.tsv | metric=compartment_strength
-  - pair_contrast/contrast.tsv | analysis=compartment_strength
-  - saddle/strength.tsv
-  - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
-  - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
-  - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
-  - saddle/region_strength.tsv
-  - saddle/cells.tsv
   - sample_pair_difference/pairs.tsv | analysis=boundary_count
   - pair_contrast/contrast.tsv | analysis=boundary_count
   - sample_pair_difference/pairs.tsv | analysis=decay_slope
@@ -351,12 +350,23 @@ treatment-factor-comparison:
   plots:
   - plots/plot_loop_strength.tsv
   - plots/plot_loop_strength_apa.tsv
-  - plots/plot_compartment_strength.tsv
-  - plots/plot_compartment_strength_saddle.tsv
   - plots/plot_boundary_count_change.tsv
   - plots/plot_decay_slope.tsv
   - plots/plot_decay_slope_ps_curve.tsv
   - plots/plot_decay_slope_decay_slope_curve.tsv
   - plots/plot_reference_pc1.tsv
+  plots,saddle_groupings has shared:
+  - saddle/cells.tsv
+  - plots/plot_compartment_strength.tsv
+  - plots/plot_compartment_strength_saddle.tsv
   registered_sample_boundaries,boundary_depth_seeds:
   - replicate_retention/pairs.tsv | analysis=registered_calls
+  saddle_groupings has own:
+  - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
+  - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
+  saddle_groupings has shared:
+  - sample_pair_difference/pairs.tsv | metric=compartment_strength
+  - pair_contrast/contrast.tsv | analysis=compartment_strength
+  - saddle/strength.tsv
+  - saddle/region_strength.tsv

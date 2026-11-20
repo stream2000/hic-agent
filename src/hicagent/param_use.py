@@ -27,6 +27,8 @@ SELECTED = {"reference_condition", "conditions"}
 def default_reads(spec):
     """The parameters a declared default reads (compiler.parameter_default)."""
     origin = str(spec.get("default_from") or "") if isinstance(spec, dict) else ""
+    if origin.startswith("dataset.shared_resolution_for_log_bins:"):
+        return {*SELECTED, "measures", *refs(spec.get("logbin_ranges"))}
     if origin.startswith(("param:", "chroms_of:")):
         return {origin.split(":", 1)[1]}
     if origin.startswith("min_items:"):
@@ -79,6 +81,10 @@ def switch_value(when, fixed):
             name, expected = when["equals"]
             name = str(name).removeprefix("$")
             return fixed[name] == expected if name in fixed else None
+        if "contains" in when:
+            param, member = when["contains"]
+            name = str(param).removeprefix("$")
+            return member in (fixed[name] or []) if name in fixed else None
         inner = switch_value(when["not"], fixed)
         return None if inner is None else not inner
     if isinstance(when, list):

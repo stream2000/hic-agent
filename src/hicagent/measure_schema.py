@@ -11,6 +11,8 @@ A measure file may carry `parameters:`, one entry per parameter that decides its
         multiple_of: <name>                                  optional: a length (bp) that must be a whole number of the
                                                              resolved parameter <name> (normally bin_size), checked at
                                                              compile; refused, never rounded
+        logbin_range: <name>                                 optional: this measure's range parameter for
+                                                             dataset.shared_resolution_for_log_bins
         applies_with: {<id part>: [<kind>, ...]}             optional: the parameter applies only when the run's kind
                                                              of that id part is listed; otherwise a swept parameter
                                                              does not fan out (the step runs once), it leaves the
@@ -592,7 +594,12 @@ def _entry_problems(where, entries, papers, concepts, operators):
             if not isinstance(base, str) or base not in entries or '.' in base or base == key:
                 out.append(f'{at}: multiple_of names another parameter of the same measure, declared in this map '
                            f'(normally bin_size; got {base!r})')
-        extra = set(e) - {'level', 'default', 'default_from', 'source', 'alternatives', 'multiple_of', 'applies_with'}
+        if 'logbin_range' in e:
+            band = e['logbin_range']
+            if not isinstance(band, str) or band not in entries or '.' in band or band == key:
+                out.append(f'{at}: logbin_range names another parameter of the same measure (got {band!r})')
+        extra = set(e) - {'level', 'default', 'default_from', 'source', 'alternatives', 'multiple_of', 'applies_with',
+                          'logbin_range'}
         if extra:
             out.append(f'{at}: unknown fields {sorted(extra)}')
     return out
@@ -882,8 +889,15 @@ def check_call(library, query, supplied, profile=None):
     measures = registry(library.root)
     concepts = _concepts(library.root)
     from_variant = (profile or {}).get('values') or {}
+    from .depth_rule import SEEDS
+    planned_depth = set(query.get('depth_rule') or {})
+    if planned_depth:
+        planned_depth.add('depth_seeds')
     errors = []
     for name, value in supplied.items():
+        if name in planned_depth and value in ([], SEEDS):
+            # The switch requests the recipe's fixed seeds, so they remain measure-owned.
+            continue
         retired = (concepts.get(name) or {}).get('retired_values') or {}
         if isinstance(value, str) and value in retired:
             # a value the library no longer has: refused with the rule now, never mapped to another value

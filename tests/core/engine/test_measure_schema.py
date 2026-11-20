@@ -359,7 +359,39 @@ def test_a_fully_strict_group_takes_its_shared_defaults_from_its_measures(tmp_pa
     params = plan['query']['parameters']
     assert params['slope_ranges']['default'] == [[100000, 1000000], [1000000, 10000000]]
     assert params['ratio_range']['default'] == [100000, 10000000]
-    assert params['bin_size']['default_from'] == 'dataset.shared_resolution_near:1000:mcool'
+
+
+def test_decay_measures_choose_the_layer_from_their_own_ranges_and_keep_their_id(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    decay = toy_workspace(tmp_path)
+    ranges = {'slope_ranges': [[500000, 2000000]], 'ratio_range': [250000, 2000000]}
+    plans = []
+    for measures, params, size, source in [
+        (['decay_slope'], ranges, 100000, 'data'),
+        (['decay_ratio'], ranges, 50000, 'data'),
+        (['decay_range_share'], ranges, 100000, 'data'),
+        (['decay_slope', 'decay_ratio'], ranges, 50000, 'data'),
+        (['decay_slope'], {**ranges, 'decay_bin_size': 50000}, 50000, 'caller'),
+    ]:
+        plan = decay.compose(measures, plan_only=True, params=params)
+        assert plan['status'] == 'completed', plan.get('errors')
+        row = next(p for p in plan['how']['params'] if p['name'] in ('bin_size', 'decay_bin_size'))
+        assert (row['value'], row['from']) == (size, source)
+        plans.append(plan)
+
+    def slope_id(plan):
+        return next(r['id'] for r in plan['how']['measure_recipes'] if r['measure'] == 'decay_slope')
+
+    assert slope_id(plans[0]) == slope_id(plans[-1]) == 'decay_slope'
+
+
+def test_dataset_decay_resolution_wins_over_the_resolved_range(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    decay = toy_workspace(tmp_path, lambda raw: raw['defaults'].update(decay_bin_size=50000))
+    plan = decay.compose(['decay_slope'], plan_only=True, params={'slope_ranges': [[500000, 2000000]]})
+    assert plan['status'] == 'completed', plan.get('errors')
+    row = next(p for p in plan['how']['params'] if p['name'] in ('bin_size', 'decay_bin_size'))
+    assert (row['value'], row['from']) == (50000, 'dataset')
 
 
 # ---- id parts: a resolved input or parameter that chooses the positions enters the canonical id (DESIGN §12 Q1) ----

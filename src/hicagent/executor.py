@@ -367,11 +367,11 @@ def memory_limit():
     return round(limit, 1), source
 
 
-def declared_cores(spec):
-    """The integer N of an operator's `execution: {cores: N}`: at most N cores for each of its jobs. None when the
-    operator declares nothing or `all` (which the scheduler handles by running it alone with every core)."""
-    cores = (spec.get("execution") or {}).get("cores")
-    return cores if isinstance(cores, int) and not isinstance(cores, bool) else None
+def declared_cores(step):
+    """An integer cap, all cores, or the default fair share for the resolved step."""
+    execution = step["spec"].get("execution", {})
+    if all(step["params"].get(key) == value for key, value in execution.get("when", {}).items()):
+        return execution.get("cores")
 
 
 def _declared_memory(library, step):
@@ -944,8 +944,7 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                     steps = list({id(state): state for state, _ in pending}.values())
                     steps.sort(key=lambda state: (state["step"]["id"] not in early, -depths[state["step"]["id"]]))
                     # Drain other work before dispatching a compound operator that needs its full core allocation.
-                    exclusive = [state for state in steps
-                                 if state["step"]["spec"].get("execution", {}).get("cores") == "all"]
+                    exclusive = [state for state in steps if declared_cores(state["step"]) == "all"]
                     if exclusive:
                         steps = [] if futures else [exclusive[0]]
                     queued = lambda state: [entry for entry in pending if entry[0] is state]
@@ -959,12 +958,12 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                             if remaining <= 0:
                                 break
                             share = -(-remaining // (len(states) - rank))
-                            cap = declared_cores(state["step"]["spec"])
-                            if cap is not None:
+                            cap = declared_cores(state["step"])
+                            if isinstance(cap, int):
                                 share = min(share, cap * len(queued(state)))
                             jobs = queued(state)[:1 if exclusive else share]
                             each = [share // len(jobs) + (i < share % len(jobs)) for i in range(len(jobs))]
-                            if cap is not None:
+                            if isinstance(cap, int):
                                 each = [min(n, cap) for n in each]
                             plan += list(zip(jobs, each))
                             remaining -= sum(each)

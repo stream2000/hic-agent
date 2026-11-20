@@ -31,6 +31,9 @@ def _switches(value):
     if isinstance(value, dict):
         if 'equals' in value:
             return [f"{str(value['equals'][0]).lstrip('$')} is {value['equals'][1]}"]
+        if 'contains' in value:
+            name, member = value['contains']
+            return [f"{str(name).lstrip('$')} has {member}"]
         return ['not ' + name for name in _switches(value['not'])]
     return [str(value).lstrip('$')]
 
@@ -80,7 +83,7 @@ def check(query, own):
             errors.append({'where': where + '.when', 'what': 'when is a switch name (several: comma-separated)',
                            'got': item['when']})
         elif isinstance(item.get('when'), str):
-            undeclared = [t for t in _tokens(item) if t.removeprefix('not ') not in parameters]
+            undeclared = [t for t in _tokens(item) if t.removeprefix('not ').partition(' has ')[0] not in parameters]
             if undeclared:
                 errors.append({'where': where + '.when', 'what': 'unknown switch', 'got': undeclared,
                                'hint': 'Write a switch name from the parameters of this template.'})
@@ -162,9 +165,12 @@ def held(item, values, scopes=None):
     on = lambda v: v not in (None, False, '', [], {})
     for token in _tokens(item):
         negated = token.startswith('not ')
-        path, _, name = token.removeprefix('not ').rpartition('.')
+        switch, _, member = token.removeprefix('not ').partition(' has ')
+        path, _, name = switch.rpartition('.')
         instances = [values] if not path else (scopes or {}).get(path, [])
-        if not any(name in v and on(v[name]) != negated for v in instances):
+        def matches(value):
+            return isinstance(value, list) and member in value if member else on(value)
+        if not any(name in v and matches(v[name]) != negated for v in instances):
             return False
     return True
 

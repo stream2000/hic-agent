@@ -137,6 +137,20 @@ def test_registered_digest_shortcuts_only_a_matching_full_stat(project, selectio
     assert hashed == [selected]
 
 
+def test_a_record_that_names_its_size_bytes_gets_the_same_stat_match(tmp_path):
+    """Conversion provenance (rao2017 source_hic, source_image) records the size under bytes; such a record must still
+    attest by stat, and a rewrite of the file must not."""
+    path = tmp_path / 'map.hic'
+    path.write_bytes(b'contact bytes' * 100)
+    record = _map_record(path, complete=True)
+    record['bytes'] = record.pop('size')
+    key = plan_freshness._stat_key(path.stat())
+    assert plan_freshness.stat_matches(record, key)
+    assert plan_freshness.attestation(path, record) == plan_freshness.STAT_MATCH
+    _replace_with_same_size_and_mtime(path)
+    assert not plan_freshness.stat_matches(record, plan_freshness._stat_key(path.stat()))
+
+
 def test_a_large_input_is_hashed_once_across_processes_and_a_replacement_is_still_caught(project, selection, monkeypatch):
     """B2: a plan of eight 2.4 GB .hic files rehashed all of them on every compile. The digest is kept by path and full
     stat key, so a new process reuses it and a file replaced with the same size and mtime is hashed again."""

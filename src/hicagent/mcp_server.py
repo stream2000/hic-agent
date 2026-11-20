@@ -204,7 +204,13 @@ def branch_lines(value):
     """The plan's depth branches and label rule (the same-depth checks turned off, the measures it leaves out)."""
     from .depth_rule import lines as depth_lines
     from .label_rule import lines as label_lines
-    return depth_lines(value.get('depth_plan')) + label_lines(value.get('label_plan'))
+    skipped = (value.get('how') or {}).get('not_run') or []
+    lines = []
+    for row in skipped:
+        switch = f"{row['switch']}={json.dumps(row['value'], ensure_ascii=False)}"
+        advice = 'consider ' if row['recommended'] else ''
+        lines.append(f"not run: {row['what']}; why: {row['why']}; to run it: {advice}{switch}")
+    return depth_lines(value.get('depth_plan')) + label_lines(value.get('label_plan')) + lines
 
 
 def candidate_lines(value):
@@ -439,6 +445,7 @@ def given_values(how, head):
     shown = lambda ps: '; '.join(f"{p['name']}={json.dumps(p['value'], ensure_ascii=False)} ({p['from']}" + (f", given as {p['given_as']}" if p.get('given_as') else '') + ")" for p in ps)
     lines = [head + shown([p for p in params if not p.get('unused')])]
     idle = [p for p in params if p.get('unused') and p['from'] == 'caller']
+    lines.extend(p['basis'] for p in params if p.get('basis') and not p.get('unused'))
     if idle:
         lines.append('Given but not used (no step under the switches and branches of this run reads it): ' + shown(idle))
     return lines
@@ -801,6 +808,8 @@ def lifecycle_wire(value):
         public.update(query=query_head(receipt.get('query'), f"detail(plan_id={value['plan_id']!r}, section='limits')"),
                       plan=receipt.get('plan'),
                       parameters_detail=f"detail(plan_id={value['plan_id']!r}, section='parameters')")
+        if lines := branch_lines(receipt):
+            public['plan_notes'] = lines
     elif 'run_id' in value:
         rendered = wire(value)
         public.update(query=query_head(value.get('query'), f"detail(run_id={value['run_id']!r}, section='limits')"),

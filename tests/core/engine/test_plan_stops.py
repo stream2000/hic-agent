@@ -28,7 +28,7 @@ ORDERED = {'kind': 'ordered_steps', 'order': 'series'}
 
 def _rule(monkeypatch, depths, values, sources=None, asked=None):
     from hicagent import depth_rule
-    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c: {s: depths[s] for s in samples})
+    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c, bases: {s: depths[s] for s in samples})
     query = {'depth_rule': {'loop_depth_seeds': {'loop_strength': {'sensitive': False}, 'loop_count_change': {'sensitive': True}}}}
     values = {'reference_condition': 'C', 'bin_size': 10000, 'chroms': ['chr1'], 'depth_seeds': [0],
               'loop_depth_seeds': [0], **({'measures': asked} if asked else {}), **values}
@@ -37,19 +37,23 @@ def _rule(monkeypatch, depths, values, sources=None, asked=None):
     return plan['loop_depth_seeds'], values['loop_depth_seeds']
 
 
-def test_same_depth_runs_with_three_seeds_only_when_depths_are_not_covered_and_a_measure_is_sensitive(monkeypatch):
+def test_same_depth_is_opt_in_and_gap_hints_require_a_sensitive_measure(monkeypatch):
     covered = {'c1': 100, 'c2': 200, 't1': 150, 't2': 120}      # within 2.0x covers cross up to 1.67x
     apart = {'c1': 100, 'c2': 110, 't1': 300, 't2': 280}       # cross 3.0x, within 1.1x
     p, seeds = _rule(monkeypatch, covered, {})
     assert seeds == [] and p['covered'] and p['measures']['loop_count_change']['reads'] == 'full depth'
     p, seeds = _rule(monkeypatch, apart, {})
-    assert seeds == [0, 1, 2] and not p['covered']
+    assert seeds == [] and not p['covered'] and p['hint']
+    p, seeds = _rule(monkeypatch, apart, {'loop_depth_seeds': [0, 1, 2]}, {'loop_depth_seeds': 'caller'})
+    assert seeds == [0, 1, 2] and p['hint'] is None
     assert {m: (x['sensitive'], x['reads'], x['branch']) for m, x in p['measures'].items()} == {
         'loop_strength': (False, 'full depth', 'main'), 'loop_count_change': (True, 'same depth', 'depth')}
     # only a measure not declared sensitive asked: not computed
     p, seeds = _rule(monkeypatch, apart, {}, asked=['loop_strength'])
-    assert seeds == []
-    # turned off by the caller ([], the only value the compiler lets through): off even where the rule would run it
+    assert seeds == [] and p['hint'] is None
+    p, seeds = _rule(monkeypatch, {**apart, 't1': None}, {})
+    assert seeds == [] and p['hint'] is None and 't1' in p['why']
+    # An explicit opt-out suppresses the recommendation.
     p, seeds = _rule(monkeypatch, apart, {'depth_seeds': [], 'loop_depth_seeds': []}, {'depth_seeds': 'caller'})
     assert seeds == [] and p['measures']['loop_count_change']['branch'] == 'main'
     # one reference replicate: no ratio to cover with
@@ -63,7 +67,7 @@ def test_coverage_is_checked_on_the_pairs_each_measure_compares(monkeypatch):
     # condition's own replicates can differ more than any other replicate pair (the agreement rule's outlier)
     from hicagent import depth_rule
     depths = {'c1': 100, 'c2': 120, 't1': 118, 't2': 120, 'w1': 100, 'w2': 102, 'x1': 100, 'x2': 200}
-    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c: {s: depths[s] for s in samples})
+    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c, bases: {s: depths[s] for s in samples})
     groups = {'C': ['c1', 'c2'], 'T': ['t1', 't2'], 'W': ['w1', 'w2']}
     rule = {'compartment_depth_seeds': {'strength': {'sensitive': True, 'basis': None},
                                         'recovery': {'sensitive': True, 'basis': None, 'compares': [SECOND_BASELINE]},
@@ -79,13 +83,13 @@ def test_coverage_is_checked_on_the_pairs_each_measure_compares(monkeypatch):
     # T against W differs up to 1.2x, beyond the T replicates (1.02x): the recovery and the step T -> W are not covered
     for asked in (['recovery'], ['course']):
         p = plan(asked)
-        assert p['seeds'] == [0, 1, 2] and p['measures'][asked[0]]['branch'] == 'depth', asked
+        assert p['seeds'] == [] and p['hint'] and p['measures'][asked[0]]['branch'] == 'main', asked
     # recovery off, no condition order: their extra pairs are not compared
     assert plan(['recovery', 'course'], {'later_on': [], 'series': []})['seeds'] == []
     # the agreement rule: X's replicates 2x apart, the other replicate pairs at most 1.2x
     rule['compartment_depth_seeds']['agreement'] = {'sensitive': True, 'basis': None, 'compares': ['replicates']}
     p = plan(['agreement'], groups={**groups, 'X': ['x1', 'x2']})
-    assert p['measures']['agreement']['branch'] == 'depth' and p['measures']['agreement']['covered'] is False
+    assert p['hint'] and p['measures']['agreement']['branch'] == 'main' and p['measures']['agreement']['covered'] is False
     assert plan(['agreement'])['measures']['agreement']['covered'] is False  # C 1.2x beyond T 1.02x, W 1.02x
     even = {'C': ['c1', 'c2'], 'T': ['t1', 't2'], 'X': ['c1', 'c2']}
     assert plan(['agreement'], groups=even)['measures']['agreement']['covered'] is True
@@ -96,7 +100,7 @@ def test_a_single_sample_time_course_is_covered_by_the_control_replicates_not_be
     # ratio goes beyond it": a 1.02x depth difference started the three seeds (429 of 977 steps of the six-sample run)
     from hicagent import depth_rule
     depths = {'c1': 100, 'c2': 130, 'c3': 110, 'a': 105, 'b': 107, 'd': 300}
-    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c: {s: depths[s] for s in samples})
+    monkeypatch.setattr(depth_rule, 'cis_contacts', lambda dataset, store, samples, b, c, bases: {s: depths[s] for s in samples})
     rule = {'compartment_depth_seeds': {'strength': {'sensitive': True, 'basis': None, 'compares': [ORDERED]}}}
 
     def plan(groups, order, reference='C'):
@@ -112,7 +116,7 @@ def test_a_single_sample_time_course_is_covered_by_the_control_replicates_not_be
     assert 'control' not in p['why'] and 'any replicate pair (none)' not in p['measures']['strength']['reason']
     # a step that really is deeper than the control replicates ever differ still triggers the branch
     p = plan({**groups, 'D': ['d']}, ['C', 'A', 'B', 'D'])
-    assert p['seeds'] == [0, 1, 2] and p['measures']['strength']['branch'] == 'depth'
+    assert p['seeds'] == [] and p['hint'] and p['measures']['strength']['branch'] == 'main'
     # no replicate pair anywhere (a single control sample): nothing to be beyond, not judged, branch stays off
     p = plan({'C': ['c1'], 'A': ['a'], 'B': ['b']}, ['C', 'A', 'B'])
     assert p['seeds'] == [] and all(c['covered'] is None for c in p['measures']['strength']['compared'])
@@ -157,7 +161,7 @@ def test_one_sample_never_stops_a_shipped_query_on_a_step_count(one):
 def test_one_sample_composition_computes_what_it_can_and_names_what_it_switches_off(one):
     out = one.compose(['reference_pc1', 'compartment_sign'], plan_only=True)
     assert out['status'] == 'completed', out['errors']
-    assert {s['param'] for s in out['switched_single']} >= {'depth_seeds'}
+    assert not any('downsample_matrix' in step for step in out['plan'])
     stopped = one.compose(['loop_count_per_sample', 'decay_slope'], plan_only=True)
     assert stopped['status'] == 'needs_input'
     assert {e['where'] for e in stopped['errors']} >= {'measures.loop_count_per_sample', 'measures.decay_slope'}
