@@ -53,6 +53,11 @@ sets/<set>/
 
 - **Content determines versions.** An operator version hashes the registered entry without parameter `tunable` metadata, implementation, shared `_common.py`, and other files in `sources`. A check version hashes its manifest and judging function file. A template version hashes its manifest, operator versions for each step, all check versions in the library, script hashes, and included template versions. Versions for computation are never entered manually. Hash shared modules as full files.
 - **Asset set identity** comes from manifest `name`, declared release `version`, and content hash. The loader exposes `Library.name`, `Library.release`, and `Library.version` respectively. The latter hashes paths and bytes of all files in the set apart from `__pycache__` and deferred directories, including the manifest and environment file. Receipt `asset_set` records `name`, `release`, and `environment`. History `history.jsonl` records name and release as `asset_set` and `asset_release` and retains the library path and content hash.
+- **Workspace operator revisions.** `local/operators/<name>.json` points to the active revision under
+  `local/operator-revisions/<digest>/`. Each revision keeps its descriptor and declared sources together.
+  Replacing the operator updates the pointer. An already loaded library keeps its bundle paths, and Python
+  loading uses the revision's own root for relative imports and sibling files. Active local revisions
+  contribute to `Library.version`. See `src/hicagent/library/registration.py` and `src/hicagent/library/load.py`.
 - **Review status** has three values from the current template version and two records.
   - Reviewed (`reviewed`). The latest `review.yaml` entry passes and its content hash matches the current version.
   - Ran (`ran`). An entry matching the current hash exists in the asset set's `ran.yaml` or the workspace writable layer's `ran/<query name>/ran.yaml`. Writable-layer templates use `ran.yaml` in their own directory.

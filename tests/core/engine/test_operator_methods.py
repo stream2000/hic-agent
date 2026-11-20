@@ -157,3 +157,16 @@ def test_a_method_with_its_own_inputs_replaces_the_shared_ones_and_leaves_the_de
     # the matrices bound to the step are not what the second method reads: the compiler checks its own inputs
     refused = compile_query(library, dataset, store, 'picked', {'method': 'second'})
     assert any(e['where'].startswith('steps.pick.in') for e in refused['errors'])
+
+
+def test_a_dotted_override_is_checked_against_the_parameters_of_the_method_the_step_runs(env, root):
+    """measure-schema 2b follow-up 5: a dotted override read only the default method's parameters, so a parameter of
+    the chosen method (tracks.normalization on custardpy_image) was refused as an unknown step parameter."""
+    library, dataset, store = methods_library(env, root)
+    spec = new_form()
+    spec['methods']['second']['params'] = {'depth': {'type': 'int', 'default': 1}}
+    library.operators['pick'] = load(root, spec, 'pick')
+    chosen = compile_query(library, dataset, store, 'picked', {'method': 'second', 'pick.depth': 3})
+    assert not chosen['errors'] and chosen['steps'][0]['params']['depth'] == 3
+    default = compile_query(library, dataset, store, 'picked', {'pick.depth': 3})
+    assert [e['what'] for e in default['errors'] if e['where'] == 'params.pick.depth'] == ['unknown step parameter']

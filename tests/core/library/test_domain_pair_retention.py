@@ -36,12 +36,12 @@ def brute(own, other, f):
     return np.array(out, bool).reshape(-1, 3)
 
 
-def run(tmp_path, **params):
+def run(tmp_path, sets=SETS, **params):
     ctx = StepContext(tmp_path / 'out', tmp_path, 1, {}, 'test')
     ctx.staging.mkdir(parents=True, exist_ok=True)
     objs = [StepInput(f'd{name}', 'domain_set',
                       common.write_table(ctx, f'{name}.parquet', pd.DataFrame(rows, columns=['chrom', 'start', 'end'])),
-                      None, {'sample': name, 'condition': 'cond' + name}) for name, rows in SETS.items()]
+                      None, {'sample': name, 'condition': 'cond' + name}) for name, rows in sets.items()]
     out = operator_module('domain_pair_retention').run(
         ctx, {'calls': objs}, {**dict(overlap_fraction=0.9, window=1, depth_seed=None, result_key='t'), **params})
     return common.read_table(out.files['pairs'])[0], common.read_table(out.files['status'])[0]
@@ -72,3 +72,14 @@ def test_empty_sample_and_directions(tmp_path):
 def test_fraction_out_of_range_is_refused(tmp_path):
     with pytest.raises(ValueError, match='overlap_fraction'):
         run(tmp_path, overlap_fraction=0)
+
+
+def test_a_kept_domain_names_a_partner_that_keeps_it(tmp_path):
+    """At f = 0.5 the largest-Jaccard partner (0-49, Jaccard 0.49, 49 % of A) does not keep A's 0-100; 50-150 does
+    (50 % of each, Jaccard 1/3). The best partner of a kept domain is the one that keeps it."""
+    pairs, status = run(tmp_path, sets={'A': [('c1', 0, 100)], 'B': [('c1', 0, 49), ('c1', 50, 150)]}, overlap_fraction=0.5)
+    row = status[(status.sample_a == 'A')].iloc[0]
+    assert row.retained and (row.best_start_b, row.best_end_b) == (50, 150)
+    assert row.best_overlap_a >= 0.5 and row.best_overlap_b >= 0.5
+    back = status[(status.sample_a == 'B')].sort_values('domain_index')
+    assert list(back.retained) == [False, True] and back.iloc[0].best_start_b == 0   # not kept: largest Jaccard overall

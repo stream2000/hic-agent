@@ -62,6 +62,7 @@ nav:
       - Juicer .hic input: reference/hic-input.md
       - Query format: reference/query-format.md
       - Operators: reference/operators.md
+      - Runners: reference/runners.md
       - Checks: reference/checks.md
       - Library layout: reference/library-layout.md
       - Data and workspace: reference/data-and-workspace.md

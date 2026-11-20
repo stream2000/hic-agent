@@ -107,6 +107,7 @@ it. In a caller flow, a literal `default` takes precedence over the dataset defa
 | `external_sets.loop_set`, `external_sets.peak_set` | the registered loop sets; the peak sets declared for the selected conditions |
 | `loops.sample_calls` | on unless the loop positions are fixed by an external set and no per-sample call was asked for |
 | `assembly.autosomes`, `assembly.view` | the assembly's autosomes; its preferred compartment view |
+| `assembly.view:<parameter>:<value>=<view>,…` | the named view when the earlier recipe parameter has that value (`compartment_method:custardpy_juicer=chrom`: CustardPy's Juicer PC1 is per whole chromosome), otherwise the assembly's preferred compartment view |
 | `groups.reference_members` | the control's members |
 | `samples.conditions` | number of conditions selected |
 | `query.<query name>.<parameter name>` | another query's default |
@@ -175,12 +176,14 @@ Each step takes one of these forms.
 See [operators](operators.md), "Operator interface", for the script-step interface.
 
 - Compilation expands the query to one flat manifest. `when` controls switches, `for_values` expands values and
-  `for_each` expands jobs per object. Branches can converge.
+  `for_each` expands jobs per object. The compiler orders the expanded steps by their input dependencies.
+  A consumer can appear before its producer in the manifest. Cycles are compilation errors. The executor
+  runs a step when its inputs are ready. See `src/hicagent/compiler.py` and `src/hicagent/executor.py`.
 - **Write decisions fixed by the algorithm as literals**, for example `params: {measure_calling_sample: false}`, and
   give the basis in `why`. Declare adjustable method choices and sample or condition identities as parameters or
   switches in the authored manifest.
 - A `for_each` step runs once per object, with one object in that input in `in`. Later steps referring to the step
-  receive the list of outputs per object. To pair another input by sample, write `{from: <reference>, match: <fact name>}`,
+  receive the gathered list of outputs across those jobs. To pair another input by sample, write `{from: <reference>, match: <fact name>}`,
   selecting the object with the same fact value. A missing match errors unless `optional: true` is set for objects
   that may lack counterparts (such as a `.hic` for cooler-only samples); the operator then receives an empty slot
   (`count: {min: 0}`). To receive the whole set, for example when downsampling to the shallowest selected sample,

@@ -268,6 +268,17 @@ def test_a_merge_that_balances_records_no_unused_params_even_when_it_took_and_in
     assert done.facts['matrix']['weights']['weight']['converged']
 
 
+
+def test_a_pooled_balance_that_does_not_converge_keeps_its_final_weights_and_says_so(tmp_path):
+    """D114 for merge_replicates (wrap-up D122): a pooled rebalance that does not converge keeps the final weights, as
+    cooler's store_final does, records converged false and names the pool in a Data: line; it used to raise."""
+    slow = merged_pair(tmp_path, 'slow', rebalance=True, sample='pooled', condition='c', tol=1e-30, max_iters=1)
+    [note] = slow.stats['data_notes']
+    assert 'did not converge after 1 iterations' in note and 'pooled' in note and 'slowa' in note
+    converged = slow.facts['matrix']['weights']['weight']['converged']
+    assert converged is False or False in converged
+    assert np.isfinite(cooler.Cooler(str(slow.files['matrix'])).bins()['weight'][:]).any()
+
 # ---- a draw too shallow to balance --------------------------------------------------------------------------------
 
 def cis_draw(path, deep_beta):

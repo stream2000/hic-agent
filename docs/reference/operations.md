@@ -34,6 +34,20 @@ A client that starts MCP servers from a command takes the same line. For example
 The server's instructions, which every connection reads first, describe the flow below. They do not name the
 library's questions or measures, so they do not grow with the library.
 
+## Confirmation and recovery
+
+Explain compiles in a disposable store. On confirmation, the engine stages external imports in a preview
+store and publishes the staged bytes only after checking the approved plan and input identities.
+The receipt keeps the plan ID and the approved plan identity. A confirmed inline script is saved with
+its statically imported local helpers. The bundled source gives the same version for reuse prediction and
+execution. See `src/hicagent/api.py`, `src/hicagent/runtime_protocol.py`,
+`src/hicagent/workspace/preview.py` and `src/hicagent/confirmed_sources.py`.
+
+On reopen, the workspace repairs plan and request links from receipts and restores the recorded run
+status. If the engine stopped during execution, the run is marked interrupted. An abandoned submission
+without a receipt is marked interrupted and needs a new explain. Only the latest plan can update the
+request's status. See `src/hicagent/api.py` and `src/hicagent/runtime_protocol.py`.
+
 ## The flow
 
 1. **`ask(question, request)`**: `question` is the request as an English domain question, `request` the user's own

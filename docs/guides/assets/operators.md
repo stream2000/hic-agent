@@ -106,6 +106,57 @@ Every operator registers `reference:`, so each can be reviewed against its origi
 - Parameters the script hard-codes (factor names, sample names, local paths) are parameterized or handled explicitly in the operator. Known bugs in the original are fixed or flagged in `differs`.
 - Record fixed script constants that the operator refuses to change (a confidence level, a median filter size) as parameters whose `basis` says "fixed in the script; another value is refused", so a caller sees them.
 
+## Register a workspace operator
+
+To audit the dimensions of a table from a shipped query, put this manifest next to `audit.py`:
+
+```yaml
+operators:
+  table_dimensions:
+    does: Count the rows and columns of one result table.
+    impl: audit.py
+    inputs:
+      table: {type: metric_table, count: 1}
+    outputs:
+      summary: {type: metric_table, files: [summary.parquet]}
+    params: {}
+    reads_facts: {}
+    reference: {source: none, basis: Table dimensions are a descriptive check.}
+```
+
+```python
+import pandas as pd
+
+from hicagent.asset_api import StepOutput
+
+
+def run(ctx, inputs, params):
+    table = pd.read_parquet(inputs["table"][0].path)
+    path = ctx.staging / "summary.parquet"
+    pd.DataFrame([{"rows": len(table), "columns": len(table.columns)}]).to_parquet(path, index=False)
+    return StepOutput(files={"summary": path}, facts={"summary": {}})
+```
+
+On an open workspace, pass the object ID of a `metric_table` output from a completed run, such as
+`bins` from `reference-drf-segments`. The next run loads the registered operator in the same session.
+
+```python
+ws.register_operator("operator.yaml")
+flow = {
+    "format": 1,
+    "name": "audit-table-dimensions",
+    "inputs": {"source": {"type": "metric_table", "count": 1}},
+    "steps": [
+        {"id": "audit", "operator": "table_dimensions", "in": {"table": "source"}},
+    ],
+    "outputs": {"summary": {"type": "metric_table", "from": "audit.summary"}},
+}
+ws.run(flow=flow, provide={"source": table_object_id})
+```
+
+Register again with `replace=True` to activate an updated bundle. Earlier revisions stay in the workspace.
+See `src/hicagent/library/registration.py` and [Workspace operators](../../reference/operators.md#contract-environment-entry).
+
 ## Cores
 
 `ctx.nproc` is an upper bound the engine may raise: a step that runs alone, or beside few others, gets more cores than its fair share, and a checked step gets one per job first. It says how many cores the step may use, not how many its work needs.

@@ -29,6 +29,8 @@ def default_reads(spec):
     origin = str(spec.get("default_from") or "") if isinstance(spec, dict) else ""
     if origin.startswith("dataset.shared_resolution_for_log_bins:"):
         return {*SELECTED, "measures", *refs(spec.get("logbin_ranges"))}
+    if origin.startswith("assembly.view:"):
+        return {origin.split(":")[1]}
     if origin.startswith(("param:", "chroms_of:")):
         return {origin.split(":", 1)[1]}
     if origin.startswith("min_items:"):
@@ -51,6 +53,9 @@ def rename_default(origin, names):
     if origin.startswith("dataset.matrix_format_choice:"):
         head, bin_name, mapping = origin.split(":", 2)
         return ":".join([head, names.get(bin_name, bin_name), mapping])
+    if origin.startswith("assembly.view:"):
+        head, recipe, mapping = origin.split(":", 2)
+        return ":".join([head, names.get(recipe, recipe), mapping])
     parts = origin.split(":")
     if parts[0] in ("param", "chroms_of", "min_items", "dataset.registered_boundaries") and len(parts) > 1:
         start = 2 if parts[0] == "min_items" else 1

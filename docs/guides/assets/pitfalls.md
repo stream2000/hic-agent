@@ -17,6 +17,11 @@ Each row is a mistake that was made while writing or testing assets, one line on
 
 Pitfalls about the engine's interaction interface and about running the evaluation are not listed here.
 
+When a workspace operator changes only in YAML, the new revision still needs its own module root.
+A module reused by implementation bytes alone can read sibling data from the wrong bundle.
+The test `test_registered_library_revisions_resolve_their_own_tool_data` in
+`tests/core/engine/test_pipeline_contract.py` checks that each revision reads its own data.
+
 ## Before adding a pitfall
 
 Ask first: can it become a check (a test, a compile-time or run-time check, or a release gate)?

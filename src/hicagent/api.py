@@ -1636,8 +1636,9 @@ def same_cell(cell, wanted):
 
 
 def has_rows(path, where=None):
-    """Whether a delivered table is there and has a row matching `where` (same matching as detail's table where:
-    a list value is any of)."""
+    """Return whether the TSV file contains a data row matching every column filter in `where`.
+
+    A list filter accepts any of its values. Without filters, any data row qualifies."""
     import csv
     if not path.is_file():
         return False

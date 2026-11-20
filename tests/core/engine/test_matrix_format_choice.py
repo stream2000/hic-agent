@@ -116,3 +116,37 @@ def test_the_compile_of_a_mixed_selection_takes_the_mixed_value(env):
     compiled = compile_query(library, dataset, store, 'full', params=params)
     assert not [e for e in compiled['errors'] if e['where'] == 'params.compartment_method']
     assert compiled['params']['compartment_method'] == 'cooltools'
+
+
+VIEW = {'type': 'string', 'default_from': 'assembly.view:compartment_method:custardpy_juicer=chrom'}
+
+
+def test_the_view_follows_the_recipe_and_resolves_after_it_when_declared_first(env, monkeypatch):
+    """#36 (wrap-up D122): a .hic-only selection takes custardpy_juicer, whose Juicer PC1 is per whole chromosome, so the
+    view default is chrom there; a cooler selection keeps the assembly's preferred view (here a stand-in for the asset
+    set's domains.py that prefers arms). view is declared before compartment_method, as in the measures, and still sees
+    its value."""
+    import hicagent.library
+    monkeypatch.setattr(hicagent.library, 'module_at', lambda path: SimpleNamespace(
+        compartment_views=lambda *a, **k: ['arms', 'chrom'], preferred_compartment_view=lambda domain, **k: domain[0]))
+    library, dataset, store, _ = env
+    query = deepcopy(library.queries['full'])
+    query['parameters'] = {'view': VIEW, **query['parameters'], 'compartment_method': SPEC}
+    query['steps'][0]['params'] = {'method': '$compartment_method', 'view': '$view'}
+    for p in ('method', 'view'):
+        library.operators['score'].spec['params'][p] = {'type': 'string', 'default': 'x'}
+    library.queries['full'] = query
+    params = {'conditions': ['KD'], 'reference_condition': 'Control', 'bin_size': 100000}
+    registry(dataset, {'c1': HIC, 'c2': HIC, 'k1': HIC})
+    hic = compile_query(library, dataset, store, 'full', params=params)
+    assert hic['params']['compartment_method'] == 'custardpy_juicer' and hic['params']['view'] == 'chrom'
+    registry(dataset, {'c1': COOLER, 'c2': COOLER, 'k1': COOLER})
+    cool = compile_query(library, dataset, store, 'full', params=params)
+    assert cool['params']['compartment_method'] == 'cooltools' and cool['params']['view'] == 'arms'
+    given = compile_query(library, dataset, store, 'full', params={**params, 'view': 'arms'})
+    assert given['params']['view'] == 'arms'      # a given view is taken as given (the operator refuses arms under Juicer)
+
+
+def test_the_recipe_view_origin_reads_and_renames_its_recipe_parameter():
+    assert default_reads(VIEW) == {'compartment_method'}
+    assert rename_default(VIEW['default_from'], {'compartment_method': 'm'}) == 'assembly.view:m:custardpy_juicer=chrom'

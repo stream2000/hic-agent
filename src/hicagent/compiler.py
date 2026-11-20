@@ -358,6 +358,15 @@ def parameter_default(library, dataset, name, spec, context, included=False, bas
             return [c for c in sizes if chromnames.key(c) not in left
                     and (chromnames.key(c) in primary if primary else chromnames.is_primary(c))], "data"
         return parameter_default(library, dataset, name, {**spec, "default_from": "assembly.autosomes"}, context)
+    if origin and origin.startswith("assembly.view:"):
+        # assembly.view:<recipe parameter>:<value>=<view>,...: a recipe that allows one view only takes it (CustardPy's
+        # Juicer PC1 is per whole chromosome, so compartment_method=custardpy_juicer gives chrom); any other value of
+        # the recipe parameter, the assembly's preferred view. The compile resolves the recipe parameter first (_compile_query).
+        _, recipe, mapping = origin.split(":", 2)
+        fixed = dict(pair.split("=", 1) for pair in mapping.split(",") if "=" in pair)
+        if context.get(recipe) in fixed:
+            return fixed[context[recipe]], "query"
+        return parameter_default(library, dataset, name, {**spec, "default_from": "assembly.view"}, context)
     if origin == "assembly.view":
         from .library import module_at
         domains = module_at(library.root / "domains.py")
@@ -840,7 +849,13 @@ def _expand(library, query, base, errors, bind_parameter, default_parameter=None
                 continue
             overrides["used"].add(key)
             operator = library.operators.get(step.get("operator"))
-            declared = operator.spec.get("params", {}) if operator else step.get("parameters", {})
+            # the parameters of the method this step runs (an operator with methods), not only the default method's;
+            # a method given as a template parameter is read from the request's values
+            method = step["params"].get("method")
+            if isinstance(method, str) and method.startswith("$"):
+                method = overrides.get("query_values", {}).get(method[1:], method)
+            declared = (operator.for_params({"method": method}).spec.get("params", {}) if operator
+                        else step.get("parameters", {}))
             if param not in declared:
                 errors.append({"where": "params." + key, "what": "unknown step parameter",
                                "hint": f"step {step['id']} has no parameter {param}; parameters that can be changed: {', '.join(declared) or 'none'}."})
@@ -2794,7 +2809,8 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
     for name in sorted(accept - library.checks.keys() - ENGINE_CHECKS):  # B23: sorted
         issue("accept", "unknown check", got=name)
     invalid = set()
-    # The generated log-bin rule can read range and switch defaults declared after the scale.
+    # The generated log-bin rule can read range and switch defaults declared after the scale; a recipe-dependent view
+    # (assembly.view:<recipe>:...) resolves right after its recipe parameter, which may be declared after it.
     from .param_use import default_reads
     resolution_order = dict(declarations)
     for name, spec in declarations.items():
@@ -2804,6 +2820,14 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
             reads |= {scope.get(key, key) for key in reads}
             before = {key: item for key, item in resolution_order.items() if key in reads}
             resolution_order = {**before, **resolution_order}
+    for name, spec in declarations.items():
+        origin = str(spec.get("default_from") or "")
+        if origin.startswith("assembly.view:"):
+            recipe = contexts.get(name, {}).get(origin.split(":")[1], origin.split(":")[1])
+            if recipe in resolution_order:
+                keys = [k for k in resolution_order if k != name]
+                keys.insert(keys.index(recipe) + 1, name)
+                resolution_order = {k: resolution_order[k] for k in keys}
     for name, spec in resolution_order.items():
         if name in supplied:
             value, source = supplied[name], ("confirmed_groups" if name in derived else
@@ -2973,7 +2997,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
         from .measure_schema import measures_not_applying
         later_copies, unapplied = measures_not_applying(library, query, values)
     exported, unbound, notes, labels, switched_off, scopes, read = {}, {}, {}, {}, {}, {}, set()
-    overrides = {"values": dotted, "used": set(), "paths": set()} if dotted else None
+    overrides = {"values": dotted, "used": set(), "paths": set(), "query_values": values} if dotted else None
     if overrides:
         from .measure_schema import locked_operator_params
         overrides["owned"] = locked_operator_params(library, query)
