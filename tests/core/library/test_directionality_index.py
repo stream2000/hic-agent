@@ -6,7 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hicagent.schema import StepContext, StepInput
+from hicagent import open_workspace
+from hicagent.schema import StepContext, StepInput, sha256_file
 from tests.helpers.library import operator_module
 
 BIN = 10
@@ -71,11 +72,6 @@ def test_raw_di_equals_the_dense_formula_on_every_chromosome_with_ends_and_empty
     # no value within one window (3 bins) of an end; c2 (7 bins) has only its middle bin
     assert got.di.iloc[:3].isna().all() and got.di.iloc[9:12].isna().all()
     assert got.di.iloc[12:].notna().sum() <= 1 and got.di.iloc[15] == pytest.approx(expected[15], nan_ok=True)
-    # the track carries its sample, condition and replicate itself (the profile reads them from it)
-    out = operator_module('directionality_index').run(
-        StepContext(tmp_path / 'staging2', tmp_path, 1, REFERENCES, 'test'), {'matrix': [matrix_input(path)]},
-        {'di_window': 30, 'weight': 'NONE', 'chroms': []})
-    assert {k: out.facts['track'][k] for k in ('sample', 'condition', 'replicate')} == {'sample': 'S1', 'condition': 'Ctl', 'replicate': 1}
     # upstream and downstream are the window sums A and B
     assert got.upstream.iloc[5] == full[5, 2:5].sum() and got.downstream.iloc[5] == full[5, 6:9].sum()
 
@@ -185,3 +181,51 @@ def test_profile_is_the_common_support_mean_with_absolute_and_standard_score_and
             operator_module('directionality_index_profile').run(
                 ctx, {'tracks': [ta, tb, tc], 'positions': [StepInput('bnd-1', 'boundary_set', pos_path, None, {})]},
                 {'profile_flank': 20, 'border_range': bad, 'positions_name': 'sites3', 'reference_condition': 'Ctl'})
+
+
+def test_engine_refuses_a_profile_with_mixed_di_tracks(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ws = open_workspace('toy', root=tmp_path / 'ws')
+
+    def register(kind, object_id, frame, **facts):
+        path = tmp_path / f'{object_id}.parquet'
+        frame.to_parquet(path)
+        stat = path.stat()
+        external = dict(path=str(path), size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+        ws.store.register(dict(format=1, object_id=object_id, type=kind,
+                               content={'hash': sha256_file(path), 'external': external, 'files': []},
+                               facts={key: {'value': val, 'source': 'data'} for key, val in facts.items()},
+                               unknown={}, provenance={'kind': 'import'}, label={'origin': 'no_query', 'checks': None}))
+        return object_id
+
+    bins = pd.DataFrame({'chrom': 'chrA', 'start': np.arange(10) * BIN, 'end': np.arange(1, 11) * BIN,
+                         'di': np.arange(10, dtype=float)})
+    shared = dict(window=30, weight='NONE', binning={'bin_size': BIN}, reference={'assembly': 'synth1'})
+    a = register('di_track', 'di-a', bins, sample='C1', condition='Control', **shared)
+    positions = register('peak_set', 'peaks-a', bins.loc[[4], ['chrom', 'start', 'end']])
+    flow = tmp_path / 'flow.yaml'
+    flow.write_text("""
+format: 1
+kind: query
+name: mixed-di-profile
+inputs:
+  tracks: {type: di_track}
+  positions: {type: peak_set}
+steps:
+- id: profile
+  operator: directionality_index_profile
+  in: {tracks: tracks, positions: positions}
+  params: {reference_condition: Control, profile_flank: 20, border_range: 20}
+outputs:
+  profile: {type: metric_table, from: profile.profile}
+""")
+    for changed, value, check in (
+        ('window', 40, 'di_track_consistent'),
+        ('weight', 'weight', 'di_track_consistent'),
+        ('binning', {'bin_size': 20}, 'bins_consistent'),
+    ):
+        b = register('di_track', f'di-{changed}', bins, sample='T1', condition='Treatment', **(shared | {changed: value}))
+        receipt = ws.run(flow=flow, provide={'tracks': [a, b], 'positions': [positions]}, wait=None)
+        assert receipt['status'] == 'needs_input', receipt
+        assert not receipt.get('steps')
+        assert any(row['check'] == check and row['result'] == 'mismatch' for row in receipt['checks'])

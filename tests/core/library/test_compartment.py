@@ -44,7 +44,7 @@ def call_compartments(lib, tmp, path, name, **params):
 def test_e1_is_the_default_axis_and_axis_gc_swaps_the_gc_eigenvector_in(tmp_path):
     lib = shipped()
     path = axis_map(tmp_path / 'axis.mcool')
-    default = call_compartments(lib, tmp_path, path, 'e1')
+    default = call_compartments(lib, tmp_path, path, 'e1', e1_on_mismatch='keep')
     r = default.facts['track']['gc_correlation']['chrA']
     assert abs(r['E2']) > abs(r['E1']) and r['E2'] > .8                       # E1 follows the arms, E2 follows GC
     assert default.facts['track']['eigvec_index'] == {'chrA': 1} and 'axis' not in default.facts['track']
@@ -87,6 +87,58 @@ def test_orientation_is_checked_after_every_call_and_e2_stronger_than_e1_is_a_mi
         context(tmp_path, 'orientation'), {'tracks': tracks}, {'depth_seed': None}).files['orientation']).set_index('sample')
     assert table.loc['e1', ['axis_index', 'e2_stronger']].tolist() == [1, True]
     assert table.loc['gc', ['axis_index', 'e2_stronger']].tolist() == [2, False]
+
+
+def test_e1_is_withheld_where_it_is_not_the_gc_axis_and_the_run_goes_on_saying_so(tmp_path):
+    """B5 (coordinator 11-20, decision c): a region whose E1 is not the GC axis gets E1 = NaN, the region is named with
+    both correlations and the reason, the check does not stop the run, and accepting it keeps E1 there."""
+    from hicagent.checks import accepted_lines
+    lib = shipped()
+    path = axis_map(tmp_path / 'axis.mcool')
+    withheld = call_compartments(lib, tmp_path, path, 'withhold')
+    kept = call_compartments(lib, tmp_path, path, 'keep', e1_on_mismatch='keep')
+    w, k = pd.read_parquet(withheld.files['track']), pd.read_parquet(kept.files['track'])
+    assert w.E1.isna().all() and k.E1.notna().any()                            # E1 left out of the one region, chrA
+    np.testing.assert_allclose(w.E2, k.E2, equal_nan=True)                     # E2 is kept: "look at E2"
+    record = withheld.facts['track']['e1_withheld']['chrA']
+    r = withheld.facts['track']['gc_correlation']['chrA']
+    assert (record['r_e1_gc'], record['r_e2_gc']) == (r['E1'], r['E2']) and 'E2' in record['reason']
+    assert 'e1_withheld' not in kept.facts['track'] and withheld.stats['n_e1_withheld_regions'] == 1
+    # arms: E1 is the GC axis in every arm, nothing is withheld
+    arms = call_compartments(lib, tmp_path, path, 'arms', view='arms')
+    assert 'e1_withheld' not in arms.facts['track'] and pd.read_parquet(arms.files['track']).E1.notna().any()
+    # the check says the withheld region and does not stop; the kept one is a mismatch (accepted as before)
+    facts = {'withhold': withheld.facts['track'], 'keep': kept.facts['track']}
+    store = SimpleNamespace(get=lambda oid: {'facts': {k: {'value': v, 'source': 'engine'} for k, v in facts[oid].items()}})
+    said = run_check(lib, 'pc1_orientation', {'track': ['withhold']}, {}, store)
+    assert said['result'] != 'mismatch' and [v['result'] for v in said['verdicts']] == ['withheld']
+    assert run_check(lib, 'pc1_orientation', {'track': ['keep']}, {}, store)['result'] == 'mismatch'
+    from hicagent.checks import withheld_detail
+    row = {**said, 'withheld_detail': withheld_detail(said, lib.checks['pc1_orientation'].manifest)}
+    [top] = [line for line in accepted_lines([row]) if line.startswith('- ')]
+    assert 'chrA' in top and 'accept=["pc1_orientation"]' in top and 'E2' in top
+    with pytest.raises(ValueError, match='e1_on_mismatch must be one of'):
+        call_compartments(lib, tmp_path, path, 'bad', e1_on_mismatch='stop')
+
+
+def test_accepting_pc1_orientation_keeps_e1_on_the_steps_that_place_it(tmp_path):
+    """check.yaml if_accepted_params: accept=["pc1_orientation"] compiles compartment_call with e1_on_mismatch=keep,
+    a distinct step (reuse key) from the default withhold; steps that do not place the check are unchanged."""
+    from hicagent import open_workspace
+    from hicagent.compiler import compile_query
+    from hicagent.composing import generate, request_of
+    from tests.helpers.engine import toy_registry
+    ws = open_workspace('toy', root=tmp_path / 'ws', registry_dir=toy_registry(tmp_path))
+    lib = ws.library()
+    query = generate(lib, request_of(['compartment_sign']))['flow']
+
+    def calls(accept):
+        compiled = compile_query(lib, ws.dataset, ws.store, query, {}, accept=accept)
+        assert not compiled['errors'], compiled['errors']
+        return {s['params'].get('e1_on_mismatch') for s in compiled['steps'] if s.get('operator') == 'compartment_call'}, \
+            [s['params'] for s in compiled['steps'] if s.get('operator') != 'compartment_call']
+    (default, others), (accepted, others_accepted) = calls([]), calls(['pc1_orientation'])
+    assert default == {'withhold'} and accepted == {'keep'} and others == others_accepted
 
 
 # ---- compartment strength ------------------------------------------------------------------------------------

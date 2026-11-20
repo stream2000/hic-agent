@@ -2502,6 +2502,30 @@ def _refused(name, errors):
             "how": {"samples": {}, "params": [], "steps": {"total": 0, "reused": 0, "skipped_by_provided": 0}}}
 
 
+def _content_stores(config):
+    """The conversion store and the step store this host is configured with (executor.execute opens the same)."""
+    from . import conversion, step_store
+    roots = (conversion.store_root(config), step_store.store_root(config))
+    return tuple(step_store.ContentStore(root) if root else None for root in roots)
+
+
+def _kept_elsewhere(stores, store, step, group, key):
+    """Whether the run will copy this job from another workspace's store instead of computing it (executor: a .hic
+    conversion from the conversion store, any other registered operator from the step store). Existence only: the
+    run checks the files' hashes, so a changed entry is computed then (B1, 11-20)."""
+    from . import conversion, step_store
+    conversions, stored = stores
+    try:
+        if conversions and step.get("operator") == conversion.OPERATOR:
+            (hic,) = group["matrix"]
+            if conversions.has(conversion.key_of(store, step, hic)):
+                return True
+        return bool(stored and step_store.storable(step, conversion.OPERATOR)
+                    and stored.has(step_store.store_key(store, key, group)))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _compile_query(dataset, store, params, provide, accept, base, lowering, delivery_errors, earlier=None, profile=None):
     library, query = lowering.library, lowering.query
     errors, needs, checks = list(delivery_errors), [], []
@@ -3112,11 +3136,12 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
             parts.append(f"inputs.{name} selected {len(inputs.get(name, []))} (samples "
                          f"{[sample_of(i) for i in inputs.get(name, [])]})" + (f", set by parameters {setting}" if setting else ""))
         return "; ".join(parts)
-    seen_checks, total, reused = set(), 0, 0
+    seen_checks, total, reused, restored = set(), 0, 0, 0
     left_out, delivered_measures = {}, delivered_measures_of(query)
     from .not_produced import caller_inputs, caller_slots, optional_list
     given_sets = caller_inputs(query)   # query inputs the caller fills by naming sets: {input: its list parameters}
     config = Config()
+    stores = _content_stores(config)
 
     @cache
     def execution(environment):
@@ -3368,6 +3393,16 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
                 issue(where + ".params." + name, "missing operator parameter")
             if name in actual and not (_refs(raw_params.get(name)) - values.keys()) and not (_refs(raw_params.get(name)) & invalid):
                 actual[name] = normalize(actual[name], declaration["type"], where + ".params." + name)
+        # A check the call accepts can name the step parameters that accepting it sets (check.yaml
+        # if_accepted_params): pc1_orientation keeps E1 where it is not the GC axis, which the step otherwise
+        # withholds (B5, 11-20). Only on the steps that place the check, and only where the step does not set the
+        # parameter itself; the value is in the step's params, so the reuse key tells the two apart.
+        for placed in spec.get("checks", []):
+            manifest = getattr((getattr(library, "checks", None) or {}).get(placed["check"]), "manifest", None) or {}
+            if placed["check"] in accept:
+                for name, value in (manifest.get("if_accepted_params") or {}).items():
+                    if name in spec.get("params", {}) and name not in raw_params:
+                        actual[name] = value
         step["params"] = actual
         ancestors = {obj["object_id"]: obj
                      for binding in incoming.values() for ref in input_refs(binding)
@@ -3532,7 +3567,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
                     result.update(key=key, accepted=result["result"] == "mismatch" and check["check"] in accept)
                     checks.append(result)
         objects = bindings.get(each, []) if each else [None]
-        hits, predicted = 0, []
+        hits, predicted, restorable = 0, [], 0
         for object_id in objects if known else []:
             try:
                 group = bind_inputs(step, bindings, store, object_id)
@@ -3541,13 +3576,19 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
                 continue
             if errors or needs or _refs(step["params"]) - values.keys():
                 continue
-            hit = store.reuse(reuse_key(library, store, step, group))
+            key = reuse_key(library, store, step, group)
+            hit = store.reuse(key)
             if hit:
                 hits += 1
                 predicted.extend(hit["objects"])
+            elif _kept_elsewhere(stores, store, step, group, key):
+                restorable += 1
         reused += hits
+        restored += restorable
         step["reuse"] = {"status": "runtime" if not known else "reuse" if hits and hits == len(objects) else "compute",
-                         "reused": hits, "total": jobs}
+                         "reused": hits, "total": jobs,
+                         # jobs another workspace's conversion or step store holds: the run copies them (B1, 11-20)
+                         **({"restored": restorable} if restorable else {})}
         if known and hits == len(objects):
             bindings[step["id"]] = predicted
             for index, slot in enumerate(spec["outputs"]):
@@ -3615,6 +3656,7 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
                        **({"given_as": given_as[n]} if n in given_as and sources[n] == "caller" else {})}
                       for n, v in values.items()],
            "steps": {"total": total, "reused": reused, "skipped_by_provided": skipped,
+                     **({"restored_from_store": restored} if restored else {}),
                      **({"left_out_by_measures": by_measures} if kept is not None else {})}}
     from .measure_schema import annotate_params, recipe_rows
     annotate_params(library, query, how["params"], declarations,

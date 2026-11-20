@@ -299,3 +299,85 @@ def test_a_mini_axis_missing_a_chromosome_of_the_full_assembly_is_one_error_and_
     lib = load(ASSETS)
     page = describe(lib, ds, 'external_sets')['external_sets'][0]
     assert page['type'] == 'peak_set' and page['select'] == {'external_sets': ['fixed_peaks']}
+
+
+# ---- per-chromosome balancing attributes (asset-test B6: nf-core/hic mcool, cooler balance --cis-only) ----------------
+
+def per_chromosome_registry(tmp_path, converged):
+    """A tiny two-chromosome cooler whose weight column carries cis-only balancing attributes, one value per chromosome
+    (chr2's scale NaN: too few valid bins), registered the way a registry script copies them from the file."""
+    import cooler
+    import h5py
+    import numpy as np
+    bins = pd.DataFrame({'chrom': ['chr1'] * 4 + ['chr2'] * 2, 'start': [0, 25000, 50000, 75000, 0, 25000],
+                         'end': [25000, 50000, 75000, 100000, 25000, 50000]})
+    pixels = pd.DataFrame({'bin1_id': [0, 0, 1, 2, 4], 'bin2_id': [0, 1, 2, 3, 5], 'count': [5, 3, 4, 2, 1]})
+    path = tmp_path / 'tiny.cool'
+    cooler.create_cooler(str(path), bins, pixels)
+    with h5py.File(path, 'r+') as f:
+        f['bins'].create_dataset('weight', data=np.ones(len(bins)))
+        attrs = f['bins/weight'].attrs
+        attrs.update(cis_only=True, converged=np.array(converged), scale=np.array([2.5, np.nan]),
+                     var=np.array([1e-6, np.nan]), mad_max=10)
+    with h5py.File(path, 'r') as f:
+        weight_attributes = {k: v.tolist() if hasattr(v, 'tolist') else v for k, v in f['bins/weight'].attrs.items()}
+    res = {'chromsizes': {'chr1': 100000, 'chr2': 50000}, 'weight_columns': ['weight'],
+           'weight_attributes': {'weight': weight_attributes}}
+    sample = {'condition': 'Control', 'replicate': 1, 'files': {'mcool': {**file_record(path), 'resolutions': {25000: res}}}}
+    raw = {'assembly': 'hg38', 'samples': {'Control_1': sample}, 'defaults': {'bin_size': 25000}}
+    (tmp_path / 'toy.yaml').write_text(yaml.safe_dump(raw))
+    return Dataset('toy', tmp_path)
+
+
+def test_a_nan_inside_a_per_chromosome_attribute_is_null_in_the_facts_and_the_layer_stays_usable(tmp_path):
+    dataset = per_chromosome_registry(tmp_path, [True, True])
+    store = Store(tmp_path / 'workspace')
+    matrix = dataset.matrix('Control_1', 25000, store)   # writes the facts as JSON: a NaN would raise here
+    weights = store.get(matrix)['facts']['weights']['value']['weight']
+    assert weights['scale'] == [2.5, None] and weights['var'][1] is None and weights['converged'] == [True, True]
+    assert not dataset.unbalanced and dataset.options('shared_bin_sizes') == [25000]
+
+
+def test_a_chromosome_that_did_not_converge_is_named_and_the_layer_stays_usable(tmp_path):
+    # D110: cooler store_final keeps such weights with a warning and cooltools uses them; the run goes on and says so
+    from hicagent.dataset import unconverged_notes
+    dataset = per_chromosome_registry(tmp_path, [True, False])
+    store = Store(tmp_path / 'workspace')
+    assert not dataset.unbalanced
+    matrix = dataset.matrix('Control_1', 25000, store)
+    [line] = unconverged_notes(store, [matrix])
+    assert 'chr2' in line and 'chr1' not in line and 'Control_1' in line and not line.startswith('EVERY')
+    [only] = unconverged_notes(store, [matrix], chroms=['chr2'])
+    assert only.startswith('EVERY CHROMOSOME THIS REQUEST READS')
+    [mixed] = unconverged_notes(store, [matrix], chroms=['chr1', 'chr2'])
+    assert not mixed.startswith('EVERY')
+    converged = per_chromosome_registry(tmp_path / 'ok', [True, True]) if (tmp_path / 'ok').mkdir() is None else None
+    assert unconverged_notes(Store(tmp_path / 'ok' / 'ws'), [converged.matrix('Control_1', 25000, Store(tmp_path / 'ok' / 'ws'))]) == []
+
+
+def scalar_registry(tmp_path, **attrs):
+    """The toy registry with one whole-genome balance's attributes on its weight column (cooler balance without --cis-only)."""
+    file = tmp_path / 'raw.mcool'
+    file.write_bytes(b'registered data; must never be read to build identities')
+    res = {'chromsizes': {'chr1': 100000}, 'weight_columns': ['weight'],
+           'weight_attributes': {'weight': {'cis_only': False, 'scale': 2.5, 'var': 1e-3, **attrs}}}
+    sample = {'condition': 'Control', 'replicate': 1, 'files': {'mcool': {**file_record(file), 'resolutions': {25000: res}}}}
+    (tmp_path / 'toy.yaml').write_text(yaml.safe_dump({'assembly': 'hg38', 'samples': {'Control_1': sample}}))
+    return Dataset('toy', tmp_path)
+
+
+def test_a_whole_genome_balance_that_did_not_converge_is_said_on_every_chromosome_and_not_refused(tmp_path):
+    # D114: cooler store_final (its default) keeps the final weights and cooltools reads them; the run goes on
+    from hicagent.dataset import unconverged_notes
+    dataset = scalar_registry(tmp_path, converged=False)
+    store = Store(tmp_path / 'workspace')
+    assert not dataset.unbalanced
+    [line] = unconverged_notes(store, [dataset.matrix('Control_1', 25000, store)])
+    assert line.startswith('EVERY CHROMOSOME THIS REQUEST READS') and 'Control_1' in line and 'weight' in line
+
+
+def test_nan_balancing_attributes_still_refuse_the_layer(tmp_path):
+    dataset = scalar_registry(tmp_path, converged=False, var=float('nan'))
+    assert dataset.unbalanced == {('Control_1', 25000): ['weight']}
+    with pytest.raises(ValueError, match='cannot be used'):
+        dataset.matrix('Control_1', 25000, Store(tmp_path / 'workspace'))

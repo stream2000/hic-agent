@@ -27,11 +27,15 @@ def run_check(library, name, objects, params, store):
     except Exception as exc:
         verdicts = [Verdict(name, "unchecked", None, loaded.manifest["requires"],
                             f"{type(exc).__name__}: {str(exc)[:160]}")]
+    # withheld: the step already left this unit's result out (it measured what the check requires and found it
+    # unmet, e.g. compartment_call's E1 is NaN in a region whose E1 is not the GC axis, B5 11-20): no stop, nothing
+    # delivered there to check, and the unit is said on top of the answer (withheld_note)
     counts = {result: sum(v.result == result for v in verdicts)
-              for result in ("pass", "mismatch", "unchecked")}
+              for result in ("pass", "mismatch", "unchecked", "withheld")}
     result = "mismatch" if counts["mismatch"] else "pass" if counts["pass"] else "unchecked"
     detail = next((v for v in verdicts if v.result == result), None)
-    line = f"{counts['pass']} pass, {counts['mismatch']} mismatch, {counts['unchecked']} unchecked"
+    line = (f"{counts['pass']} pass, {counts['mismatch']} mismatch, {counts['unchecked']} unchecked"
+            + (f", {counts['withheld']} withheld" if counts["withheld"] else ""))
     if detail:
         if result == "mismatch":
             line += f"; {detail.unit}: {str(detail.measured)[:160]}; {detail.required}"
@@ -42,6 +46,9 @@ def run_check(library, name, objects, params, store):
     unchecked = next((v for v in verdicts if v.result == "unchecked"), None)
     if unchecked and result != "unchecked":
         line += f"; not checked {unchecked.unit}: {unchecked.reason}"
+    withheld = next((v for v in verdicts if v.result == "withheld"), None)
+    if withheld:
+        line += f"; withheld {withheld.unit}: {withheld.reason}"
     return {"check": name, "result": result, "line": line, "verdicts": [asdict(v) for v in verdicts],
             "hint": loaded.manifest["hint"] if result == "mismatch" else "", "accepted": False}
 
@@ -87,15 +94,48 @@ def accepted_note(details):
             + "; ".join(shown) + more + f". Required: {required}. What it means: {means}")
 
 
+def withheld_detail(row, manifest):
+    """What a receipt row whose step withheld some units carries for the top of the answer: the check's title and
+    every withheld unit with what was measured and the reason (which says what the caller can do)."""
+    units = [dict(unit=v["unit"], measured=_measured(v.get("measured")), reason=v.get("reason") or "")
+             for v in row.get("verdicts") or [] if v.get("result") == "withheld"]
+    return dict(check=row["check"], title=manifest.get("title") or "", units=units) if units else None
+
+
+def withheld_note(details):
+    """One line for one check whose step withheld units, gathered over every place and job it ran on."""
+    first = details[0]
+    units = list({u["unit"]: u for d in details for u in d["units"]}.values())
+    shown = [f"{u['unit']} ({u['measured']}" + (f"; {u['reason']}" if u["reason"] else "") + ")"
+             for u in units[:ACCEPTED_UNITS_SHOWN]]
+    more = f" and {len(units) - ACCEPTED_UNITS_SHOWN} more" if len(units) > ACCEPTED_UNITS_SHOWN else ""
+    return (f"- {first['check']} ({first['title']}): {len(units)} unit{'s' if len(units) != 1 else ''} did not meet it, "
+            "so the step left the result there out (NaN) and the run went on: " + "; ".join(shown) + more)
+
+
+def withheld_lines(checks):
+    """Lines on top of the answer for the checks whose step withheld units (the rows carry withheld_detail; the
+    grouped public rows withheld_details), [] when none did."""
+    by_check = {}
+    for c in checks or []:
+        for d in [c["withheld_detail"]] if c.get("withheld_detail") else c.get("withheld_details") or []:
+            by_check.setdefault(d["check"], []).append(d)
+    if not by_check:
+        return []
+    return ["Read this first: results left out where a check's premise does not hold (the rest of the run is as "
+            "usual):", *(withheld_note(d) for d in by_check.values()), ""]
+
+
 def accepted_lines(checks):
     """The "Read this first" block of an answer: one line per accepted check over the receipt's rows (they carry
-    accepted_detail; the grouped public rows carry accepted_details), [] when none was accepted."""
+    accepted_detail; the grouped public rows carry accepted_details), then the withheld units (withheld_lines); []
+    when none was accepted and nothing withheld."""
     by_check = {}
     for c in checks or []:
         if c.get("accepted"):
             for d in [c["accepted_detail"]] if c.get("accepted_detail") else c.get("accepted_details") or []:
                 by_check.setdefault(d["check"], []).append(d)
-    if not by_check:
-        return []
-    return ["Read this first: checks that measured a mismatch and were accepted, so the run went on. What rests on "
-            "these units below may be wrong:", *(accepted_note(d) for d in by_check.values()), ""]
+    accepted = (["Read this first: checks that measured a mismatch and were accepted, so the run went on. What rests on "
+                 "these units below may be wrong:", *(accepted_note(d) for d in by_check.values()), ""]
+                if by_check else [])
+    return accepted + withheld_lines(checks)

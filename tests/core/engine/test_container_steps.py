@@ -365,7 +365,8 @@ def test_the_juicer_route_runs_the_three_commands_on_the_hic_and_gives_the_coolt
     assert facts['method'] == 'custardpy_juicer' and facts['source_hic'] == 'hic-S1' and facts['source_matrix'] == 'matrix-S1'
     assert facts['custardpy_juicer']['normalization'] == 'SCALE' and facts['custardpy_juicer']['resolution'] == BIN
     assert set(facts['custardpy_juicer']['commands']) == {'dump', 'dense', 'pc1'}
-    assert set(cool.facts['track']) - {'random_seed'} <= set(facts)                # every fact a consumer reads from a cooltools track
+    # e1_withheld is there only where a region's E1 is not the GC axis (B5): this toy map's cooltools E1 is not
+    assert set(cool.facts['track']) - {'random_seed', 'e1_withheld'} <= set(facts)  # every fact a consumer reads from a cooltools track
 
 
 def test_the_juicer_route_refuses_what_it_cannot_do_before_any_command_runs_and_never_computes_another_way(lib, tmp_path, stand_in_image):

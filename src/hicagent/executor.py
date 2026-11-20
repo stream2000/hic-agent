@@ -113,6 +113,8 @@ def _inputs(library, store, step, bound):
 def _check_label(checks):
     if any(row.get("accepted") for row in checks):
         return "some_accepted"
+    if any(row.get("withheld_detail") for row in checks):
+        return "some_withheld"   # the step left some units' results out (checks.withheld_lines)
     if any(row["result"] == "unchecked" or row.get("unchecked_units", 0) for row in checks):
         return "some_unchecked"
     return "all_passed"
@@ -438,6 +440,10 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
         details.append(row)
         public = {k: v for k, v in row.items() if k != "verdicts"}
         public["unchecked_units"] = sum(v["result"] == "unchecked" for v in row.get("verdicts", []))
+        from hicagent.checks import withheld_detail
+        withheld = withheld_detail(row, getattr((getattr(library, "checks", None) or {}).get(row["check"]), "manifest", None) or {})
+        if withheld:
+            public["withheld_detail"] = withheld
         if row["accepted"]:
             # said on top of the answer (cards page, the reply without cards): which units, what was measured
             from hicagent.checks import accepted_detail
@@ -901,6 +907,9 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                             if reuse:
                                 finish(state, job)
                             elif restored:
+                                # copied from another workspace's store: not computed here, said beside reused (B1)
+                                steps_how = receipt["how"]["steps"]
+                                steps_how["restored_from_store"] = steps_how.get("restored_from_store", 0) + 1
                                 finish(state, job, restored)
                             elif key in inflight:
                                 inflight[key].append((state, job))

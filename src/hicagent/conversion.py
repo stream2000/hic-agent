@@ -216,7 +216,11 @@ def receipt_rows(store, rows):
                     "balance_tool": f"{converter.get('balance_tool')} {converter.get('balance_version')}",
                     "image": converter.get("image_digest") or converter.get("image"),
                     "normalization": facts.get("normalization"),
-                    "reused": bool(row.get("reused_from"))})
+                    # restored from another workspace's store counts as reused too (B1, 11-20): where from says which
+                    "reused": bool(row.get("reused_from") or row.get("conversion_store") or row.get("step_store")),
+                    "reused_from": ("this workspace" if row.get("reused_from") else
+                                    "conversion_store" if row.get("conversion_store") else
+                                    "step_store" if row.get("step_store") else None)})
     return sorted(out, key=lambda r: (str(r["sample"]), r["bin_size"] or 0))
 
 

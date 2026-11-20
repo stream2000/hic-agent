@@ -307,3 +307,7 @@ def test_detail_sums_a_for_each_step_into_one_row_and_pages_its_jobs_and_values(
     assert page['total'] == len(receipt['steps']) and page['items'] == receipt['steps'][2:4]
     values = ws.detail(run_id=second['run_id'], section='values', page_size=1)
     assert values['total'] == len(receipt['values']) and values['items'] == receipt['values'][:1]
+    # an unknown section is refused naming the run's sections (B8: section="parameters" was a bare KeyError)
+    with pytest.raises(ValueError) as unknown:
+        ws.detail(run_id=second['run_id'], section='parameters')
+    assert all(name in str(unknown.value) for name in ('jobs', 'values', 'checks', 'cards', 'table')) and 'plan_id' in str(unknown.value)

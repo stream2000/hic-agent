@@ -75,6 +75,19 @@ def mcool_record(path):
 | `defaults` | Defaults for template parameters, by name: `reference_condition`, `bin_size`, `exclude_samples`, `chroms`, …; `accept: [<check>]` accepts a check for this dataset. A caller's value always wins, and the plan says where each value came from. |
 | `external_sets.<name>` | Preregistered external files (peaks, sites, tracks); the declaration format is on `describe(names=["external_sets"])`. |
 
+**Balancing attributes (`weight_attributes`).** Copy them as cooler stores them; a per-chromosome value (`cooler balance
+--cis-only`, as nf-core/hic writes it) is a list in the file's chromosome order. A NaN is written as `null` or left as
+`.nan`: the engine reads both as null. How the engine reads them (D110, D114):
+
+- `converged: false`, for the whole genome or for some chromosomes of a per-chromosome list, with finite attributes:
+  the layer is used with its stored weights, as cooler's default `--convergence-policy store_final` keeps them and
+  cooltools reads them, and the plan and run say which sample, bin size and chromosomes did not converge.
+- A NaN scalar attribute (`scale`, `var`): the layer is refused with the bin sizes that work. A NaN inside a
+  per-chromosome list is a chromosome with too few valid bins (chrY of a female line) and is not a refusal.
+- Known limitation: a weight column balanced with `--convergence-policy store_nan` looks converged in its attributes;
+  its NaN weights show up at run time as empty results. The registry does not read matrix bytes, so this is not
+  checked; a run-time check is built when a real file hits it.
+
 A matrix is made from the first format that has the asked resolution, in the order mcool, juicer_dense, hic. Every
 file the engine reads must have its `sha256`. At compile the engine compares each used file's size and modification
 time with the registration, and refuses to start when they differ. Other fields (where the data came from, how the

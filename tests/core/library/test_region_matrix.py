@@ -129,14 +129,40 @@ def test_pearson_refuses_a_view_region_over_the_bin_cap_and_names_a_bin_size_the
                    dict(contact_type='cis', view='chrom', chroms=[], weight='weight', ignore_diags=0, smooth=False,
                         aggregate_smoothed=True, smooth_sigma=0.1, intra_only=True, chunksize=10000000))
     exp = StepInput('exp-a', 'expected_table', out.files['expected'], None, out.facts['expected'])
-    crm = operator_module('cooler_region_matrix')
-    monkeypatch.setattr(crm, 'MAX_PEARSON_BINS', 30)    # chr2 has 40 bins at 10 kb: 400 kb / 30 bins -> at least 13334 bp
+    # chr2 has 40 bins at 10 kb: 400 kb / 30 bins -> at least 13334 bp
     with pytest.raises(ValueError, match='40 bins at 10000 bp') as refusal:
-        run(tmp_path / 'big', uri, exp, region='chr2:0-100000', values='pearson')
+        run(tmp_path / 'big', uri, exp, region='chr2:0-100000', values='pearson', max_pearson_bins=30)
     assert 'at least 13334 bp' in str(refusal.value) and 'holds that is allowed is 20000 bp' in str(refusal.value)
-    monkeypatch.setattr(crm, 'MAX_PEARSON_BINS', 40)
-    table, _ = run(tmp_path / 'fits', uri, exp, region='chr2:0-100000', values='pearson')
+    assert 'max_pearson_bins=40' in str(refusal.value)                      # the other way on: the cap is the caller's (D110)
+    table, _ = run(tmp_path / 'fits', uri, exp, region='chr2:0-100000', values='pearson', max_pearson_bins=40)
     assert len(table) > 0
+    # without the parameter the default cap (6000) applies, which this small map is under
+    assert len(run(tmp_path / 'default', uri, exp, region='chr2:0-100000', values='pearson')[0]) == len(table)
+
+
+def test_the_juicer_pearson_cap_is_a_parameter_and_its_heap_grows_with_the_chromosome(tmp_path, capsys):
+    """hic_region_matrix: a chromosome over max_pearson_bins is refused before Java runs, naming the bin size and the value
+    that would run it with its heap; at the default cap the heap is the 4 GB of a dump, above it it grows with bins squared."""
+    hic = operator_module('hic_region_matrix')
+    facts = {'sample': 's', 'reference': {'chroms': [['chr1', 1000000]]}, 'resolutions': [100000, 200000], 'normalizations': ['SCALE']}
+    job = tmp_path / 'job.json'
+    job.write_text(json.dumps({'inputs': {'hic': [{'facts': facts, 'path': '/none.hic'}]}, 'tmp': str(tmp_path),
+                               'output_dir': str(tmp_path / 'out'), 'params': {
+                                   'resolution': 100000, 'normalization': 'SCALE', 'values': 'pearson', 'map_kind': 'correlation',
+                                   'region': 'chr1', 'region2': None, 'max_pearson_bins': 5}}))
+    with pytest.raises(SystemExit):
+        hic.main(str(job))
+    err = capsys.readouterr().err
+    assert '10 bins at 100000 bp' in err and 'max_pearson_bins=10' in err and '200000 bp' in err
+    assert hic.pearson_heap(4990) == hic.pearson_heap(6000) == 4 and hic.pearson_heap(10000) == 11 and hic.pearson_heap(8000) < hic.pearson_heap(10000)
+
+
+def test_a_call_can_raise_the_pearson_cap_through_the_step_of_either_recipe(tmp_path):
+    from tests.helpers.engine import toy_workspace
+    ws = toy_workspace(tmp_path)
+    for measure, step in (('contact_correlation_map', 'full.correlation.maps'), ('contact_correlation_map_juicer', 'full.correlation_juicer.hic')):
+        plan = ws.compose([measure], plan_only=True, params={f'{step}.max_pearson_bins': 10000})
+        assert not [e for e in plan.get('errors') or [] if 'max_pearson_bins' in e['where']], plan.get('errors')
 
 
 def test_pearson_is_refused_unless_the_caller_is_a_correlation_map_measure(tmp_path, capsys):

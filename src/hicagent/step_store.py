@@ -39,6 +39,11 @@ class ContentStore:
         digest = key.split(":")[-1]
         return self.root / digest[:2] / digest
 
+    def has(self, key):
+        """Whether an entry is kept under `key`, without reading or hashing its files (a plan's prediction; find checks
+        every hash when the job runs, so a changed file is still a miss then)."""
+        return (self.entry(key) / "entry.json").is_file()
+
     def find(self, key):
         """(record, {relative path: stored file}) or None. A missing or changed file is a miss."""
         entry = self.entry(key)

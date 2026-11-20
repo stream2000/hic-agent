@@ -98,20 +98,73 @@ def _nan(value):
 
 
 def unbalanced_layers(samples):
-    """{(sample, bin_size): [weight columns]} whose registered balancing did not converge (weight_attributes
-    converged: false, or NaN attributes such as scale or var, as cooler balance leaves them). The NaN attributes are
-    set to None in place: they are facts of a matrix written as JSON, and JSON has no NaN."""
+    """{(sample, bin_size): [weight columns]} whose registered balancing cannot be used: NaN scalar attributes such as
+    scale or var. The NaN attributes are set to None in place: they are facts of a matrix written as JSON, and JSON has
+    no NaN.
+
+    A scalar converged: false with finite attributes does not flag the layer (D114, 11-20): cooler balance's default
+    --convergence-policy store_final stores the final weights with an error log, and cooltools reads them without
+    looking at converged, so the run goes on and says it (unconverged_notes), as for one chromosome below.
+
+    A cis-only balance (cooler balance --cis-only, as nf-core/hic writes it) stores converged, scale and var as one
+    value per chromosome, in the file's chromosome order (asset-test B6, GSE246947). A NaN inside such a list is set to
+    None too; it is not a sign of non-convergence there: cooler leaves the scale of a chromosome with too few valid
+    bins NaN (chrY of a female line), the other chromosomes converged. A False in that converged list does not flag the
+    layer either (coordinator 11-20, D110): cooler balance --convergence-policy store_final stores such weights with a
+    warning and cooltools uses them without checking, so the run goes on and says which chromosomes did not converge
+    (unconverged_notes)."""
     out = {}
     for name, sample in samples.items():
         for size, layer in ((sample.get('files') or {}).get('mcool') or {}).get('resolutions', {}).items():
             for column, attrs in ((layer or {}).get('weight_attributes') or {}).items():
-                bad = attrs.get('converged') is False or any(_nan(v) for v in attrs.values())
+                bad = any(_nan(v) for v in attrs.values())
                 for key, value in attrs.items():
                     if _nan(value):
                         attrs[key] = None
+                    elif isinstance(value, list):
+                        attrs[key] = [None if _nan(v) else v for v in value]
                 if bad:
                     out.setdefault((name, int(size)), []).append(column)
     return out
+
+
+def unconverged_notes(store, object_ids, chroms=None):
+    """One line per selected matrix whose per-chromosome balancing did not converge on some chromosomes (a False in a
+    weight column's converged list, in the order of the matrix's chromosomes): which sample, bin size, column and
+    chromosomes. The run goes on (cooler store_final, cooltools: unbalanced_layers). When every chromosome the request
+    reads (chroms) is one of them, the line starts by saying so."""
+    lines, asked = [], [str(c) for c in chroms or []]
+    for object_id in dict.fromkeys(object_ids):
+        try:
+            facts = (store.get(object_id) or {}).get('facts') or {}
+        except Exception:
+            continue
+        names = [c for c, _ in (facts.get('reference') or {}).get('value', {}).get('chroms') or []]
+        for column, attrs in ((facts.get('weights') or {}).get('value') or {}).items():
+            converged = (attrs or {}).get('converged')
+            sample = (facts.get('sample') or {}).get('value', object_id)
+            size = (facts.get('binning') or {}).get('value', {}).get('bin_size')
+            where = f'for sample {sample}' + (f' at {size} bp' if size else '')
+            if converged is False:
+                # one balance over the whole genome (D114): it covers every chromosome the request reads
+                lines.append(f'EVERY CHROMOSOME THIS REQUEST READS IS AMONG THEM: balancing did not converge {where} '
+                             f'(weight column {column}, one balance over the whole genome: converged false); the run '
+                             'uses the stored weights, as cooler (--convergence-policy store_final) and cooltools do, so '
+                             'read every result of this sample with that in mind, or use another bin size or leave '
+                             f'{sample} out (exclude_samples)')
+                continue
+            if not isinstance(converged, list) or False not in converged:
+                continue
+            labels = names if len(names) == len(converged) else [f'#{i + 1}' for i in range(len(converged))]
+            bad = [c for c, v in zip(labels, converged) if v is False]
+            only = asked and all(c in bad for c in asked)
+            lines.append(('EVERY CHROMOSOME THIS REQUEST READS IS AMONG THEM: ' if only else '')
+                         + f'balancing did not converge on {", ".join(bad)} {where}'
+                         + f' (weight column {column}, cis-only balance: converged '
+                         'false for these chromosomes); the run uses the stored weights there, as cooler '
+                         '(--convergence-policy store_final) and cooltools do, so read results on these chromosomes '
+                         'with that in mind, or leave them out (chroms=[...])')
+    return lines
 
 
 def check_registry(name, raw):
@@ -171,8 +224,8 @@ class Dataset:
         shared = sorted(set.intersection(*(
             {int(r) for r in s['files'].get('mcool', {}).get('resolutions', {})} - {b for (n, b) in self.unbalanced if n == sample}
             for sample, s in self.samples.items())))
-        return (f'the balancing of sample {name} at {bin_size} bp did not converge (its registered weight {columns} '
-                f'reads converged: false or NaN), so this layer cannot be used; '
+        return (f'the balancing of sample {name} at {bin_size} bp cannot be used (its registered weight {columns} '
+                f'reads NaN attributes, as cooler leaves a balance it could not finish), so this layer cannot be used; '
                 + (f'resolutions where every sample converged: {", ".join(map(str, shared))}: give bin_size one of them'
                    if shared else 'no resolution has converged weights for every sample')
                 + f', or leave {name} out with exclude_samples')

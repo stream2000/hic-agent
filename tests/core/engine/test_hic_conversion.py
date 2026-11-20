@@ -374,10 +374,23 @@ def test_a_second_workspace_copies_the_stored_conversion_instead_of_balancing_ag
     # the stand-in image is now broken: a second workspace has to take the conversion from the store
     monkeypatch.setattr("hicagent.container.APPTAINER", "/nonexistent/apptainer")
     second = workspace(stand_in, "ws2")
+    # the plan says the job will be copied from the store (B1: plan_only said 0 reused and nothing restored)
+    from hicagent.compiler import _content_stores, _kept_elsewhere
+    from hicagent_config import Config
+    library2, store2, plan2, hic2 = second
+    step = plan2["steps"][0]
+    assert _kept_elsewhere(_content_stores(Config()), store2, step, {"matrix": [hic2]}, "unused")
+    monkeypatch.setenv("HICAGENT_CONVERSION_STORE", str(stand_in.tmp / "empty"))
+    assert not _kept_elsewhere(_content_stores(Config()), store2, step, {"matrix": [hic2]}, "unused")
+    monkeypatch.setenv("HICAGENT_CONVERSION_STORE", str(stand_in.tmp / "shared"))
     again = execute(*second[:3])
     assert again["status"] == "completed", again["errors"]
     conv = next(r for r in again["steps"] if r["id"].startswith("hic_to_cooler"))
     assert conv["conversion_store"] and conv["reused_from"] is None
+    # the receipt says it was reused, and from where (B1: it said reused=false)
+    assert again["conversions"][0]["reused"] is True and again["conversions"][0]["reused_from"] == "conversion_store"
+    assert again["how"]["steps"]["restored_from_store"] == 1
+    assert receipt["conversions"][0]["reused"] is False and receipt["conversions"][0]["reused_from"] is None
     second_cooler = store_path(second[1], again)
     assert second_cooler.read_bytes() == first_cooler.read_bytes()      # the same bytes
     assert again["conversions"][0]["from"]["object_id"] == "mat-hic"

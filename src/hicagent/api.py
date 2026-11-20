@@ -163,6 +163,9 @@ def public_receipt(receipt):
             # title and hint
             grouped[name]['stop_row'] = True
             grouped[name].update({k: row[k] for k in ('step', 'item', 'title', 'hint') if row.get(k)})
+        if row.get('withheld_detail'):
+            # the step left these units out (checks.withheld_lines, on top of the answer like an accepted check)
+            grouped[name].setdefault('withheld_details', []).append(row['withheld_detail'])
         if row.get('accepted'):
             grouped[name]['accepted'] = True
             if row.get('accepted_detail'):
@@ -576,6 +579,12 @@ class Workspace:
                     row['from'] = 'previous segment ' + carried['run_id']
                 if based and row['name'] in based['names']:
                     row['from'] = 'previous run ' + based['run_id']
+            # selected matrices whose per-chromosome balancing did not converge somewhere: said, not refused (B6, D110)
+            from .dataset import unconverged_notes
+            chroms = (compiled.get('params') or {}).get('chroms')
+            compiled['unconverged_notes'] = unconverged_notes(
+                compilation.store, [i for ids in (compiled.get('inputs') or {}).values() for i in ids],
+                chroms if isinstance(chroms, list) else None)
             plan = compiled
             compile_seconds = time.monotonic() - compile_started
             dispatch_identity = plan_identity(plan)
@@ -622,7 +631,8 @@ class Workspace:
                    'pairing_notes': compiled.get('pairing_notes', []),
                    'unmet_needs': compiled.get('unmet_needs', []), 'switched_single': compiled.get('switched_single', []), 'single_sample': compiled.get('single_sample'),
                    # the registry's note asks for groups (dataset.Dataset): said only while the call gives none
-                   'dataset_notes': [] if params.get('groups') or params.get('confirmed_groups') else getattr(self.dataset, 'notes', []),
+                   'dataset_notes': ([] if params.get('groups') or params.get('confirmed_groups') else getattr(self.dataset, 'notes', []))
+                                    + compiled.get('unconverged_notes', []),
                    'skipped': compiled.get('skipped', []),
                    'skipped_outputs': compiled.get('skipped_outputs', {}),
                    # steps that got no input file of the caller's (not_produced.py), and what this call will not produce
@@ -1423,6 +1433,9 @@ class Workspace:
         pending.write_text(yaml.safe_dump(records, sort_keys=False))
         pending.replace(path)
 
+    # the sections detail(run_id=...) answers (an unknown one is refused naming them, B8)
+    RUN_SECTIONS = ('steps', 'jobs', 'values', 'checks', 'deliverables', 'methodology', 'limits', 'cards', 'table')
+
     def detail(self, run_id=None, object_id=None, section=None, check=None, page=0, page_size=20, wait=None, step=None, path=None,
                columns=None, where=None, measure=None):
         identity = self.store.get(object_id) if object_id else None
@@ -1441,6 +1454,12 @@ class Workspace:
             receipt = self.store.read_receipt(run_id)
         if step:
             section = 'steps'
+        if section and section not in self.RUN_SECTIONS:
+            # a refusal the agent can act on, not a bare KeyError (B8, 11-20: section="parameters" asked of a run)
+            raise ValueError(f'detail(run_id=...) has no section {section!r}; the sections of a run are '
+                             + ', '.join(self.RUN_SECTIONS) + ' (or none: the run\'s summary). The resolved parameter values '
+                             'of a run are in its summary (detail without section) and its delivered parameters table; '
+                             'section="parameters" is for a plan (detail(plan_id=..., section="parameters")).')
         if section == 'steps':
             # What decides whether the plan is the one wanted: wiring, values, jobs and reuse. The verb's full
             # declaration, checks and version are per step on request (step=id).
