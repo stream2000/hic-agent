@@ -312,7 +312,7 @@ def depth_plan(query, dataset, store, values, sources, groups, readable=None):
                               'replicate comparison carries')
         else:
             seeds = list(range(MIN_SEEDS))
-            hit = [m for m in beyond if named[m]['sensitive']]
+            hit = sorted(m for m in beyond if named[m]['sensitive'])   # beyond is a set: its order changed with the hash seed
             why = ('; '.join(dict.fromkeys(_beyond(c) for m in hit for c in checked[m] if c['covered'] is False))
                    + ', and ' + ', '.join(hit) + ' are declared depth-sensitive')
         values[param] = seeds

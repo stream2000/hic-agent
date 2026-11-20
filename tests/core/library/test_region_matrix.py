@@ -116,6 +116,29 @@ def test_pearson_is_the_correlation_of_the_rows_of_the_chromosomes_oe_and_the_re
         run(tmp_path / 'trans', path, exp, region='chr1', region2='chr2', values='pearson')
 
 
+def test_pearson_refuses_a_view_region_over_the_bin_cap_and_names_a_bin_size_the_file_holds(tmp_path, monkeypatch):
+    """The cooler recipe holds the whole view region densely (bins squared): over MAX_PEARSON_BINS it is refused before any
+    dense matrix is built, naming the smallest bin size of the .mcool that fits; under the cap it runs."""
+    path = make_cool(tmp_path / 'a.cool')
+    mcool = tmp_path / 'a.mcool'
+    cooler.zoomify_cooler(str(path), str(mcool), [10000, 20000, 40000], chunksize=10000000)
+    uri = f'{mcool}::resolutions/10000'
+    cooler.balance_cooler(cooler.Cooler(uri), ignore_diags=2, store=True)
+    ctx = StepContext(tmp_path / 'exp', tmp_path / 'exptmp', 1, {})
+    out = expected(ctx, {'matrix': [step(tmp_path, 'mat-a', uri, {'sample': 'a'})]},
+                   dict(contact_type='cis', view='chrom', chroms=[], weight='weight', ignore_diags=0, smooth=False,
+                        aggregate_smoothed=True, smooth_sigma=0.1, intra_only=True, chunksize=10000000))
+    exp = StepInput('exp-a', 'expected_table', out.files['expected'], None, out.facts['expected'])
+    crm = operator_module('cooler_region_matrix')
+    monkeypatch.setattr(crm, 'MAX_PEARSON_BINS', 30)    # chr2 has 40 bins at 10 kb: 400 kb / 30 bins -> at least 13334 bp
+    with pytest.raises(ValueError, match='40 bins at 10000 bp') as refusal:
+        run(tmp_path / 'big', uri, exp, region='chr2:0-100000', values='pearson')
+    assert 'at least 13334 bp' in str(refusal.value) and 'holds that is allowed is 20000 bp' in str(refusal.value)
+    monkeypatch.setattr(crm, 'MAX_PEARSON_BINS', 40)
+    table, _ = run(tmp_path / 'fits', uri, exp, region='chr2:0-100000', values='pearson')
+    assert len(table) > 0
+
+
 def test_pearson_is_refused_unless_the_caller_is_a_correlation_map_measure(tmp_path, capsys):
     """A contact-map measure (contact_map, contact_map_ratio) with map_values=pearson used to deliver a correlation map under a contact map's
     id. The map operators refuse it unless map_kind=correlation, which only the two correlation fragments set; the message names them."""
@@ -145,3 +168,22 @@ def test_only_the_correlation_fragments_set_map_kind_correlation():
     for name in ('region-maps',):
         for step in steps(name).values():
             assert 'map_kind' not in step['params'] and step['params'].get('values') != 'pearson'
+
+
+def test_the_juicer_size_refusal_names_a_bin_size_the_hic_holds(tmp_path, capsys):
+    """A 100 Mb chromosome needs bins of at least 16667 bp for juicer_tools pearsons; the advice is the smallest resolution
+    the .hic has that is that coarse (25000), not the bare quotient, and says so when it has none."""
+    hic = operator_module('hic_region_matrix')
+
+    def refused(resolutions):
+        facts = {'sample': 's', 'reference': {'chroms': [['chr1', 100_000_000]]}, 'resolutions': resolutions, 'normalizations': ['SCALE']}
+        job = tmp_path / 'job.json'
+        job.write_text(json.dumps({'inputs': {'hic': [{'facts': facts}]}, 'tmp': str(tmp_path), 'output_dir': str(tmp_path / 'out'),
+                                   'params': {'resolution': 10000, 'normalization': 'SCALE', 'values': 'pearson', 'map_kind': 'correlation',
+                                              'region': 'chr1', 'region2': None}}))
+        with pytest.raises(SystemExit):
+            hic.main(str(job))
+        return capsys.readouterr().err
+
+    assert '25000' in refused([10000, 25000, 100000])
+    assert 'holds no bin size' in refused([5000, 10000])

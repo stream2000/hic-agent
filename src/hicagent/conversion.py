@@ -17,12 +17,8 @@ What the engine does, and where:
   operator)."""
 from __future__ import annotations
 
-import json
-import shutil
-import uuid
-from pathlib import Path
-
-from .schema import sha256_file, sha256_json
+from .schema import sha256_json
+from .step_store import ContentStore
 from .value_expansion import slot_kinds
 
 OPERATOR = 'hic_to_cooler'
@@ -154,8 +150,12 @@ LINEAGE = ('members', 'source_samples', 'pooled', 'biological_replicate_status',
 
 
 def store_root(config):
-    """The configured conversion store, or None (then only the workspace keeps its conversions)."""
-    return config.path("conversion_store")
+    """The configured conversion store; else `conversions/` in the step store (one setting keeps both); else None (then
+    only the workspace keeps its conversions)."""
+    root = config.path("conversion_store")
+    if root is None and config.path("step_store") is not None:
+        root = config.path("step_store") / "conversions"
+    return root
 
 
 def store_key(step, hic_hash, bin_size):
@@ -183,52 +183,21 @@ def _retarget(facts, hic_id, identity):
     return facts
 
 
-class ConversionStore:
-    """<root>/<key[:2]>/<key>/{entry.json, data/}: written aside and renamed, never changed; a reader checks every hash."""
-
-    def __init__(self, root):
-        self.root = Path(root)
-
-    def entry(self, key):
-        digest = key.split(":")[-1]
-        return self.root / digest[:2] / digest
+class ConversionStore(ContentStore):
+    """step_store.ContentStore's layout; an entry keeps the converted object's data directory, its main file, its
+    portable facts and stats. Entries written before the shared class have the same layout."""
 
     def find(self, key, hic_id, identity):
         """(main file name, facts for this workspace's .hic matrix, stats, {relative path: stored file}) or None."""
-        entry = self.entry(key)
-        record = entry / "entry.json"
-        if not record.is_file():
+        found = super().find(key)
+        if found is None:
             return None
-        data = json.loads(record.read_text())
-        files = {rel: entry / "data" / rel for rel in data["hashes"]}
-        if any(not path.is_file() or sha256_file(path) != data["hashes"][rel] for rel, path in files.items()):
-            return None
+        data, files = found
         return data["main"], _retarget(data["facts"], hic_id, identity), data["stats"], files
 
     def put(self, key, data_dir, main, facts, stats):
         """Keep a finished conversion (its object's data directory) under `key`; an existing entry is the same bytes."""
-        entry = self.entry(key)
-        if (entry / "entry.json").is_file():
-            return entry
-        entry.parent.mkdir(parents=True, exist_ok=True)
-        aside = entry.with_name(entry.name + ".tmp-" + uuid.uuid4().hex[:8])
-        try:
-            hashes = {}
-            for path in sorted(p for p in Path(data_dir).rglob("*") if p.is_file()):
-                rel = path.relative_to(data_dir).as_posix()
-                (aside / "data" / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, aside / "data" / rel)
-                hashes[rel] = sha256_file(aside / "data" / rel)
-            (aside / "entry.json").write_text(json.dumps({"main": main, "hashes": hashes, "facts": _portable(facts),
-                                                          "stats": stats}, sort_keys=True, indent=1))
-            try:
-                aside.rename(entry)
-            except OSError:
-                if not (entry / "entry.json").is_file():   # another workspace stored the same key first: same bytes
-                    raise
-        finally:
-            shutil.rmtree(aside, ignore_errors=True)
-        return entry
+        return super().put(key, data_dir, {"main": main, "facts": _portable(facts), "stats": stats})
 
 
 def receipt_rows(store, rows):

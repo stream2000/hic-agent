@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import time
 
-from hicagent import conversion
+from hicagent import conversion, step_store
 from hicagent.library.load import operator_of
 from hicagent.failure import call_without, describe, nothing_left
 from hicagent.runners import (configured_memory_limit, environment, initial_paths, job_paths, make_runner,
@@ -250,6 +250,24 @@ def _restore_conversion(found, directory, job, run_id):
     return StepOutput(files={"matrix": directory / main}, facts={"matrix": facts}, stats=stats), None, now, now, {}
 
 
+def _restore_stored(found, directory, job, run_id):
+    """A job another workspace finished (step_store): its staging tree copied into this job's staging directory and
+    handed to the engine as the job's result, so its objects are hashed, registered and given this workspace's
+    inherited facts as for a job that ran. Returns the result tuple `finish` takes."""
+    from hicagent.schema import StepContext, StepOutput
+    record, files = found
+    for rel, path in files.items():
+        (directory / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, directory / rel)
+    job["context"] = StepContext(directory, directory, 1, job["references"], run_id, None)
+    job["restored"] = True
+    job["row"]["step_store"] = job["store_key"]
+    now = time.monotonic()
+    output = StepOutput(files={name: directory / rel for name, rel in record["files"].items()},
+                        facts=record["facts"], stats=record["stats"])
+    return output, None, now, now, dict(record["environment"])
+
+
 class _StagedStore:
     """Expose completed outputs to after-checks before immutable publication."""
     def __init__(self, store, prepared):
@@ -484,6 +502,8 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
     scratch = config.scratch
     conversions = conversion.store_root(config)
     conversions = conversion.ConversionStore(conversions) if conversions else None
+    stored = step_store.store_root(config)
+    stored = step_store.ContentStore(stored) if stored else None
     asset_root = Path(library.root).absolute() if getattr(library, "manifest", None) is not None else None
     database = getattr(store, "database", None)
 
@@ -601,6 +621,12 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 if prepared:
                     started = time.monotonic()
                     try:
+                        if stored and result is not None and job.get("store_key") and not job.get("restored"):
+                            # kept for other workspaces by content (step_store), before registration moves the files
+                            record = step_store.record_of(result[0], job["context"].staging,
+                                                          {k: row[k] for k in ("environment", "container") if k in row})
+                            if record is not None:
+                                stored.put(job["store_key"], job["context"].staging, record)
                         for identity, directory in prepared:
                             identity["label"]["checks"] = job_label(keys)
                             store.register(identity, directory)
@@ -866,6 +892,12 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                                 if found:
                                     restored = _restore_conversion(found, run_dir / "staging" / f"{step['id']}-{index}", job,
                                                                    receipt["run_id"])
+                            if stored and not reuse and not restored and step_store.storable(step, conversion.OPERATOR):
+                                job["store_key"] = step_store.store_key(store, key, bound)
+                                found = stored.find(job["store_key"])
+                                if found:
+                                    restored = _restore_stored(found, run_dir / "staging" / f"{step['id']}-{index}", job,
+                                                               receipt["run_id"])
                             if reuse:
                                 finish(state, job)
                             elif restored:

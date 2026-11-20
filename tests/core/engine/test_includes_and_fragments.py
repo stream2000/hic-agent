@@ -326,3 +326,32 @@ def test_one_given_object_does_not_stand_for_every_copy_of_a_sweep(env):
     result = compile_query(library, dataset, store, q, {}, {"per_window.tracks": "trk-000000000000"})
     [error] = [e for e in result["errors"] if e.get("where") == "provide.per_window.tracks"]
     assert error["what"] == "one object for several steps" and len(error["got"]) == 2
+
+
+def test_include_input_takes_a_switched_from_list(env):
+    """An include input takes the same {from, when} list a step input takes: the child reads the references of the
+    items whose switch is on (the domain family's fixed domains: boundaries called on the pooled control, or the
+    control's pooled Arrowhead domains)."""
+    library, dataset, store = env
+    library.queries["caller"] = {
+        "kind": "fragment", "name": "caller", "does": "Call on one set of tracks.",
+        "inputs": {"tracks": {"type": "track"}}, "parameters": {},
+        "steps": [{"id": "call", "operator": "call", "in": {"track": "tracks"}, "for_each": "tracks", "params": {"cutoff": 0.5}}],
+        "outputs": {"calls": {"type": "track", "from": "call"}}}
+    q = template([{"include": "strength", "as": "a", "bind": {"matrices": "matrices"}},
+                  {"include": "strength", "as": "b", "when": "$alt", "bind": {"matrices": "matrices"}, "params": {"seed": 9}},
+                  {"include": "caller", "as": "c", "bind": {"tracks": [{"from": "a.tracks", "when": {"not": "$alt"}},
+                                                                     {"from": "b.tracks", "when": "$alt"}]}}],
+                 {"alt": {"type": "list[string]", "default": []}})
+    q["outputs"] = {"t": {"type": "track", "from": "c.calls"}}
+
+    def read_by_call(params):
+        result = compile_query(library, dataset, store, q, params)
+        assert not result["errors"], result["errors"]
+        step = next(s for s in result["steps"] if s["id"] == "c.call")
+        return str(step["for_each"]), {s["id"] for s in result["steps"]}
+
+    off, off_ids = read_by_call({})
+    on, on_ids = read_by_call({"alt": ["enabled"]})
+    assert "a.score" in off and "b.score" not in off and "b.score" not in off_ids
+    assert "b.score" in on and "a.score" not in on

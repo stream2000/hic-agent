@@ -21,20 +21,27 @@ def matrix(tmp_path):
     return path, count
 
 
-def run_readout(tmp_path, readout, ignore_diags=1):
+def run_readout(tmp_path, readout, ignore_diags=1, tads=None, view=(('chrTest', 0, N * 10, 'chrTest'),)):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     path, count = matrix(tmp_path)
-    exp = pd.DataFrame({'region1': 'chrTest', 'region2': 'chrTest', 'dist': range(N), 'n_valid': [N - k for k in range(N)],
-                        'balanced.avg': [np.diag(count, k).mean() for k in range(N)]})
+    exp = pd.concat([pd.DataFrame({'region1': name, 'region2': name, 'dist': range(n), 'n_valid': [n - k for k in range(n)],
+                                   'balanced.avg': [np.diag(block, k).mean() for k in range(n)]})
+                     for _, lo, hi, name in view
+                     for block in [count[lo // 10:hi // 10, lo // 10:hi // 10]] for n in [hi // 10 - lo // 10]],
+                    ignore_index=True)
     ctx = context(tmp_path, 'out')
     expected = operator_module('_common').write_table(ctx, 'expected.parquet', exp, {
-        'view_regions': [['chrTest', 0, N * 10, 'chrTest']], 'weight_column': 'weight', 'ignore_diags': ignore_diags,
+        'view_regions': [list(r) for r in view], 'weight_column': 'weight', 'ignore_diags': ignore_diags,
         'bin_size': 10, 'view': 'chrom', 'smoothed': False})
     domains = tmp_path / 'domains.parquet'
-    pd.DataFrame({'chrom': 'chrTest', 'start': [10, 40], 'end': [40, 80], 'region': 'chrTest'}).to_parquet(domains)
+    if tads is None:
+        pd.DataFrame({'chrom': 'chrTest', 'start': [10, 40], 'end': [40, 80], 'region': 'chrTest'}).to_parquet(domains)
+    else:
+        tads.to_parquet(domains)
     out = shipped().operators['measure_domains'].run(ctx, {
         'matrix': [StepInput('m', 'matrix', path, None, {'sample': 'one', 'condition': 'C', 'replicate': 1})],
         'expected': [StepInput('e', 'expected_table', expected, None, {})],
-        'domains': [StepInput('d', 'domain_set', domains, None, {})]},
+        'domains': [StepInput('d', 'domain_set' if tads is None else 'tad_set', domains, None, {})]},
         {'window': 500, 'result_key': 'test', 'depth_seed': None, 'readout': readout})
     return out, count
 
@@ -62,6 +69,29 @@ def test_domain_score_is_intradomain_over_all_cis_contacts_touching_the_domain(t
     assert summary.value.iloc[0] == pytest.approx(np.mean([score(1, 4), score(4, 8)]))
     # the domain score is a fraction of contacts, not an O/E
     assert ((values.value > 0) & (values.value < 1)).all()
+
+
+def test_a_tad_set_is_read_as_given_intervals_inside_one_view_region(tmp_path):
+    # Arrowhead-like intervals: nested (10-80 holds 10-40), an exact duplicate, one across the two view regions
+    # (a centromere with arms) and the score column Arrowhead writes
+    tads = pd.DataFrame({'chrom': 'chrTest', 'start': [10, 10, 10, 40, 30], 'end': [40, 40, 80, 80, 60],
+                         'score': [1.0, 1.0, 2.0, 3.0, 4.0]})
+    arms = (('chrTest', 0, 50, 'p'), ('chrTest', 50, N * 10, 'q'))
+    out, count = run_readout(tmp_path / 'tad', 'intra', tads=tads, view=arms)
+    values = pd.read_parquet(out.files['values'])
+
+    def intra(lo, hi, region=(0, N)):   # mean O/E of the upper-triangle pixels with both bins in [lo, hi), diagonal
+        block = count[region[0]:region[1], region[0]:region[1]]    # masked, against the region's own expected
+        return np.mean([count[x, y] / np.diag(block, y - x).mean() for x in range(lo, hi) for y in range(x + 1, hi)])
+    # with arms only 10-40 lies inside one region (p); 10-80, 40-80 and 30-60 cross 50; the duplicate is read once
+    assert len(values) == 1
+    assert values.value.iloc[0] == pytest.approx(intra(1, 4, region=(0, 5)))
+    whole = (('chrTest', 0, N * 10, 'chrTest'),)
+    out, _ = run_readout(tmp_path / 'chrom', 'intra', tads=tads, view=whole)
+    values = pd.read_parquet(out.files['values']).sort_values('value')
+    assert sorted(values.value) == pytest.approx(sorted([intra(1, 4), intra(1, 8), intra(4, 8), intra(3, 6)]))
+    with pytest.raises(ValueError, match='no defined neighbours'):
+        run_readout(tmp_path / 'adj', 'adjacent', tads=tads, view=whole)
 
 
 def test_an_unknown_readout_is_refused(tmp_path):
@@ -103,6 +133,8 @@ def test_site_pairs_between_two_sets_keep_a_pair_that_two_shared_sites_form_twic
     pairs = cross(both, both, 100, 1000)
     # (A0, B200) and (A200, B0) are the same two sites; (A0, B0) and (A200, B200) are at distance 0
     assert list(zip(pairs.start1, pairs.start2)) == [(0, 200)]
+    # with min_distance 0 a site in both sets is still not paired with itself (G6 F6)
+    assert list(zip(cross(both, both, 0, 1000).start1, cross(both, both, 0, 1000).start2)) == [(0, 200)]
 
 
 def test_one_set_pairs_are_unchanged_by_the_second_set_option():

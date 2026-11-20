@@ -298,6 +298,44 @@ def test_every_element_of_a_list_is_checked_and_a_length_below_one_bin_has_one_n
     assert 'The nearest valid value is 50000.' in errors['params.profile_flank']['hint']
 
 
+def test_the_default_flank_on_a_map_it_does_not_divide_is_refused_at_compile(lengths):
+    # core-set D g4 review item 2: the 500 kb default profile_flank on a 40 kb map failed only after the tracks were computed
+    plan = lengths.compose([LENGTHS], plan_only=True, params={'bin_size': 40000})
+    assert plan['status'] != 'completed'
+    hint = errors_of(plan)['params.profile_flank']['hint']
+    assert hint.startswith('500000 is not a whole number of bins at bin_size 40000')
+    assert 'The nearest valid values are 480000 and 520000.' in hint
+
+
+@pytest.mark.parametrize('path', ['full.profile', 'full.profile.boundaries'])   # the include of the fragment, and its step
+def test_a_dotted_override_of_a_length_is_checked_like_the_plain_parameter(lengths, path):
+    key = f'{path}.profile_flank'
+    refused = lengths.compose([LENGTHS], plan_only=True, params={'bin_size': 50000, key: 520000})
+    assert refused['status'] != 'completed'
+    hint = errors_of(refused)['params.' + key]['hint']
+    assert '520000 is not a whole number of bins at bin_size 50000' in hint
+    assert 'the nearest valid values are 500000 and 550000' in hint
+    ok = lengths.compose([LENGTHS], plan_only=True, params={'bin_size': 50000, key: 550000})
+    assert ok['status'] == 'completed', ok.get('errors')
+
+
+def test_a_strict_group_with_a_legacy_member_does_not_load(tmp_path):
+    # the boundary group has no default of its own (its scale gave it up): a member left legacy would break its render
+    def change(repo):
+        path = repo / 'sets/core/measures/boundary_retention.yaml'
+        m = yaml.safe_load(path.read_text())
+        for key in ('parameters', 'family', 'golden'):
+            m.pop(key, None)
+        path.write_text(yaml.safe_dump(m, sort_keys=False))
+        manifest_path = repo / 'sets/core/assetset.yaml'
+        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest['legacy_measures'] = ['boundary_retention']
+        manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
+    message = load_copy(tmp_path, change)
+    assert 'the group boundary-family takes its defaults from its members' in message
+    assert 'boundary_retention is legacy' in message
+
+
 def test_a_multiple_of_naming_no_declared_parameter_does_not_load(tmp_path):
     def change(repo):
         path = repo / f'sets/core/measures/{LENGTHS}.yaml'

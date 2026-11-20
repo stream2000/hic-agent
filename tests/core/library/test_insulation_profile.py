@@ -74,6 +74,30 @@ def test_control_level_and_difference(tmp_path):
     assert t.loc[0, 'difference'] == pytest.approx(9.0)
 
 
+def test_profile_at_zero_agrees_with_scores_measured_at_common_boundaries(tmp_path):
+    a = np.arange(12, dtype=float)
+    b = 2 * a + 1
+    b[5] = np.nan
+    tracks = [track(tmp_path, 'A', a, 'Ctl'), track(tmp_path, 'B', b, 'Trt')]
+    boundaries = positions(tmp_path, [('c1', 200, 300), ('c1', 500, 600), ('c2', 100, 200)])
+    got = profile(tmp_path, tracks, boundaries)
+    zero = got[got.offset_bins.eq(0)].set_index('sample')
+
+    ctx = StepContext(tmp_path / 'staging', tmp_path, 1, REFERENCES, 'test')
+    measure = operator_module('measure_boundaries')
+    scores = []
+    for obj in tracks:
+        out = measure.run(ctx, {'track': [obj], 'boundaries': [boundaries]},
+                          {'window': W, 'support_fraction': None})
+        scores.append(pd.read_parquet(out.files['values']))
+    by_position = (pd.concat(scores).pivot(index=['chrom', 'start', 'end'], columns='sample', values='is')
+                   .dropna())
+    assert len(by_position) == 2
+    for sample, mean in by_position.mean().items():
+        assert zero.loc[sample, 'n_positions'] == len(by_position)
+        assert zero.loc[sample, 'mean_log2_insulation'] == pytest.approx(mean)
+
+
 def test_a_position_set_off_the_tracks_is_refused_and_a_flank_off_the_bin_grid_too(tmp_path):
     ta = track(tmp_path, 'A', np.arange(12.), 'Ctl')
     with pytest.raises(ValueError, match='no common name'):

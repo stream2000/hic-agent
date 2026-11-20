@@ -111,3 +111,19 @@ def test_a_window_gives_its_own_subdirectory_and_the_window_column(setup):
     out, staging, _ = pile('bnd', window=500_000)
     assert (staging / 'result/domain_pileup/w500000/S1/summary.parquet').exists()
     assert pd.read_parquet(out.files['pileups']).window_bp.eq(500_000).all()
+
+
+def test_the_card_value_picks_the_rows_the_operator_writes(setup):
+    """The measure's card_value.where must match the summary rows as written (the card said 'no rows of this
+    measure' on every run: its metric filter did not match the operator's metric cell; 11-20)."""
+    import importlib.util
+    import yaml
+    pile, _ = setup
+    out, _, _ = pile('bnd')
+    rows = pd.read_parquet(out.files['summary']).astype(str).to_dict('records')
+    spec = importlib.util.spec_from_file_location('pileup_cards', SET / 'tools' / 'cards.py')
+    cards = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cards)
+    where = yaml.safe_load((SET / 'measures' / 'domain_rescaled_pileup.yaml').read_text())['card_value']['where']
+    picked = [r for r in rows if cards._matches(r, where)]
+    assert picked and {json.loads(r['metric'])[0] for r in picked} == {'domain_oe'}

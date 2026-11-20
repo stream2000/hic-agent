@@ -228,9 +228,30 @@ def measure_problems(root, manifest, operators=None):
         problems += id_part_problems(root, name, m)
         problems += applies_with_problems(name, m)
         problems += switches_problems(root, name, m, concepts)
+    problems += mixed_group_problems(root, measures)
     problems += variant_problems(root, measures, legacy)
     problems += template_problems(root, measures, concepts)
     return problems
+
+
+def mixed_group_problems(root, measures):
+    """A fragment group whose vocabulary scale has no default of its own (migrated: its defaults were deleted, the
+    composer reads them from the members, render.strict_members) must have every member declare its parameters. A legacy
+    member would leave the group without a bin_size default and the composer would fail at render time."""
+    from .library.sets import entities
+    out = []
+    for scale in entities(root, 'vocabulary/scales').values():
+        family = scale.get('family')
+        if not family or 'default_from' in scale or 'default' in scale:
+            continue
+        legacy = [n for n in group_members(root, family, measures)
+                  if declared(measures[n]) is None and measures[n].get('status') != 'not_implemented']
+        if legacy:
+            out.append(f"vocabulary/scales/{scale.get('name')}: the group {family} takes its defaults from its members "
+                       f"(the scale has no default of its own), but {', '.join(sorted(legacy))} "
+                       f"{'is' if len(legacy) == 1 else 'are'} legacy: migrate {'it' if len(legacy) == 1 else 'them'} "
+                       'with the group (declare parameters, family, golden), or give the scale its default again')
+    return out
 
 
 def _verdict_switches(value):
@@ -948,11 +969,90 @@ def multiple_errors(library, query, values):
     return errors
 
 
+def _default_owners(library, query):
+    """{template parameter: [(measure, declared default)]} of the measures the template computes, for the runtime slots
+    whose declared defaults differ between the members of the measure's fragment group (D109: segment_calling)."""
+    measures = registry(library.root)
+    concepts = _concepts(library.root)
+    groups, out = {}, {}
+    for e in query.get('measures') or []:
+        m = e.get('measure') if isinstance(e, dict) else None
+        if m not in measures:
+            continue
+        group = group_of(library.root, measures[m])
+        if group not in groups:
+            values = {}
+            for n in group_members(library.root, group, measures) if group else []:
+                for key, entry in (declared(measures[n]) or {}).items():
+                    if '.' not in key and entry.get('level') == SLOT and 'default' in entry:
+                        values.setdefault(key, set()).add(json.dumps(entry['default'], sort_keys=True))
+            groups[group] = {k for k, v in values.items() if len(v) > 1}
+        for key, entry in (declared(measures[m]) or {}).items():
+            if key in groups[group] and 'default' in entry:
+                for t in template_names(key, concepts):
+                    out.setdefault(t, []).append((m, entry['default']))
+    return out
+
+
+def _fragments_below(root, fragment, seen=None):
+    """`fragment` and every fragment it includes, however deep."""
+    seen = set() if seen is None else seen
+    if fragment in seen:
+        return seen
+    seen.add(fragment)
+    path = Path(root) / 'fragments' / fragment / 'fragment.yaml'
+    for step in (_yaml(path).get('steps') or []) if path.is_file() else []:
+        if 'include' in step:
+            _fragments_below(root, step['include'], seen)
+    return seen
+
+
+def override_multiple_errors(library, query, values, applied):
+    """Plan errors for dotted overrides (`<alias>.<param>`) of a length that must be whole bins. applied: [(key, param,
+    value, owner)] of the overrides the expansion took: owner is the fragment the include or the step belongs to. An
+    override counts for a measure of the call when its parameter is that entry's template name and the owner is the
+    measure's fragment (or one it includes). The bin size is the call's resolved one."""
+    root = library.root
+    measures = registry(root)
+    concepts = _concepts(root)
+    named = [e['measure'] for e in query.get('measures') or [] if isinstance(e, dict)]
+    named += [m for m in (query.get('measure_outputs') or {}) if m not in named]
+    errors = []
+    for key, param, value, owner in applied:
+        for measure in named:
+            m = measures.get(measure) or {}
+            frags = {f for f in (m.get('fragment'), *[o.get('fragment') for o in m.get('secondary_outputs') or []]) if f}
+            if not any(owner in _fragments_below(root, f) for f in frags):
+                continue
+            for entry_key, e in (declared(m) or {}).items():
+                base = e.get('multiple_of')
+                if not base or '.' in entry_key or param not in template_names(entry_key, concepts):
+                    continue
+                _, size = _resolved(root, m, base, concepts, values)
+                items, sizes = _numbers(value), _numbers(size)
+                if items is None or sizes is None or len(sizes) != 1 or sizes[0] <= 0:
+                    continue
+                size = sizes[0]
+                bad = [v for v in items if v <= 0 or v % size]
+                if not bad:
+                    continue
+                parts = [_not_whole(v, size) for v in bad]
+                hint = ' '.join(f"{head}; the nearest valid {'values are' if two else 'value is'} {near}."
+                                for head, near, two in parts)
+                hint += f' {measure} needs whole bins. Give valid values, or choose another resolution.'
+                error = {'where': 'params.' + key, 'what': f'not a whole number of bins of {base}',
+                         'got': value, 'hint': hint}
+                if error not in errors:
+                    errors.append(error)
+    return errors
+
+
 def annotate_params(library, query, rows, declarations, rule_value=None):
     """Add `level` to the receipt's how.params rows, `rule` where the value came from a derived rule (default_from),
     `rule_value` where a call pinned a derived slot (what the rule gives), and `from: measure` for a default a strict
     measure owns. rule_value: name -> the rule's value (the compiler's default resolution)."""
     levels = parameter_levels(library, query)
+    owners = _default_owners(library, query)
     for row in rows:
         name = row['name']
         spec = declarations.get(name) or {}
@@ -960,6 +1060,10 @@ def annotate_params(library, query, rows, declarations, rule_value=None):
         row['level'] = level
         if row.get('from') == 'query' and 'default' in entry:
             row['from'] = 'measure'
+            # which measures declare the value taken (D109: a shared slot the named measures set over the family's)
+            said = [m for m, value in owners.get(name, []) if value == row.get('value')]
+            if said:
+                row['measures'] = said
         if spec.get('default_from') and 'default' not in spec and row.get('from') != 'dataset':
             row['rule'] = str(spec['default_from'])
             if row.get('from') == 'caller' and rule_value is not None:

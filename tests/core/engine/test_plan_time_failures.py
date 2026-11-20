@@ -102,3 +102,16 @@ def test_boundary_multifactor_annotation_steps_are_skipped_without_an_annotation
     ids = {line.split(' = ')[0] for line in given['plan']}
     assert given['status'] == 'completed' and not given['skipped']
     assert {'full.chain.annotations', 'full.chain.background', 'full.chain.enrichment'} <= ids
+
+
+def test_a_partner_site_set_without_the_first_site_set_is_refused_not_ignored(ws):
+    # core-set/D G6 F5: site_pair_partner_sets alone was read by no step and only listed as given-but-unused
+    ws, tmp = ws
+    sets = {'a': peak_set(tmp, 'a', 'Control'), 'b': peak_set(tmp, 'b', 'Control')}
+    alone = ws.compose(['site_pair_contacts'], params={'site_pair_partner_sets': ['b']}, external_sets=sets, plan_only=True)
+    assert alone['status'] == 'needs_input' and not alone.get('steps')
+    [error] = [e for e in alone['errors'] if e['where'] == 'params.site_pair_partner_sets']
+    assert 'site_pair_sets' in error['hint']
+    both = ws.compose(['site_pair_contacts'], params={'site_pair_sets': ['a'], 'site_pair_partner_sets': ['b']}, external_sets=sets,
+                      plan_only=True)
+    assert not [e for e in both['errors'] if e['where'] == 'params.site_pair_partner_sets'], both['errors']

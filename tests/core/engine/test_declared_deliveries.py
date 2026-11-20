@@ -221,6 +221,13 @@ def test_a_declared_table_no_step_of_the_plan_writes_is_kept_in_the_receipt_and_
     track = [{"quantity": "Reference E1", "table": "reference_track/pc1.tsv", "columns": ["E1"]}]
     [kept] = missing_delivers(track, dict(plan, outputs=[{"name": "reference_track"}]), tmp_path)
     assert kept["in_selection"] is True                  # a table in the folder of a kept output is still said when missing
+    # an operator method that writes its own result/ folder (measure_loops juicer_apa) leaves the other method's
+    # measure_loops/ tables out of the reply; its own folder's tables are still said when missing
+    apa = dict(plan, expanded=[{"id": "apa", "operator": "measure_loops",
+                                "spec": {"outputs": {"summary": {"files": ["result/juicer_apa/*/*/summary.tsv"]}}}}])
+    rows = {r["table"]: r["in_selection"] for r in missing_delivers(
+        loops + [{"quantity": "APA", "table": "juicer_apa/summary.tsv", "columns": ["value"]}], apa, tmp_path)}
+    assert rows == {"measure_loops/summary.tsv": False, "juicer_apa/summary.tsv": True}
 
 
 def test_a_real_run_delivers_every_declared_table_with_the_rows_its_where_selects(tmp_path):

@@ -441,9 +441,12 @@ def matrix_format_choice(dataset, name, origin, context):
     """dataset.matrix_format_choice:<bin parameter>:<format>=<value>,...: the value the format the selected samples' matrices
     are read from at that bin size (dataset.matrix_format: the first of MATRIX_FORMATS a sample has there) maps to, when
     every sample maps to one value: a parameter choosing between recipes that each read one format natively (one recipe
-    per format, one id each) follows the data. Samples that map to different values are refused at plan time: one
-    comparison is computed by one recipe, so the caller gives the parameter (or registers the missing format). A sample
-    with no mapped format at that bin size gives no value (the compile says which matrix is missing)."""
+    per format, one id each) follows the data. Samples that map to different values take the value of the key `mixed`
+    when the mapping has one (compartment_method: mixed=cooltools, the recipe that converts the other format, DESIGN
+    10.2 route 2; the plan's how.params row carries this rule and the receipt the conversions); without it they are
+    refused at plan time: one comparison is computed by one recipe, so the caller gives the parameter (or registers the
+    missing format). A sample with no mapped format at that bin size gives no value (the compile says which matrix is
+    missing)."""
     _, bin_name, mapping = origin.split(":", 2)
     choice = dict(pair.split("=", 1) for pair in mapping.split(",") if "=" in pair)
     size = context.get(bin_name)
@@ -459,6 +462,8 @@ def matrix_format_choice(dataset, name, origin, context):
             by_value.setdefault(choice[kind], {}).setdefault(kind, []).append(sample)
     if len(by_value) <= 1:
         return next(iter(by_value), None)
+    if "mixed" in choice:
+        return choice["mixed"]
     at = f" at {bin_name}={size}" if size is not None else ""
     found = "; ".join(f"{', '.join(samples)} as {FORMAT_WORDS.get(kind, kind)} ({name}={value})"
                       for value, kinds in by_value.items() for kind, samples in kinds.items())
@@ -616,6 +621,7 @@ def _expand(library, query, base, errors, bind_parameter, default_parameter=None
                                            "this is a reviewed choice of the template and the caller cannot change it; for another value, use another template or compose a flow."})
                 else:
                     supplied[param], how[param], refs[param] = value, "caller", "$" + key
+                    overrides.setdefault("applied", []).append((key, param, value, name))
             defaults = {k: default_parameter(k, spec, replace_parameters(supplied, parameters), included=True)
                         for k, spec in declared.items() if k not in supplied}
             # Included inputs come from bind, never from the child's select, so a parameter
@@ -629,11 +635,26 @@ def _expand(library, query, base, errors, bind_parameter, default_parameter=None
             # `[]` binds an input that may be empty (count min 0) to nothing, on purpose.
             # a list binds the input to several references together (the split halves beside the samples they come
             # from, render.py halves); a for_each walking it becomes one step per reference (below)
+            # an include input takes the same {from, when} list as a step input: each item gives its references only
+            # while its switch is on (one fixed domain set from this source or that, by a switch)
+            def chosen(k, v):
+                if not (isinstance(v, list) and any(isinstance(x, dict) for x in v)):
+                    return v
+                kept = []
+                for x in v:
+                    if isinstance(x, dict):
+                        read.update(origins.get(r) for r in _refs(x.get("when", {})))
+                        if "when" in x and not _when(x["when"], on, where + ".bind." + k):
+                            continue
+                        x = x["from"]
+                    kept += x if isinstance(x, list) else [x]
+                return kept[0] if len(kept) == 1 else kept   # one live reference binds as a plain one
+            bind = {k: chosen(k, v) for k, v in original.get("bind", {}).items()}
             child_bind = {k: [] if v == [] else [r for x in v for r in (lambda y: y if isinstance(y, list) else [y])(ref(x))]
-                          if isinstance(v, list) else ref(v) for k, v in original.get("bind", {}).items()}
+                          if isinstance(v, list) else ref(v) for k, v in bind.items()}
             alias_path = prefix + original['as']
             child_empty = {k: {"where": where + ".bind." + k, "how": f"include {alias_path} ({name}) binds {k} to []"}
-                           if v == [] else empty[v] for k, v in original.get("bind", {}).items() if child_bind[k] == []}
+                           if v == [] or isinstance(v, list) else empty[v] for k, v in bind.items() if child_bind[k] == []}
             # Declared order, not set order: slot order reaches engine-written records (and their ids).
             for slot in [s for s in child["inputs"] if s not in original.get("bind", {})]:
                 if slot in query.get("inputs", {}) and slot_kinds(query["inputs"][slot]["type"]) <= slot_kinds(child["inputs"][slot]["type"]):
@@ -770,6 +791,7 @@ def _expand(library, query, base, errors, bind_parameter, default_parameter=None
             else:
                 step["params"][param] = value
                 step["param_refs"][param] = "$" + key
+                overrides.setdefault("applied", []).append((key, param, value, query.get("name")))
         if "script" in step:
             step["script"] = str((Path(base) / step["script"]).resolve())
         steps.append(step)
@@ -2784,6 +2806,14 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
         if sources.get(name) == "caller" and values.get(name) and name not in invalid:
             issue("params." + name, "seeds are set by the plan", got=values[name], hint=retired_hint(name, rule_params))
             values[name] = []   # the plan sets the seeds
+    # a parameter that only works beside another (`only_with: <name>` in its entry; the second site set beside the first)
+    # is refused when given alone: it would be read by nothing
+    for name, spec in declarations.items():
+        partner = spec.get("only_with")
+        if partner and sources.get(name) == "caller" and values.get(name) and partner in declarations and not values.get(partner) \
+                and name not in invalid and partner not in invalid:
+            issue("params." + name, "given without " + partner, got=values[name],
+                  hint=f"{name} is read only together with {partner}; give {partner} too, or drop {name}.")
     # whether the sample labels are checked before a change is read (label_rule.py): sets label_check before
     # expansion, and before the depth rule, which then sees the check's measures as asked (as a composition naming
     # them does)
@@ -2837,6 +2867,11 @@ def _compile_query(dataset, store, params, provide, accept, base, lowering, deli
                     exported=exported, unbound=unbound, overrides=overrides, notes=notes, labels=labels,
                     switched_off=switched_off, scopes=scopes, read=read, measure_checks=lowering.checks,
                     later_copies=later_copies, unapplied=unapplied)
+    if overrides and overrides.get("applied"):
+        # a dotted override of a length that must be whole bins (the same rule as above, `multiple_of`)
+        from .measure_schema import override_multiple_errors
+        errors.extend(override_multiple_errors(library, query, {k: v for k, v in values.items() if k not in invalid},
+                                               overrides["applied"]))
     # Each sample's cis contacts (the depth rule's read) go to every verdict step as `sample_depths`, so a verdict row says the
     # depth ratio of the pairs in its ruler and in its step: a reading, the verdict rule does not use it (pair_contrast)
     read_depths = {k: v for plan in (depth or {}).values() for k, v in (plan.get("depths") or {}).items() if v}

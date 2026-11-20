@@ -66,9 +66,11 @@ derived from the selected samples' formats at the bin size: every sample has a c
 `.hic` (or dense) only → `custardpy_juicer`. A call may give `compartment_method` to choose the other recipe; a `.hic`
 sample is then converted for cooltools.
 
-A selection that mixes the two (some samples cooler only, some `.hic` only) is refused for compartments in this
-release. The refusal lists which samples are in which format and asks for `compartment_method` explicitly, or for the
-missing format to be registered. A later release plans the cooler recipe with conversion for such a selection.
+A selection that mixes the two (some samples cooler only, some `.hic` only) gets `cooltools` for compartments: one
+comparison is computed by one recipe, and the cooler recipe can read every sample once the `.hic`-only ones are
+converted (DESIGN 10.2 route 2). The rule is the mapping's `mixed=cooltools`; the plan's `how.params` row shows it and
+the receipt lists the conversions. A mapping without a `mixed` key refuses such a selection and names the samples in
+each format.
 
 Other analyses with a native recipe choose it by method or by measure name; the measure's `describe` page says which
 format each recipe reads.

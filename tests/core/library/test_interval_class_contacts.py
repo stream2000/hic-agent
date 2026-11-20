@@ -42,7 +42,7 @@ def a_map(tmp_path, name, seed):
     return path, clr
 
 
-def run(tmp_path, maps, sets=(X_ROWS, Y_ROWS), **params):
+def run(tmp_path, maps, sets=(X_ROWS, Y_ROWS), spoil_trans=False, **params):
     tmp_path.mkdir(parents=True, exist_ok=True)
     ctx = StepContext(tmp_path / 'out', tmp_path, 1, REFERENCES, 'test')
     ctx.staging.mkdir(parents=True, exist_ok=True)
@@ -53,6 +53,8 @@ def run(tmp_path, maps, sets=(X_ROWS, Y_ROWS), **params):
                                    intra_only=True)
         t = cooltools.expected_trans(clr, view_df=VIEW, nproc=1)
         clrs[name] = (clr, e, t)
+        if spoil_trans:                  # no trans expected for any chromosome pair
+            t = t.assign(**{'balanced.avg': np.nan})
         matrices.append(StepInput(name, 'matrix', path, None, {'sample': name, 'condition': condition, 'reference': {'assembly': 'asmA'}}))
         cis.append(StepInput('e' + name, 'expected_table', common.write_table(ctx, f'e{name}.parquet', e), None, {'source_matrix': name}))
         trans.append(StepInput('t' + name, 'expected_table', common.write_table(ctx, f't{name}.parquet', t), None, {'source_matrix': name}))
@@ -61,6 +63,7 @@ def run(tmp_path, maps, sets=(X_ROWS, Y_ROWS), **params):
     out = operator_module('interval_class_contacts').run(
         ctx, {'matrices': matrices, 'expecteds': cis, 'trans_expecteds': trans, 'class_sets': peaks}, dict(PARAMS, **params))
     read = lambda k: common.read_table(out.files[k])[0]
+    run.facts = common.read_table(out.files['summary'])[1]
     return read('summary'), read('regions'), read('conditions'), clrs
 
 
@@ -188,3 +191,22 @@ def test_refusals(tmp_path):
         run(tmp_path / 'b', {'A': 'Ctl'}, chroms=['c1'])
     with pytest.raises(ValueError, match='distance band'):
         run(tmp_path / 'c', {'A': 'Ctl'}, distance_bands=[[5000, 2000]])
+
+
+def test_chromosome_pairs_left_out_of_the_trans_sums_are_recorded_and_the_card_says_how_many(tmp_path):
+    """core-set/D G5 F7: a pair without a finite positive trans expected is dropped from the trans sums and counts; the facts
+    name it per sample, the summary carries the count on the trans rows, and the card's support text says how many."""
+    import importlib.util
+    from tests.helpers.library import SET
+    summary, _, _, _ = run(tmp_path / 'ok', {'A': 'Ctl'})
+    assert run.facts['trans_pairs_skipped'] == {'A': []} and summary.trans_pairs_skipped.dropna().eq(0).all()
+    kept, _, _, _ = run(tmp_path / 'cis', {'A': 'Ctl'}, trans=False)
+    assert 'trans_pairs_skipped' not in kept and 'trans_pairs_skipped' not in run.facts
+    _, _, _, _ = run(tmp_path / 'spoiled', {'A': 'Ctl'}, spoil_trans=True)
+    assert run.facts['trans_pairs_skipped'] == {'A': ['c1|c2']}
+    spec = importlib.util.spec_from_file_location('class_cards', SET / 'tools' / 'cards.py')
+    cards = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cards)
+    rows = [{'trans_pairs_skipped': '2'}, {'trans_pairs_skipped': '3'}]
+    assert '2–3 chromosome pair(s) per sample left out' in cards._support(rows, {})
+    assert cards._support([{'trans_pairs_skipped': '0'}, {'trans_pairs_skipped': ''}], {}) == ''

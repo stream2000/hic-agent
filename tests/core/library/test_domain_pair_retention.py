@@ -10,8 +10,11 @@ from tests.helpers.library import operator_module
 
 common = operator_module('_common')
 SETS = {   # sample -> (chrom, start, end); one domain is split in two, one is nested, one is only in A, one chromosome only in A
-    'A': [('c1', 0, 100), ('c1', 100, 300), ('c1', 300, 400), ('c1', 500, 600), ('c2', 0, 50)],
-    'B': [('c1', 0, 100), ('c1', 100, 200), ('c1', 200, 300), ('c1', 305, 400), ('c1', 450, 650)],
+    # The chrPrecision overlap fraction is 0.89999999, which bedtools evaluates as 0.9 in float32.
+    'A': [('c1', 0, 100), ('c1', 100, 300), ('c1', 300, 400), ('c1', 500, 600), ('c2', 0, 50),
+          ('chrPrecision', 0, 100_000_000)],
+    'B': [('c1', 0, 100), ('c1', 100, 200), ('c1', 200, 300), ('c1', 305, 400), ('c1', 450, 650),
+          ('chrPrecision', 10_000_001, 110_000_001)],
     'C': [],
 }
 

@@ -433,6 +433,9 @@ class Workspace:
         params, notes, problems = composing.switch_values(lib, params)
         # the switches the composer turned on for named measures, unless the caller set them
         notes = [x['note'] for x in out.get('switched_on') or [] if x['switch'] not in (params or {})] + notes
+        # a shared runtime slot the named measures declare differently, unless the caller gives it (D109)
+        problems = [{'where': f"params.{x['param']}", 'what': x['what'], 'hint': x['hint']}
+                    for x in out.get('choices_refused') or [] if x['param'] not in (params or {})] + problems
         if problems:
             return {'status': 'needs_input', 'errors': problems, 'composed': request,
                     'hint': 'write a switch as [enabled] or []; write list parameters such as set names and conditions as a list of names.'}
@@ -1561,12 +1564,15 @@ def missing_delivers(items, receipt, root):
         path, _, param = gate.removeprefix('not ').rpartition('.')
         values = [params] if not path else scopes.get(path, [])
         return any(param in v and is_on(v[param]) != negated for v in values)
-    # the folders a kept step can deliver into: its operator's, its result/ file folders, a kept output's name
+    # the folders a kept step can deliver into: its id, its result/ file folders (else its operator's), a kept output's
+    # name. A step whose spec names its result/ folders delivers only there: an operator method writing its own folder
+    # (measure_loops juicer_apa, result/juicer_apa/) does not make the other method's measure_loops/ tables expected.
     written = {o['name'] for o in receipt.get('outputs') or []}
     for step in receipt.get('expanded') or []:
-        written.update((step.get('operator'), step.get('id')))
-        for spec in ((step.get('spec') or {}).get('outputs') or {}).values():
-            written.update(f.split('/')[1] for f in spec.get('files') or [] if f.startswith('result/') and f.count('/'))
+        folders = {f.split('/')[1] for spec in ((step.get('spec') or {}).get('outputs') or {}).values()
+                   for f in spec.get('files') or [] if f.startswith('result/') and f.count('/')}
+        written.update(folders or {step.get('operator')})
+        written.add(step.get('id'))
     rows, seen = [], set()
     for item in items:
         gates = [g.strip() for g in str(item.get('when') or '').split(',') if g.strip()]

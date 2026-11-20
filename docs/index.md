@@ -38,13 +38,13 @@ Counted from the core and lab sets in `assets/sets/` by `scripts/docs/gen_docs.p
 | Item | Count |
 |---|---:|
 | Queries (question templates) | 6 |
-| Measures | 79 |
+| Measures | 80 |
 | Qualifiers | 1 |
 | Verdict rules | 1 |
-| Fragments | 106 |
+| Fragments | 108 |
 | Operators | 130 |
 | Operators with a recorded reference (`reference:`) | 130 |
-| Operators that run a published tool in a container (`container:`) | 7 |
+| Operators that run a published tool in a container (`container:`) | 8 |
 | Operators that run a script in their own image (`interpreter:`) | 6 |
 | Library checks | 9 |
 | Glossary terms | 106 |

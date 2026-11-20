@@ -44,3 +44,12 @@ def test_each_job_of_a_declaring_step_is_capped(setup, monkeypatch):
     got = nprocs(result)
     assert [got[("serial", 0)], got[("serial", 1)]] == [2, 2]
     assert got[("wide", 0)] == 4
+
+
+def test_the_loop_pileup_operator_declares_one_core_because_its_pileups_are_serial(setup, monkeypatch):
+    # E2 11-20: measure_loops snips with cooltools nproc=1 whatever it is given, so the cores the fair share handed it
+    # idled while other steps waited. The shipped operator's own declaration, run through the scheduler.
+    from tests.helpers.library import shipped
+    steps = two_steps(monkeypatch, None)
+    steps[0]["spec"]["execution"] = shipped().operators["measure_loops"].spec.get("execution", {})
+    assert nprocs(execute(setup, compiled(steps))) == {("serial", 0): 1, ("wide", 0): 7}

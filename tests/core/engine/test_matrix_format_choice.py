@@ -1,7 +1,8 @@
 """dataset.matrix_format_choice: a parameter that chooses between recipes which each read one matrix format natively
 (compartment_method: cooltools on a cooler, CustardPy's Juicer PC1 on a .hic) follows the format the selected samples
 are read from at the bin size; a selection that mixes formats mapped to different values is refused at plan time with a
-text that names the samples and the fix. Synthetic registry and compile fixture."""
+text that names the samples and the fix, unless the mapping names a value for `mixed` (the shipped compartment rule:
+mixed=cooltools, the recipe that converts the .hic-only samples). Synthetic registry and compile fixture."""
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from tests.helpers.engine import env  # noqa: F401  (the compile-test fixture)
 
 ORIGIN = 'dataset.matrix_format_choice:bin_size:mcool=cooltools,juicer_dense=custardpy_juicer,hic=custardpy_juicer'
 SPEC = {'type': 'string', 'default_from': ORIGIN}
+MIXED = {'type': 'string', 'default_from': ORIGIN + ',mixed=cooltools'}
 COOLER = {'mcool': {'resolutions': {25000: {'chromsizes': {'chr1': 1000000}}, 100000: {'chromsizes': {'chr1': 1000000}}}}}
 HIC = {'hic': {'resolutions': [25000, 100000], 'chromsizes': {'chr1': 1000000}}}
 
@@ -25,8 +27,8 @@ def registry(dataset, formats):
     return dataset
 
 
-def default(dataset, context):
-    return parameter_default(SimpleNamespace(), dataset, 'compartment_method', SPEC, context)
+def default(dataset, context, spec=SPEC):
+    return parameter_default(SimpleNamespace(), dataset, 'compartment_method', spec, context)
 
 
 def test_every_selected_sample_with_a_cooler_gives_the_cooler_recipe(env):
@@ -91,3 +93,26 @@ def test_the_compile_reports_the_refusal_at_the_parameter_and_a_given_value_is_t
 def test_the_origin_reads_the_selection_and_its_bin_parameter_and_renames_it():
     assert 'bin_size' in default_reads(SPEC) and 'conditions' in default_reads(SPEC)
     assert rename_default(ORIGIN, {'bin_size': 'compartment_bin_size'}) == ORIGIN.replace(':bin_size:', ':compartment_bin_size:')
+
+
+def test_a_mapping_with_a_mixed_value_gives_it_to_a_mixed_selection_only(env):
+    _, dataset, _, _ = env
+    registry(dataset, {'c1': COOLER, 'c2': COOLER, 'k1': HIC})
+    context = {'reference_condition': 'Control', 'conditions': ['KD'], 'bin_size': 100000}
+    assert default(dataset, context, MIXED) == ('cooltools', 'data')
+    registry(dataset, {'c1': HIC, 'c2': HIC, 'k1': HIC})
+    assert default(dataset, context, MIXED)[0] == 'custardpy_juicer'     # one format: the format's own value
+
+
+def test_the_compile_of_a_mixed_selection_takes_the_mixed_value(env):
+    library, dataset, store, _ = env
+    registry(dataset, {'c1': COOLER, 'c2': COOLER, 'k1': HIC})
+    query = deepcopy(library.queries['full'])
+    query['parameters']['compartment_method'] = MIXED
+    query['steps'][0]['params'] = {'method': '$compartment_method'}
+    library.operators['score'].spec['params']['method'] = {'type': 'string', 'default': 'x'}
+    library.queries['full'] = query
+    params = {'conditions': ['KD'], 'reference_condition': 'Control', 'bin_size': 25000, 'reference_samples': ['c1']}
+    compiled = compile_query(library, dataset, store, 'full', params=params)
+    assert not [e for e in compiled['errors'] if e['where'] == 'params.compartment_method']
+    assert compiled['params']['compartment_method'] == 'cooltools'

@@ -320,9 +320,10 @@ def operator_version(spec, source_digests, image, behaviour=None):
 
 # An operator registered with `methods:` has one version per method (docs/guides/assets/operators.md, "An operator
 # with several methods"). What a method may set of its own; everything else in the registration is shared. Besides
-# what it runs and returns, a method has its own facts it reads, helper sources and settings (they enter its version),
-# and its own description and lab-script reference (they do not).
-METHOD_FIELDS = ('impl', 'container', 'matrix_formats', 'outputs', 'params', 'reads_facts', 'sources', 'settings',
+# what it runs and returns, a method has its own inputs (a method that reads a .hic file instead of a matrix and an
+# expected: measure_loops juicer_apa), facts it reads, helper sources and settings (they enter its version), and its
+# own description and lab-script reference (they do not). A method's `inputs` replace the shared ones whole.
+METHOD_FIELDS = ('impl', 'container', 'matrix_formats', 'inputs', 'outputs', 'params', 'reads_facts', 'sources', 'settings',
                  'does', 'reference', 'implementation')
 MATRIX_FORMATS = ('cooler', 'juicer_dense', 'juicer_hic')    # the values of the fact matrix_format
 

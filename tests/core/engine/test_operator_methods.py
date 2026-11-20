@@ -141,3 +141,19 @@ def test_the_matrix_formats_checked_are_the_chosen_methods(env, root):
     accepted = compile_query(library, dataset, store, 'picked', {'method': 'second'})
     assert not accepted['errors']
 
+
+
+def test_a_method_with_its_own_inputs_replaces_the_shared_ones_and_leaves_the_default_alone(env, root):
+    # measure_loops juicer_apa reads a .hic file and a loop set, the default method matrices and expecteds
+    spec = new_form()
+    spec['methods']['second']['inputs'] = {'table': {'type': 'metric_table', 'count': 1}}
+    operator = load(root, spec)
+    assert operator.version == load(root, old_form()).version
+    assert operator.spec['inputs'] == MATRIX and operator.methods['second'].spec['inputs'] == {
+        'table': {'type': 'metric_table', 'count': 1}}
+    library, dataset, store = methods_library(env, root)
+    library.operators['pick'] = load(root, spec, 'pick')
+    assert not compile_query(library, dataset, store, 'picked')['errors']
+    # the matrices bound to the step are not what the second method reads: the compiler checks its own inputs
+    refused = compile_query(library, dataset, store, 'picked', {'method': 'second'})
+    assert any(e['where'].startswith('steps.pick.in') for e in refused['errors'])

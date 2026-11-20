@@ -127,7 +127,7 @@ def generate(lib, request):
     entries = {e if isinstance(e, str) else e['measure']: e for e in request['measures']}
     registered = [e for name, e in entries.items() if name not in local]
     candidates = [name for name in entries if name in local]
-    out = dict(entries=[], added=[], families={}, resolved={}, ports={}, switched_on=[], problems=[])
+    out = dict(entries=[], added=[], families={}, resolved={}, ports={}, switched_on=[], choices_refused=[], problems=[])
     if registered:
         selection = composer(lib).measure_selection({**request, 'measures': registered})
         out.update({key: selection[key] for key in out if key in selection})

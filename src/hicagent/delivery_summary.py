@@ -460,7 +460,9 @@ def parameter_rows(receipt, jobs, store):
                     values.setdefault(('balance.scope', 'dataset'), []).append((where, scope))
                     for key, item in attributes.items():
                         values.setdefault((f'balance.{key}', 'dataset'), []).append((where, item))
-        for (name, source), seen in values.items():
+        # by name, so the table does not depend on which job of the step was read first, or on the key order of a job
+        # copied from the step store (step-store replay pair, 11-20: the same rows in another order)
+        for (name, source), seen in sorted(values.items(), key=lambda item: (item[0][0], item[0][1])):
             shown = {_literal(value) if not isinstance(value, str) else value for _, value in seen}
             if len(shown) == 1:
                 rows.append((sid, name, shown.pop(), source))
