@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from hicagent import __version__
+from hicagent.mcp_server import lifecycle_wire, wire
 from hicagent.planning import keyword_v1
 from tests.helpers.engine import toy_workspace
 
@@ -58,6 +59,8 @@ def runs(tmp_path_factory):
     return ws, plan, ran, tmp_path
 
 
+# These assertions inspect the same explained and completed run.
+@pytest.mark.xdist_group('not-produced-run')
 def test_explain_names_what_these_inputs_will_not_produce_and_what_would_produce_it(runs):
     _, plan, _, _ = runs
     rows = {o: row for row in plan['will_not_produce'] for o in row['outputs']}
@@ -68,6 +71,7 @@ def test_explain_names_what_these_inputs_will_not_produce_and_what_would_produce
     assert rows['counts']['kind'] == 'skipped' and rows['counts']['give'] == ['peak_sets'] and rows['counts']['whole']
 
 
+@pytest.mark.xdist_group('not-produced-run')
 def test_an_empty_table_records_that_its_input_was_not_given_and_an_all_empty_step_is_not_run(runs):
     ws, _, ran, _ = runs
     assert ran['status'] == 'completed', ran.get('errors')
@@ -79,6 +83,7 @@ def test_an_empty_table_records_that_its_input_was_not_given_and_an_all_empty_st
     assert [d['table'] for d in ran['delivers']] == ['overlap/depth.tsv']
 
 
+@pytest.mark.xdist_group('not-produced-run')
 def test_the_run_readme_is_a_recorded_engine_page_with_the_question_the_gap_and_a_citable_version(runs):
     ws, _, ran, root = runs
     info = ran['delivery_info']
@@ -103,7 +108,7 @@ def test_function_words_do_not_make_a_match():
 
 
 def test_a_switch_written_not_x_is_turned_on_by_x_off_and_partial_results_are_marked():
-    from hicagent.not_produced import will_not_produce
+    from hicagent.planner.coverage import will_not_produce
     query = {'measure_outputs': {'strength': ['table', 'plot'], 'pooled': ['pooled']}}
     rows = {r['measure']: r for r in will_not_produce(query, [], {}, {'plot': ['plots'], 'pooled': ['not registered_positions']},
                                                       {}, {}, {}, {})}
@@ -175,3 +180,44 @@ def test_a_shipped_query_labels_its_objects_shipped():
     assert _origin({'status': 'shipped'}, [], False) == 'shipped_query'
     assert _origin({'status': 'shipped'}, [{'label': {'origin': 'ran_query'}}], False) == 'ran_query'   # the weakest upstream
     assert _origin({'status': 'reviewed'}, [{'label': {'origin': 'shipped_query'}}], False) == 'shipped_query'
+
+
+SCRIPT_ROUTE = 'describe(names=["script"])'
+
+
+@pytest.mark.xdist_group('not-produced-run')
+def test_plan_and_explain_point_to_a_cached_output_for_a_missing_part(runs):
+    ws, _, ran, root = runs
+    [oid] = ws.store.read_receipt(ran['run_id'])['steps'][0]['outputs']
+    call = dict(flow=str(root / 'peak-overlap.yaml'))
+    preview = wire(ws.run(**call, plan_only=True)).content[0].text
+    assert any(SCRIPT_ROUTE in line and oid in line for line in preview.splitlines())
+    page = lifecycle_wire(ws.explain(**call)).structured_content
+    [part] = page['will_not_produce']['parts']
+    assert SCRIPT_ROUTE in part['fix'] and oid in part['fix']
+
+
+@pytest.mark.xdist_group('not-produced-run')
+def test_missing_measure_refusal_names_the_earlier_output_the_caller_bound(runs):
+    ws, _, ran, _ = runs
+    [oid] = ws.store.read_receipt(ran['run_id'])['steps'][0]['outputs']
+    refusal = ws.compose(['unimplemented_example'], provide={'table': {'object': oid}}, plan_only=True)
+    assert refusal['status'] == 'needs_input'
+    assert any(SCRIPT_ROUTE in line and oid in line for line in refusal['hint'].splitlines())
+    refusal = ws.run(query='reference-drf-segments', params={'measures': ['unimplemented_example']},
+                     provide={'table': {'object': oid}}, plan_only=True)
+    page = wire(refusal).content[0].text
+    assert refusal['status'] == 'needs_input'
+    assert any(SCRIPT_ROUTE in line and oid in line for line in page.splitlines())
+
+
+@pytest.mark.xdist_group('not-produced-run')
+def test_missing_output_notes_name_an_existing_delivery(runs):
+    _, _, ran, root = runs
+    [delivered] = ran['delivers']
+    [readme] = ran['delivery_info']['readme_files']
+    notes = (root / readme).read_text().split('## Not answered')[1].split('## How far to trust it')[0]
+    assert any(SCRIPT_ROUTE in line and delivered['path'] in line for line in notes.splitlines())
+    index = json.loads((root / delivered['path']).with_name('index.json').read_text())
+    assert 'hits.tsv' in index['not_produced']
+    assert SCRIPT_ROUTE in index['script_step'] and delivered['path'] in index['script_step']

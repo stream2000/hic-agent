@@ -131,7 +131,8 @@ def test_confirmed_steps_reuse_only_in_the_same_execution_environment(project, e
     explain_and_run({'inline': second_image, 'choose': first_image}, flow=flow)
 
     monkeypatch.setenv('HICAGENT_RUNNER', 'host')
-    explain_and_run({'inline': None, 'choose': host}, flow=flow)
+    # the host runner runs no image, so the image installed since does not make its earlier result stale
+    explain_and_run({'inline': host, 'choose': host}, flow=flow)
 
 
 def test_script_candidate_pins_the_same_registered_environment_as_an_operator(project, execution_flow):
@@ -170,7 +171,9 @@ def test_script_candidate_pins_the_same_registered_environment_as_an_operator(pr
         ws.compose(['inline_value'], plan_only=True)
     script['replaces'] = second
     third, changed_key = publish()
-    assert third != second and changed_key != other_key
+    # the revision follows the image the script is pinned to; this flow runs on the host, which runs no image, so the
+    # key of the job (code, runtime, execution, params, inputs) is the one it had
+    assert third != second and changed_key == other_key
 
 
 def test_image_runner_without_an_installed_image_is_refused_at_explain(project, tmp_path, monkeypatch):

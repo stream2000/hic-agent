@@ -26,4 +26,13 @@ def engine_commit():
 
 
 _COMMIT = None
-from .api import open_workspace
+
+
+def __getattr__(name):
+    """`hicagent.open_workspace` imports the API on first use (PEP 562). A step worker (`python -m hicagent.step`) imports
+    this package for `hicagent.step` and `hicagent.asset_api` and needs none of the engine API, so the code a worker runs
+    (the `runtime` part of a reuse key, hicagent.library.closure) is not the whole engine."""
+    if name == 'open_workspace':
+        from .api import open_workspace
+        return open_workspace
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

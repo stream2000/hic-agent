@@ -69,7 +69,7 @@ def project(tmp_path, monkeypatch):
     (source / 'queries' / 'toy').mkdir(parents=True)
     (source / 'types').mkdir()
     for name, content in {
-        'assetset.yaml': 'name: core\nversion: test\nenvironment: env.yaml\ncomposer: tools/render.py\n',
+        'assetset.yaml': 'name: core\nversion: test\nenvironment: env.yaml\nbuild: tools/render.py\n',
         'env.yaml': 'name: synthetic\n',
         'types/toy.yaml': 'prefix: toy\nstorage: text\nidentity_fields: []\n',
         'tools/render.py': RENDERER,

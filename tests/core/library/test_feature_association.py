@@ -2,6 +2,7 @@
 strata, residuals with partial degrees of freedom, bootstrap by seed, and why a number is not given."""
 import numpy as np
 import pandas as pd
+import pytest
 from scipy import stats
 
 from hicagent.schema import StepContext, StepInput
@@ -103,3 +104,29 @@ def test_bootstrap_interval_is_reproducible_by_seed_and_a_degenerate_input_says_
     assert np.isnan(got.spearman) and 'constant' in got.not_evaluable
     few = run(tmp_path / 'few', flat.assign(change=[3, 1, 2, 5, 4, 6.]), strata='klass').set_index('stratum')
     assert np.isnan(few.loc['p', 'spearman']) and 'too few objects (2)' in few.loc['p', 'not_evaluable'] and np.isfinite(few.loc['q', 'spearman'])
+
+
+def test_quantile_contrast_counts_ties_and_dispatches_the_response_test():
+    contrast = operator_module('feature_association').quantile_contrast
+    frame = pd.DataFrame({'_x': [0, 1, 2, 2, 3, 4, 5, 6, 6, 8, 9, np.nan],
+                          '_y': [0, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 13]})
+    params = dict(PARAMS, quantile_contrast_cut=0.2)
+    binary = contrast(frame, [], params).iloc[0]
+    odds, p = stats.fisher_exact([[2, 0], [1, 1]], alternative='two-sided')
+    assert (binary.n_top, binary.n_bottom, binary.n_middle, binary.n_missing) == (2, 2, 7, 1)
+    assert (binary.fraction_top, binary.fraction_bottom, binary.odds_ratio, binary.p) == (1, 0.5, odds, p)
+    numeric = contrast(frame.assign(_y=np.arange(len(frame)) * 1.5), [], params).iloc[0]
+    u, p = stats.mannwhitneyu([13.5, 15], [0, 1.5], alternative='two-sided')
+    assert (numeric.U, numeric.auc, numeric.p, numeric.mean_top, numeric.median_bottom) == (u, u/4, p, 14.25, 0.75)
+
+
+def test_coordinate_join_aligns_chromosome_names_and_refuses_disjoint_bins(tmp_path):
+    starts = np.arange(4) * 100
+    x = pd.DataFrame({'chrom': 'chr1', 'start': starts, 'end': starts + 100, 'level': [1., 2., 3., 4.]})
+    y = x.iloc[:3].drop(columns='level').assign(chrom='1', change=[9., 5., 2.])
+    row = run(tmp_path / 'partial', x, y, keys=['chrom', 'start', 'end']).iloc[0]
+    assert row.n == 3 and row.n_missing == 1 and row.spearman == -1
+    assert run.stats['fraction_covered'] == .75
+    with pytest.raises(ValueError, match=r'chr1.*1'):
+        run(tmp_path / 'disjoint', x, y.assign(start=y.start + 500, end=y.end + 500),
+            keys=['chrom', 'start', 'end'])

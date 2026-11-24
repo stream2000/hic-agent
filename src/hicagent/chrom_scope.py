@@ -17,6 +17,37 @@ import pandas as pd
 
 from . import chromnames
 
+CONTIG_BASE_HOW = ("declare it in the dataset's registration as contig_base: {<contig>: <chromosome>} when the contig "
+                   "lies on an assembly chromosome's coordinates (a phased chrXmat / chrXpat on chrX): it then reads that "
+                   "chromosome's tracks (data/registry/FIELDS.md)")
+
+
+def contig_base(declared, matrices, assembly_sizes):
+    """({contig: base as the assembly table spells it}, [problems]) of a dataset's contig_base (registry: {contig:
+    assembly chromosome}). A haplotype contig of an allele-resolved map (phased chrXmat, chrXpat) lies on its base
+    chromosome's coordinates, so every step that reads an assembly track reads the base's rows relabelled to the
+    contig (the asset helpers, _common.assembly_table and chromsizes). Declared, not guessed from a suffix: suffixes
+    differ by pipeline (mat/pat, _A/_B, .1/.2). A problem: the base is not in the assembly table, or the contig's
+    registered length (the matrices' chromsizes) differs from the base's there, so the coordinates would not line
+    up. matrices: {name: length} of the registered matrices; assembly_sizes: {name: length} of the table."""
+    resolved, problems = {}, []
+    for contig, base in (declared or {}).items():
+        contig, base = str(contig), str(base)
+        found = [t for t in assembly_sizes if t == base] or [t for t in assembly_sizes
+                                                              if chromnames.key(t) == chromnames.key(base)]
+        if len(found) != 1:
+            problems.append(f"contig_base gives {contig} the base {base}, which the assembly table does not name "
+                            f"(it names {chromnames.show(assembly_sizes, 30)})")
+            continue
+        length, base_length = matrices.get(contig), assembly_sizes[found[0]]
+        if length is not None and base_length is not None and int(length) != int(base_length):
+            problems.append(f"contig_base gives {contig} the base {base}, but {contig} is {int(length):,} bp in the "
+                            f"registered matrices and {found[0]} is {int(base_length):,} bp in the assembly table: the "
+                            f"coordinates would not line up, so {contig} cannot read {base}'s tracks")
+            continue
+        resolved[contig] = found[0]
+    return resolved, problems
+
 NOUNS = {'tad_set': 'domains', 'domain_set': 'domains', 'signal_track': 'bins', 'pc1_track': 'bins',
          'peak_set': 'peaks', 'loop_set': 'loops', 'boundary_set': 'boundaries', 'feature_set': 'features'}
 _COLUMNS = (('chrom',), ('chrom1', 'chrom2'))
@@ -46,6 +77,39 @@ def rows_by_chrom(path):
     from pathlib import Path
     path = Path(path)
     return _rows_by_chrom(str(path), path.stat().st_mtime_ns)
+
+
+def matching_problem(left, right, params):
+    """A certain disjoint-input refusal for interval matchers, using the actual known objects."""
+    def table_names(obj, *, left_side=False):
+        path = obj.path
+        if obj.type == "matrix" or path.suffix != ".parquet" or not path.is_file():
+            return {}
+        reference = obj.facts.get("reference") or {}
+        lengths = {} if reference.get("lengths") == "lower_bound" else dict(reference.get("chroms") or [])
+        if left_side and params.get("evaluable_only"):
+            import pyarrow.parquet as pq
+            if "evaluable" in pq.read_schema(path).names:
+                frame = pd.read_parquet(path, columns=["chrom", "evaluable"])
+                return {c: lengths.get(c) for c in frame.loc[frame.evaluable.astype(bool), "chrom"].astype(str).unique()}
+        # Span removes trans loops. The anchor chromosome set alone cannot prove the span table is nonempty.
+        if left_side and obj.type == "loop_set" and params.get("loop_unit") == "span":
+            return {}
+        rows = dict(reference["chroms"]) if reference.get("lengths_source") == "interval starts" else rows_by_chrom(path)
+        return {c: lengths.get(c) for c in rows}
+
+    a, b = table_names(left, left_side=True), table_names(right)
+    if not a or not b or a.keys() & set(chromnames.spell(b, a, b)):
+        return None
+
+    def label(obj):
+        return obj.facts.get("sample") or obj.facts.get("name") or str(obj.object_id)[:12]
+
+    return (f"{left.type} {label(left)!r} names chromosomes {chromnames.show(a)}, "
+            f"{right.type} {label(right)!r} names {chromnames.show(b)}. "
+            "Check that both inputs use the same assembly and cover a common chromosome. "
+            "For equivalent names that cannot be resolved, register the inputs with one unambiguous spelling "
+            "per chromosome. For mitochondrial aliases, verify both sequence lengths before renaming.")
 
 
 def excluded(chroms, counts, matrices):
@@ -98,3 +162,30 @@ def standard_default_lines(rows):
     return [f"Lab standard default ({r['name']}): {r['param']} = {span(r['value'], 4)} ({len(r['value'])} chromosomes; "
             f"{r['rule']}). Source: {r['source']}. Give {r['param']} (or the dataset's defaults.{r['param']}) to replace it."
             for r in rows or []]
+
+
+def source_lines(rows):
+    """The lines for how.chroms_source: where a run's chromosome scope stood on the registered matrices instead of the
+    assembly's table. outside_assembly: names the caller gave that every input matrix has and the table does not list
+    (phased chrXmat / chrXpat, a spike-in contig), accepted as the data's own; no_assembly_table: the asset library has
+    no table of the dataset's assembly, so the names (the default: the numbered chromosomes every matrix has) were
+    checked against the matrices only; contig_base: the dataset's declared contigs that read their base chromosome's
+    tracks ({'bases': {base: [contigs]}})."""
+    lines = []
+    for r in rows or []:
+        if r['kind'] == 'contig_base':
+            for base, contigs in r['bases'].items():
+                names = ' and '.join([', '.join(contigs[:-1]), contigs[-1]] if len(contigs) > 1 else contigs)
+                lines.append(f"{names} read {base}'s {r['assembly']} reference tracks (contig_base, same length).")
+        elif r['kind'] == 'outside_assembly':
+            lines.append(f"Chromosomes outside the {r['assembly']} table ({r['param']}): {span(r['chroms'])} are in every "
+                         f"input matrix but not in the assembly's chromosome table; they are analysed as the matrices "
+                         f"have them, and nothing read from the assembly (GC, genes, arms) covers them; to give such a "
+                         f"contig its chromosome's tracks, {CONTIG_BASE_HOW}.")
+        else:
+            how = ("the numbered chromosomes every registered matrix has" if r.get('from') == 'data'
+                   else "as given, checked against the registered matrices")
+            lines.append(f"No {r['assembly']} table in the asset library: {r['param']} = {span(r['chroms'], 4)} "
+                         f"({len(r['chroms'])} chromosomes; {how}). Steps that read assembly tracks (GC, genes, arms) "
+                         f"cannot run on this dataset until a {r['assembly']} table is added.")
+    return lines

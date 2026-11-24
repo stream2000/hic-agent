@@ -48,6 +48,7 @@ def test_remote_budget_refuses_job_before_dispatch(tmp_path, monkeypatch):
     config = tmp_path / "config.yaml"
     config.write_text("runner: runner_test:create\nrunner_options:\n  memory_limit_gb: 4\n")
     monkeypatch.setenv("HICAGENT_CONFIG", str(config))
+    monkeypatch.setenv("HICAGENT_MEMORY_ADMISSION", "1")
     monkeypatch.delenv("HICAGENT_RUNNER", raising=False)
     monkeypatch.setattr(executor, "memory_limit", lambda: (32, "engine-host limit"))
 
@@ -66,6 +67,8 @@ def test_remote_budget_refuses_job_before_dispatch(tmp_path, monkeypatch):
 
     assert receipt["status"] == "failed" and receipt["steps"] == []
     assert receipt["memory_limit"] == {"gb": 4, "source": "runner_options.memory_limit_gb"}
+    assert receipt["memory_admission"] == "on"
+    assert receipt["memory_admission_source"] == "HICAGENT_MEMORY_ADMISSION"
     assert receipt["errors"][0]["peak_gb"] == 8
     assert receipt["errors"][0]["limit_gb"] == 4
 

@@ -19,7 +19,7 @@ import pytest
 from tests.e2e.six_queries import prepare
 from tests.e2e.test_six_queries_mcp import IMAGE, one_run, sha256, tables
 
-pytestmark = pytest.mark.timeout(1800)
+pytestmark = [pytest.mark.timeout(1800), pytest.mark.xdist_group('mcp-runner-plugin')]
 QUERY = 'reference-drf-segments'
 
 

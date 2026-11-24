@@ -3,6 +3,11 @@
 import json
 from pathlib import Path
 import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
 
 import pytest
 
@@ -37,6 +42,66 @@ def test_workspace_metadata_survives_reopen(tmp_path):
     assert [json.loads(line) for line in (root / 'history.jsonl').read_text().splitlines()] == reopened.read_history()
     exported = json.loads((root / 'runs' / receipt['run_id'] / 'receipt.json').read_text())
     assert exported['status'] == 'completed'
+
+
+def test_reads_and_writes_wait_out_another_connections_lock(tmp_path, monkeypatch):
+    """A second connection holding the write lock longer than the busy timeout (a commit stalled on a loaded disk)
+    delays a read or a write; neither fails nor calls the database broken."""
+    connect = sqlite3.connect  # every connection's busy timeout 0.05 s, so the 0.5 s lock outlasts it
+    monkeypatch.setattr(workspace_store.sqlite3, 'connect', lambda *args, **kwargs: connect(*args, **{**kwargs, 'timeout': 0.05}))
+    workspace = SqliteStore(tmp_path / 'workspace')
+    run_id = workspace.new_run()[0]
+    workspace.write_receipt({'run_id': run_id, 'status': 'running', 'steps': []})
+    for exclusive in (True, False):
+        holder = sqlite3.connect(workspace.database, isolation_level=None)
+        holder.execute('BEGIN EXCLUSIVE' if exclusive else 'BEGIN IMMEDIATE')
+        results = []
+        call = ((lambda: results.append(workspace.read_receipt(run_id)['status'])) if exclusive else
+                (lambda: results.append(workspace.put_record('requests', 'r', {'status': 'pending'}))))
+        worker = threading.Thread(target=lambda: results.append(_outcome(call)))
+        worker.start()
+        time.sleep(0.5)  # ten busy timeouts
+        assert worker.is_alive()
+        holder.execute('COMMIT')
+        holder.close()
+        worker.join(5)
+        assert results[-1] == 'ok', results
+    assert workspace.get_record('requests', 'r') == {'status': 'pending'}
+
+
+def lock_from_another_process(database):
+    """A process holding the database's exclusive lock until its stdin closes (a stalled or stuck writer)."""
+    holder = subprocess.Popen([sys.executable, '-c', 'import sqlite3, sys; db = sqlite3.connect(sys.argv[1], '
+                               'isolation_level=None); db.execute("BEGIN EXCLUSIVE"); print("held", flush=True); '
+                               'sys.stdin.read()', str(database)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline().strip() == 'held'
+    return holder
+
+
+def test_a_lock_held_past_the_limit_fails_the_call_with_the_holder_the_wait_and_the_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace_store, 'LOCK_WAIT_LIMIT', 0.3)
+    monkeypatch.setattr(workspace_store, 'BUSY_TIMEOUT', 0.05)
+    workspace = SqliteStore(tmp_path / 'workspace')
+    run_id = workspace.new_run()[0]
+    workspace.write_receipt({'run_id': run_id, 'status': 'running', 'steps': []})
+    holder = lock_from_another_process(workspace.database)
+    try:
+        started = time.monotonic()
+        with pytest.raises(workspace_store.WorkspaceLocked) as raised:
+            workspace.read_receipt(run_id)
+        assert 0.3 <= time.monotonic() - started < 5
+        assert f'process {holder.pid}' in str(raised.value) and 'retry of the same call reuses' in str(raised.value)
+    finally:
+        holder.communicate('')
+    assert workspace.read_receipt(run_id)['status'] == 'running'  # once the holder is gone the same read works
+
+
+def _outcome(call):
+    try:
+        call()
+    except Exception as exc:  # noqa: BLE001 - the test reports what the call raised
+        return repr(exc)
+    return 'ok'
 
 
 def test_reopen_repairs_interrupted_receipt_export(tmp_path, monkeypatch):

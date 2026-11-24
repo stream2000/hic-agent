@@ -287,3 +287,156 @@ def test_peak_sets_that_declare_no_sample_condition_are_annotations_not_missing_
     assert len(chosen) == 2 and read == 'external annotation'
     with pytest.raises(ValueError, match='no peak set has condition'):
         rc.choose(flags.assign(right_condition='treated_6hr'), 'untreated', samples)
+
+
+def test_a_given_gene_id_namespace_the_registry_does_not_declare_is_refused_naming_the_declaration():
+    from assets.operators._common import gene_id_namespace
+    sets = [NS(object_id='genes', facts=dict(source='annotation', gene_id_namespace='ensembl_gene')),
+            NS(object_id='de', facts=dict(source='long registry source ' * 10, gene_id_namespace='ensembl_gene'))]
+    with pytest.raises(ValueError) as refused:
+        gene_id_namespace(sets, 'ensembl')
+    assert str(refused.value) == ('gene_id_namespace=ensembl was given; the registry declares ensembl_gene on every '
+                                  'gene set: give gene_id_namespace=ensembl_gene or leave it empty')
+    assert gene_id_namespace(sets, 'ensembl_gene') == ('ensembl_gene', False)
+    assert gene_id_namespace(sets, '') == ('ensembl_gene', True)
+
+
+# ---- the DE background says what it drew from -------------------------------------------------------------------
+
+def test_de_enrichment_names_its_background_and_pool_size_and_the_gene_null_is_the_authors_procedure(tmp_path):
+    """Q07 (11-22): two runs on one measure gave NIPBL-up 1.55x and 1.07x because one drew gene sets (the authors'
+    permute_boundary_DEG.sh: boundaries fixed, equal-size gene subsets of a declared pool) and the other drew boundary
+    sets, and nothing in the table or on the card said which. Each row now carries the mode, the pool and its size."""
+    ann, bg, enr = (operator_module(n) for n in ('boundary_multifactor_annotation', 'boundary_multifactor_background', 'boundary_multifactor_enrichment'))
+    # 10 tested genes of 100 bp, three of them within 20 bp of the boundaries [100,110) and [500,510)
+    pool = pd.DataFrame({'chrom': ['x'] * 10, 'start': [90, 505, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200],
+                         'end': [190, 605, 900, 1100, 1300, 1500, 1700, 1900, 2100, 2300], 'strand': ['+'] * 10,
+                         'gene_id': [f'g{i}' for i in range(10)]})
+    de = pool.iloc[[0, 1, 4, 5]].reset_index(drop=True)                                  # 2 of 4 near boundaries
+    rows = {}
+    for mode in ('gene_subset', 'boundary_subset'):
+        params = dict(defaults(shipped(), 'boundary_multifactor_annotation', gene_id_namespace='stable', gene_flanks_bp=[20],
+                               class_labels=['weak'], de_background_mode=mode), random_draws=2000, random_seed=5)
+        obs = pd.read_parquet(ann.run(NS(staging=tmp_path / f'{mode}_o'), gene_inputs(tmp_path, pool, de, f'{mode}_i'), params).files['summary'])
+        rnd = pd.read_parquet(bg.run(NS(staging=tmp_path / f'{mode}_r'), gene_inputs(tmp_path, pool, de, f'{mode}_j'), params).files['random'])
+        rows[mode] = enr.compare(obs, rnd, .0001).iloc[0]
+    gene, bnd = rows['gene_subset'], rows['boundary_subset']
+    assert (gene.background_mode, gene.n_background_pool) == ('gene_subset', 10)
+    assert gene.universe == 'gene_subset: 10 tested genes (distinct gene IDs)'
+    assert (bnd.background_mode, bnd.n_background_pool) == ('boundary_subset', 3)
+    assert bnd.universe == 'boundary_subset: 3 accepted reference boundaries'
+    assert gene.observed == bnd.observed == pytest.approx(.5)
+    # the authors' null: the mean of equal-size gene draws is the pool's own fraction near the boundaries (2 of 10 genes are within 20 bp)
+    assert gene.random_mean == pytest.approx(.2, abs=.02)
+    assert bnd.random_mean != pytest.approx(gene.random_mean, abs=.02)
+
+
+# ---- both DE nulls, adjusted p, and one random stream per (class, feature, draw kind) -----------------------------------------
+
+def de_scene():
+    """12 boundaries in three classes; one peak set; DE genes drawn from 20 tested genes, 12 of which sit on a boundary."""
+    m = operator_module('boundary_multifactor_annotation')
+    positions = pd.DataFrame({'chrom': ['x'] * 12, 'start': [100 * i for i in range(1, 13)], 'end': [100 * i + 10 for i in range(1, 13)],
+                              'accepted': [True] * 12, 'classification': ['a'] * 4 + ['b'] * 4 + ['c'] * 4})
+    peaks = pd.DataFrame({'chrom': ['x'] * 4, 'start': [100, 500, 900, 3000], 'end': [110, 510, 910, 3010]})
+    pool = pd.DataFrame({'chrom': ['x'] * 20, 'start': [100 * (i + 1) + 5 for i in range(12)] + [5000 + 100 * i for i in range(8)],
+                         'end': [100 * (i + 1) + 8 for i in range(12)] + [5010 + 100 * i for i in range(8)], 'gene_id': [f'g{i}' for i in range(20)]})
+    de = pool.iloc[[0, 1, 4, 5, 8, 9, 14, 15]].reset_index(drop=True)
+    features = [('peak', 'peaks', 'T', m.feature_geometry(peaks, 'peak'), None),
+                ('de', 'de', 'T', m.feature_geometry(de, 'de'), m.feature_geometry(pool, 'gene'))]
+    params = dict(defaults(shipped(), 'boundary_multifactor_annotation', gene_id_namespace='stable', gene_flanks_bp=[0]), random_draws=40, random_seed=4)
+    return m, positions, features, params
+
+
+def test_the_de_draws_never_move_the_picks_of_another_feature_or_class_so_peak_rows_do_not_change_with_the_de_mode():
+    """Q07 trajectory review F-Q07-4: one shared stream let the DE draws (gene_subset consumes it, boundary_subset does
+    not) shift the boundary picks of every later class, so a peak or loop row changed with de_background_mode. Each
+    (class, feature set, null) now has its own generator."""
+    m, positions, features, params = de_scene()
+    got = {mode: m.analyse(positions, features, None, dict(params, de_background_mode=mode), 'random') for mode in ('gene_subset', 'boundary_subset')}
+    peaks = {mode: t['random'].loc[t['random'].feature_kind.eq('peak')] for mode, t in got.items()}
+    assert len(peaks['gene_subset']) == 3 * 40 and peaks['gene_subset'].to_csv(index=False) == peaks['boundary_subset'].to_csv(index=False)
+    # the DE draws of either null are the same whichever mode is chosen; only the label of the row's mode differs
+    de = {mode: t['random'].loc[t['random'].feature_kind.eq('de')] for mode, t in got.items()}
+    pd.testing.assert_frame_equal(de['gene_subset'], de['boundary_subset'])
+    assert set(de['gene_subset'].background_mode) == {'gene_subset', 'boundary_subset'}
+    summary = {mode: t['summary'].loc[t['summary'].feature_kind.eq('de')] for mode, t in got.items()}
+    assert set(summary['gene_subset'].background_mode) == {'gene_subset'} and set(summary['boundary_subset'].background_mode) == {'boundary_subset'}
+    # the order the sets are listed in does not name a stream: the same sets reversed draw the same fractions
+    flipped = m.analyse(positions, features[::-1], None, dict(params, de_background_mode='gene_subset'), 'random')['random']
+    key = ['classification', 'feature_kind', 'feature_set', 'condition', 'flank_bp', 'background_mode', 'draw']
+    pd.testing.assert_frame_equal(got['gene_subset']['random'].sort_values(key).reset_index(drop=True), flipped.sort_values(key).reset_index(drop=True))
+    # a different seed or a different class changes the draws (the streams are real, not one repeated stream)
+    other = m.analyse(positions, features, None, dict(params, random_seed=5), 'random')['random']
+    assert not other.loc[other.feature_kind.eq('peak')].fraction.equals(peaks['gene_subset'].fraction)
+    by_class = peaks['gene_subset'].groupby('classification', sort=False).fraction.apply(list)
+    assert by_class['a'] != by_class['b'] != by_class['c']
+
+
+def test_de_rows_carry_the_fold_and_p_of_both_nulls_side_by_side_whichever_one_is_chosen(tmp_path):
+    """Q07 trajectory review F-Q07-1: r1 chose gene_subset (NIPBL-up 1.55x p=0.002), r2 boundary_subset (1.07x, p=0.30);
+    nothing on the table showed the other one. Both are computed for every DE row now, and de_background_mode only
+    names which one the main columns read."""
+    ann, bg, enr = (operator_module(n) for n in ('boundary_multifactor_annotation', 'boundary_multifactor_background', 'boundary_multifactor_enrichment'))
+    pool = pd.DataFrame({'chrom': ['x'] * 10, 'start': [90, 505, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200],
+                         'end': [190, 605, 900, 1100, 1300, 1500, 1700, 1900, 2100, 2300], 'strand': ['+'] * 10,
+                         'gene_id': [f'g{i}' for i in range(10)]})
+    de = pool.iloc[[0, 1, 4, 5]].reset_index(drop=True)
+    tables = {}
+    for mode in ('gene_subset', 'boundary_subset'):
+        params = dict(defaults(shipped(), 'boundary_multifactor_annotation', gene_id_namespace='stable', gene_flanks_bp=[20],
+                               class_labels=['weak'], de_background_mode=mode), random_draws=2000, random_seed=5)
+        obs = pd.read_parquet(ann.run(NS(staging=tmp_path / f'{mode}_o'), gene_inputs(tmp_path, pool, de, f'{mode}_i'), params).files['summary'])
+        rnd = pd.read_parquet(bg.run(NS(staging=tmp_path / f'{mode}_r'), gene_inputs(tmp_path, pool, de, f'{mode}_j'), params).files['random'])
+        tables[mode] = enr.compare(obs, rnd, .0001).iloc[0]
+    gene, bnd = tables['gene_subset'], tables['boundary_subset']
+    for row in (gene, bnd):            # the same two numbers on either run
+        assert row.fold_gene_subset == gene.fold_gene_subset and row.fold_boundary_subset == bnd.fold_boundary_subset
+        assert row.p_two_sided_gene_subset == gene.p_two_sided_gene_subset and row.p_two_sided_boundary_subset == bnd.p_two_sided_boundary_subset
+    assert gene.fold_over_random == gene.fold_gene_subset and bnd.fold_over_random == bnd.fold_boundary_subset
+    assert gene.p_two_sided == gene.p_two_sided_gene_subset and bnd.p_two_sided == bnd.p_two_sided_boundary_subset
+    assert gene.fold_gene_subset != pytest.approx(gene.fold_boundary_subset, abs=.05)          # the two nulls answer different questions
+    # without tested genes the boundary null alone is drawn; the gene columns are empty, nothing fails
+    no_pool = gene_inputs(tmp_path, pool, de, 'none')
+    no_pool.pop('tested')
+    params = dict(defaults(shipped(), 'boundary_multifactor_annotation', gene_id_namespace='stable', gene_flanks_bp=[20], class_labels=['weak'],
+                           de_background_mode='boundary_subset'), random_draws=200, random_seed=5)
+    obs = pd.read_parquet(ann.run(NS(staging=tmp_path / 'n_o'), no_pool, params).files['summary'])
+    rnd = pd.read_parquet(bg.run(NS(staging=tmp_path / 'n_r'), no_pool, params).files['random'])
+    only = enr.compare(obs, rnd, .0001).iloc[0]
+    assert set(rnd.background_mode) == {'boundary_subset'} and np.isnan(only.fold_gene_subset) and np.isnan(only.p_two_sided_gene_subset)
+    assert only.fold_boundary_subset == only.fold_over_random
+    with pytest.raises(ValueError, match='tested_gene_sets'):
+        ann.run(NS(staging=tmp_path / 'n_e'), no_pool, dict(params, de_background_mode='gene_subset'))
+
+
+def test_the_enrichment_table_gives_the_p_floor_and_a_benjamini_hochberg_q_over_each_class_and_feature_kind():
+    """Q07 trajectory review F-Q07-2: no multiplicity control and no word that 1000 draws floor the two-sided p at 0.002.
+    The two-sided p of the r1 run's 20 DE sets (Cohesin-separated, gene_subset) and of 20 more (Cohesin-dependent)."""
+    enr = operator_module('boundary_multifactor_enrichment')
+    separated = [.15584415584415584, .75124875124875123, .015984015984015984, .02197802197802198, .003996003996003996, .31768231768231769,
+                 .007992007992007992, .00999000999000999, .30369630369630368, .19780219780219779, .001998001998001998, 1.,
+                 .035964035964035967, .12387612387612387, .93706293706293708, .38361638361638361, .003996003996003996, .91708291708291712,
+                 .015984015984015984, .47952047952047955]
+    dependent = [.88711288711288716, .39560439560439559, .03996003996003996, .027972027972027972, .12187812187812187, .63136863136863142,
+                 .029970029970029972, .71328671328671334, .57342657342657344, .11188811188811189, .2937062937062937, .90109890109890112,
+                 .013986013986013986, .049950049950049952, .18581418581418582, .63136863136863142, .075924075924075921, .07992007992007992,
+                 .099900099900099903, .80519480519480524]
+    q = enr.bh(pd.Series(separated))
+    assert (q < .05).sum() == 7                                                                 # 7 of 20 at q < 0.05
+    assert enr.bh(pd.Series(dependent)).iloc[2] == pytest.approx(.1998, abs=1e-4)             # the RAD21-up row: raw p 0.040
+    assert enr.bh(pd.Series([.01, np.nan, .04])).tolist()[0] == pytest.approx(.02) and np.isnan(enr.bh(pd.Series([.01, np.nan, .04])).iloc[1])
+    # in compare: draws give the floor, the family is (classification, feature_kind), a draw-less row has none
+    rows = []
+    for cls in ('one', 'two'):
+        for i, kind in enumerate(('peak', 'peak', 'loop')):
+            rows.append(dict(classification=cls, feature_kind=kind, feature_set=f's{i}', condition='T', flank_bp=0, fraction=.5 + .1 * i,
+                             n_features=10, background_mode='boundary_subset', n_background_pool=100))
+    observed = pd.DataFrame(rows)
+    draws = pd.DataFrame([dict(r, draw=d, fraction=.1 * (d % 5) + .2) for r in rows for d in range(99)])
+    out = enr.compare(observed, draws, .0001)
+    assert out.p_floor.tolist() == pytest.approx([2 / 100] * 6)
+    peak_one = out.loc[out.classification.eq('one') & out.feature_kind.eq('peak')]
+    assert peak_one.q_bh.tolist() == pytest.approx(enr.bh(peak_one.p_two_sided).tolist()) and (out.q_bh >= out.p_two_sided - 1e-12).all()
+    assert out.loc[out.feature_kind.eq('loop'), 'q_bh'].tolist() == out.loc[out.feature_kind.eq('loop'), 'p_two_sided'].tolist()   # a family of one
+    assert out.fold_gene_subset.isna().all()                                                  # peak and loop rows have one null

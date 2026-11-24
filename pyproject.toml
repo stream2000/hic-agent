@@ -33,3 +33,5 @@ pythonpath = ["src", "."]
 addopts = "-ra --strict-markers"
 markers = ["full: e2e cases that run only with `tier.sh e2e --full` (the five other shipped queries, fresh-workspace identity)"]
 timeout = 300
+# A passing test's tmp_path is deleted when it ends (a core tier would otherwise keep ~17 GB); a failed test keeps its directory.
+tmp_path_retention_policy = "failed"

@@ -9,7 +9,7 @@ import yaml
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from .compiler import _optional, _refs, binding_text, compile_query
-from .importing import ADAPTERS, adapter_types, default_type
+from .importing import ADAPTERS, FILE_ADAPTERS, SIGNAL_ADAPTERS, adapter_types, default_type, signal_declaration_example
 from .workspace.store import Store
 
 FORMAT = Path(__file__).with_name('FORMAT.md')
@@ -333,14 +333,18 @@ def switches(q):
 FORMAT_TYPES = {a: adapter_types(a) for a in ADAPTERS}
 def declaration_example(dataset, adapter):
     """A declaration of a user's file in format `adapter`, for run/compose(external_sets={name: declaration})."""
+    if adapter in SIGNAL_ADAPTERS:
+        return signal_declaration_example(adapter)
     return {'path': 'path to the file', 'type': FORMAT_TYPES[adapter][0], 'adapter': adapter,
             'declare': {'assembly': "the genome assembly the file's source states (GEO / ENCODE record, paper); "
                                     'optional: leave it out when the source does not say, and the import checks the '
                                     "coordinates against each candidate assembly's chromosome lengths and RefSeq TSSs",
                         'coordinate_system': 'as in the file',
                         'condition': 'condition the file comes from', 'cell': 'cell type', 'source': 'where the file is from',
-                        'role': 'what it is used for here', 'factor': 'the factor a peak set measures (e.g. CTCF); optional'},
-            'options': {}}   # a headerless BED / BEDPE is recognised without options (importing.read_source)
+                        'role': 'what it is used for here', 'factor': 'the factor a peak set measures (e.g. CTCF); optional',
+                        **({'coordinate_system': '1-based closed'} if adapter == 'gene_gtf' else {})},
+            # a headerless BED / BEDPE is recognised without options (importing.read_source)
+            'options': {'attributes': ['expression_attribute']} if adapter == 'gene_gtf' else {}}
 
 
 def registered_set(dataset, n):
@@ -352,8 +356,34 @@ def registered_set(dataset, n):
 def named_page(lib, dataset, name):
     """describe(names=[name]) for a name that is not a template: a format, a registered external set, a keyword for the
     parameter sets, formats or measures, or a name the asset set registers (a measure, a parameter set); else one error."""
-    from . import composing
+    from . import catalog
+    if name in (kinds := catalog.input_kinds(lib)):
+        return {key: value for key, value in kinds[name].items() if key != 'suffixes'}
     if name in FORMAT_TYPES:
+        if name == 'gene_gtf':
+            return {'name': name, 'kind': 'external set format', 'types': FORMAT_TYPES[name],
+                    'columns': ['chrom', 'start', 'end', 'name', 'strand'],
+                    'how': 'Declare the GTF or GFF3 in external_sets and select it by name in gene_table_sets '
+                           'or gene_change_table_sets. Gzip is supported. The import subtracts one from start '
+                           'and keeps end and strand. options.feature defaults to gene. options.id_attribute '
+                           'defaults to gene_id. For a GFF3 with an ID field, use options.id_attribute=ID. '
+                           'The ##gff-version 3 directive selects GFF3, or set options.format=gff3. '
+                           'List value attributes with options.attributes and choose one with gene_value_column. '
+                           'For a separate gene value table, import it as processed_table with options.key '
+                           'set to the gene ID column, then use count_table_to_gene_table:methods, method '
+                           'precomputed_values, to join it to this annotation.',
+                    'declaration': declaration_example(dataset, name),
+                    'registered': [n for n, r in dataset.external_sets.items() if r['adapter'] == name]}
+        if name in FILE_ADAPTERS:
+            return {'name': name, 'kind': 'external set format', 'types': FORMAT_TYPES[name], 'columns': [],
+                    'how': 'Give one external_sets entry per BigWig, each with a distinct set name and all declaration fields below. '
+                           'Put every set name needed for the comparison in the measure parameter listed under external_inputs '
+                           '(for example, params={"signal_sets": ["track1", "track2"]}). '
+                           'The file is read as it is, no options: the chromosome names and lengths come from its header '
+                           '(renamed to the matrices\' spelling, the lengths compared with the candidate assemblies), and '
+                           'the values are read per bin with pyBigWig in a registered image (mean over the covered bases).',
+                    'declaration': declaration_example(dataset, name),
+                    'registered': [n for n, r in dataset.external_sets.items() if r['adapter'] == name]}
         return {'name': name, 'kind': 'external set format', 'types': FORMAT_TYPES[name], 'columns': ADAPTERS[name][1],
                 'how': 'declare a user\'s file in this format in the same run or compose call: external_sets={set name: '
                        'declaration}; then choose it by its set name in the parameter that takes sets of this type '
@@ -370,16 +400,19 @@ def named_page(lib, dataset, name):
     if name in ('formats', 'adapters'):
         return {'name': name, 'formats': [named_page(lib, dataset, a) for a in FORMAT_TYPES]}
     if name in ('preset', 'presets', 'parameter_sets'):
-        sets = composing.parameter_sets(lib)
+        sets = catalog.parameter_sets(lib)
         return {'name': name, 'parameter_sets': sets} if sets else {
             'name': name, 'parameter_sets': [], 'help': f'the asset set {lib.name} registers no parameter set'}
     if name == 'measures':
-        if not lib.manifest.get('composer'):
+        if not catalog.composes(lib):
             return {'name': name, 'measures': '', 'help': f'the asset set {lib.name} composes no measures; run a template by name'}
-        return {'name': name, 'measures': composing.catalog(lib)}
-    if name in composing.set_names(lib):
-        return composing.name_page(lib, name)
-    raise ValueError(f'Unknown name {name!r}; describe(names=["catalog"]) lists the scientific questions')
+        return {'name': name, 'measures': catalog.catalog(lib)}
+    if name in catalog.set_names(lib):
+        return catalog.name_page(lib, name)
+    if name in getattr(lib, 'broken_operators', {}):
+        raise ValueError(lib.broken_operators[name])
+    raise ValueError(f'Unknown name {name!r}; describe(names=["catalog"]) lists the scientific questions. If the library '
+                     'has nothing for it, you can compute it as your own step in this workspace: describe(names=["script"])')
 
 
 def find_page(lib):
@@ -447,7 +480,8 @@ def reference_page(lib, dataset, name):
         if query in lib.operators and part == 'methods':
             return verb_methods(lib, query)
         if query not in lib.queries:
-            raise ValueError(f'Unknown name {name!r}; describe(names=["catalog"]) lists the scientific questions')
+            raise ValueError(f'Unknown name {name!r}; describe(names=["catalog"]) lists the scientific questions. If the library '
+                     'has nothing for it, you can compute it as your own step in this workspace: describe(names=["script"])')
         q = lib.queries[query]
         if part == 'outline':
             return {'name': name, 'outline': outline(q), 'switches': switches(q)}
@@ -477,12 +511,25 @@ def reference_page(lib, dataset, name):
             page['helpers'] = [f'{n}{inspect.signature(f)}' for n, f in vars(common).items()
                                if inspect.isfunction(f) and f.__module__ == common.__name__ and not n.startswith('_')]
         return page
+    from . import catalog
+    shared = [kind for kind, table in (('operator', lib.operators), ('type', lib.types)) if name in table]
+    if shared and name in catalog.set_names(lib):
+        # a measure that shares its name with an operator or a type: the measure page, the other pages beside it
+        # (coverage wave Q05, 11-21: describe of decay_curve and decay_ratio gave the type and the operator page, so the
+        # agent never saw the measure, nor its per-sample derivative peak)
+        page = catalog.name_page(lib, name)
+        page['same_name'] = [{'kind': 'operator', **verb_usage(lib, name)} if kind == 'operator'
+                             else {'kind': 'type', 'name': name, **lib.types[name]} for kind in shared]
+        return page
     if name in lib.operators:
         return verb_usage(lib, name)
     if name in lib.types:
         return {'name': name, **lib.types[name]}
     if name in dataset.conditions:
-        return {'condition': name, **dataset.conditions[name], 'samples': dataset.members(name)}
+        members = dataset.members(name)
+        facts = dataset.other_facts(members)
+        return {'condition': name, **dataset.conditions[name], 'samples': members,
+                **({'other_registered_facts': facts} if facts else {})}
     if name == 'external_sets':
         return {'name': name,
                 'help': ('Declare an unregistered file in run(query=name or flow=file, external_sets={set name: declaration}); the engine imports it read-only '
@@ -497,13 +544,18 @@ def reference_page(lib, dataset, name):
                          'An earlier run\'s object in this workspace (its loops, boundaries, a track) is declared the same way by reference, not by '
                          'path: external_sets={set name: {"object": "<object id>"}} (or {"hash": "sha256:..."}, or {"run": "<run id>", "output": '
                          '"<output name, step id or step.output>"}); the name then stands for that object wherever a set name goes, in this call only; '
-                         'a flow input without select takes the same reference in provide={input: reference}. It is used as it is, checked against its '
-                         'content hash, and the receipt names the run that made it.'),
+                         'the object is checked against its content hash and the receipt names the run that made it. '
+                         'For run or compose, provide={input: "my_set"} binds a registered set or one declared in that call. '
+                         'The same slot also accepts an object ID, an earlier-object reference as above, or a list of these forms.'),
                 'declaration': declaration_example(dataset, 'loop_bedpe'),
+                'signal_declaration': declaration_example(dataset, 'signal_bigwig'),
+                'signal_help': 'Use one entry per file, including each track in a series needed for the comparison. '
+                               'Select their set names with the measure parameter shown under external_inputs.',
                 'adapters': {a: types for a, types in FORMAT_TYPES.items()},
                 'external_sets': [registered_set(dataset, n) for n in dataset.external_sets]}
     if name == 'operators':
-        return {'name': name, 'operators': [{'name': n, 'io': ' + '.join(type_text(v['type']) for v in op.spec['inputs'].values()) + ' → ' +
+        pages = dict(part.split('\n', 1) for part in FORMAT.read_text().split('## ')[1:])
+        return {'name': name, 'help': pages['operators'].strip(), 'operators': [{'name': n, 'io': ' + '.join(type_text(v['type']) for v in op.spec['inputs'].values()) + ' → ' +
                            ' + '.join(v['type'] for v in op.spec['outputs'].values())} for n, op in lib.operators.items()]}
     if name == 'catalog':
         raise ValueError(f'the asset set {lib.name} has no lists (assetset.yaml listing:); describe(names=[template name]) '
@@ -532,6 +584,16 @@ def listing(lib, dataset, kind, family=None, needs=None, verdict=None, keywords=
         local = catalog_lines(lib)
         text = text + '\n\n' + local if local else text
     return text
+
+
+def measure_candidates(lib, dataset, words):
+    """[{measure, missing: [what this dataset lacks for it]}], the best match first: the set's own search of the
+    catalog (listing.search) for the words of one part; None when the set's listing module has no such search (the
+    coverage then says so)."""
+    module = listing_module(lib)
+    if module is None or not hasattr(module, 'search'):
+        return None
+    return [{'measure': name, 'missing': list(missing or [])} for name, missing in module.search(lib, dataset, words)]
 
 
 def describe(lib, dataset, name, store=None):

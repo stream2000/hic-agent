@@ -10,6 +10,16 @@ boundary-multifactor-enrichment:
   - boundary_multifactor_enrichment/enrichment.tsv
   - boundary_multifactor_annotation/annotations.tsv
   - boundary_multifactor_annotation/summary.tsv
+boundary-replicate-vote-enrichment:
+  always:
+  - boundary_multifactor_classify/positions.tsv
+  - boundary_multifactor_classify/evidence.tsv
+  - boundary_multifactor_delta/deltas.tsv
+  - boundary_multifactor_classify/scores.tsv
+  - boundary_multifactor_classify/summary.tsv
+  - boundary_multifactor_enrichment/enrichment.tsv
+  - boundary_multifactor_annotation/annotations.tsv
+  - boundary_multifactor_annotation/summary.tsv
 compartment-stratified-domains:
   always:
   - compartment_domain_annotation/annotations.tsv
@@ -33,26 +43,28 @@ compartment-stratified-domains:
 reference-drf-segments:
   always:
   - reference_drf/values.tsv
-  - reference_drf_screen/bins.tsv
-  - reference_drf_segments/segments.tsv
-  - reference_drf_intervals/membership.tsv
   - reference_drf_custardpy/segments.tsv
-  - reference_drf_profiles/profiles.tsv
   - reference_drf_relations/relations.tsv
   - reference_drf_cosine/pairs.tsv
   - reference_drf_cosine/summary.tsv
   drf_cluster_counts:
   - reference_drf_grouping/groups.tsv
+  transition_profiles has enabled:
+  - reference_drf_profiles/profiles.tsv
 structure-change-recovery:
   always:
   - replicate_retention/pairs.tsv
   - pair_contrast/contrast.tsv | analysis=boundary_retention
+  - association_null/boundary_retention.tsv
   - set_retention/summary.tsv
   - crossed_insulation_pairs/pairs.tsv
   - crossed_insulation_pairs/values.tsv
   - pair_contrast/contrast.tsv | analysis=boundary_insulation
   - compare_positions/summary.tsv
   - compare_positions/positions.tsv
+  - held_out_boundary_depth/summary.tsv
+  - held_out_boundary_depth/by_caller.tsv
+  - boundary_pileup_table/summary.tsv
   - sample_pair_difference/pairs.tsv | analysis=boundary_count
   - pair_contrast/contrast.tsv | analysis=boundary_count
   - set_retention/summary.tsv | sample=
@@ -76,7 +88,10 @@ structure-change-recovery:
   - pair_contrast/contrast.tsv | analysis=compartment_switching
   - compartment_compare/sign_agreement.tsv
   - compartment_compare/segments.tsv
+  - compartment_compare/class_switches.tsv
   - compartment_compare/bins.tsv
+  - compartment_orientation/orientation.tsv
+  - compartment_orientation/orientation_agreement.tsv
   - reference_track/pc1.tsv
   - sample_pair_difference/pairs.tsv | analysis=decay_slope
   - pair_contrast/contrast.tsv | analysis=decay_slope
@@ -103,6 +118,7 @@ structure-change-recovery:
   - group_rates/retained_vs_lost.tsv | replicate_rule=this_replicate
   - overlap_intervals/summary.tsv
   - chance_baseline/peak_overlap.tsv | analysis=peak_overlap
+  - association_null/boundary_peak_fraction.tsv
   boundary_peak_sets,plots:
   - plots/plot_boundary_peak_fraction.tsv
   condition_order:
@@ -123,9 +139,10 @@ structure-change-recovery:
   - replicate_merge_check/separation.tsv
   label_check,qc_cluster_counts:
   - similarity_groups/clusters.tsv
+  loop_domain_positions:
+  - loop_domains/strength_positions.tsv | metric=corner_loops
   not anchor_sets,not registered_positions:
-  - call_loops/summary.tsv | metric=['loop_count', 'loop_length_median_bp']
-  not positions.anchor_sets,not positions.registered_positions:
+  - call_loops/summary.tsv | metric=loop_count, view=['arms', 'chrom']
   - call_loops/summary.tsv | metric=['loop_count', 'loop_length_median_bp']
   plots:
   - plots/plot_boundary_retention.tsv
@@ -166,6 +183,7 @@ structure-change-recovery:
   - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
   - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
   - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
+  - saddle_own_e1/region_strength.tsv
   saddle_groupings has shared:
   - sample_pair_difference/pairs.tsv | metric=compartment_strength
   - pair_contrast/contrast.tsv | analysis=compartment_strength
@@ -173,6 +191,8 @@ structure-change-recovery:
   - saddle/region_strength.tsv
   subset_name,boundary_peak_sets,position_sets:
   - match_boundaries/subset_near.tsv | analysis=retention
+  switch_adjacent:
+  - adjacent_switching/steps.tsv
 time-course-endpoints:
   always:
   - measure_loops/summary.tsv
@@ -245,9 +265,10 @@ time-course-endpoints:
   - replicate_merge_check/separation.tsv
   label_check,qc_cluster_counts:
   - similarity_groups/clusters.tsv
+  loop_domain_positions:
+  - loop_domains/strength_positions.tsv | metric=corner_loops
   not anchor_sets,not registered_positions:
-  - call_loops/summary.tsv | metric=['loop_count', 'loop_length_median_bp']
-  not positions.anchor_sets,not positions.registered_positions:
+  - call_loops/summary.tsv | metric=loop_count, view=['arms', 'chrom']
   - call_loops/summary.tsv | metric=['loop_count', 'loop_length_median_bp']
   plots:
   - plots/plot_loop_strength.tsv
@@ -267,6 +288,7 @@ time-course-endpoints:
   - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
   - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
   - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
+  - saddle_own_e1/region_strength.tsv
   saddle_groupings has shared:
   - sample_pair_difference/pairs.tsv | metric=compartment_strength
   - pair_contrast/contrast.tsv | analysis=compartment_strength
@@ -277,6 +299,8 @@ time-course-endpoints:
   - sample_pair_difference/pairs.tsv | metric=loop_count
   - pair_contrast/contrast.tsv | analysis=loop_count
   - loop_pair_retention/resolution.tsv
+  sample_loop_calls,not anchor_sets,not registered_positions:
+  - call_loops/summary.tsv | metric=loop_count, view=['arms', 'chrom']
   sample_loop_calls,plots:
   - plots/plot_loop_count_per_sample.tsv
 treatment-factor-comparison:
@@ -334,6 +358,9 @@ treatment-factor-comparison:
   - trajectory_steps/endpoints.tsv | analysis=decay_slope
   - trajectory_steps/sample_values.tsv | analysis=domain_strength
   - trajectory_steps/endpoints.tsv | analysis=domain_strength
+  domains_from has each_condition:
+  - measure_domains/summary.tsv | analysis=domain_strength_each_condition
+  - sample_pair_difference/pairs.tsv | analysis=domain_strength_each_condition
   label_check:
   - replicate_merge_check/merge_check.tsv
   - replicate_merge_check/labels.tsv
@@ -343,9 +370,10 @@ treatment-factor-comparison:
   - replicate_merge_check/separation.tsv
   label_check,qc_cluster_counts:
   - similarity_groups/clusters.tsv
+  loop_domain_positions:
+  - loop_domains/strength_positions.tsv | metric=corner_loops
   not anchor_sets,not registered_positions:
-  - call_loops/summary.tsv | metric=['loop_count', 'loop_length_median_bp']
-  not positions.anchor_sets,not positions.registered_positions:
+  - call_loops/summary.tsv | metric=loop_count, view=['arms', 'chrom']
   - call_loops/summary.tsv | metric=['loop_count', 'loop_length_median_bp']
   plots:
   - plots/plot_loop_strength.tsv
@@ -365,6 +393,7 @@ treatment-factor-comparison:
   - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
   - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
   - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
+  - saddle_own_e1/region_strength.tsv
   saddle_groupings has shared:
   - sample_pair_difference/pairs.tsv | metric=compartment_strength
   - pair_contrast/contrast.tsv | analysis=compartment_strength

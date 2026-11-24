@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from .dataset import matrix_chroms
+from . import contract
 from .importing import default_type
 
 DEFAULT_SOURCES = ('query', 'dataset', 'data', 'assembly', 'condition_order')
@@ -31,7 +31,7 @@ def plan_context(lib, dataset, previous=None, store=None, templates=True):
     sources; no results). Without it there is no history: a workspace's own log can hold unrelated runs.
     templates=False leaves out the templates and the measure catalog (the find page: its time then does not grow
     with the library)."""
-    from .composing import catalog
+    from .catalog import catalog, composes
     from .finding import outline, switches
     wanted, templates = templates, {}
     for name in (lib.requests() if wanted else []):
@@ -49,8 +49,8 @@ def plan_context(lib, dataset, previous=None, store=None, templates=True):
     raw = dataset.raw
     return {
         'assets': {'root': str(lib.root), 'version': lib.version, 'templates': templates,
-                   # a set that composes by measure names: its measures, one line each, for a matcher (composing.py)
-                   **({'measures': catalog(lib)} if wanted and lib.manifest.get('composer') else {})},
+                   # a set that composes by measure names: its measures, one line each, for a matcher (catalog.py)
+                   **({'measures': catalog(lib)} if wanted and composes(lib) else {})},
         'dataset': {'name': dataset.name, 'assembly': raw.get('assembly'),
                     'conditions': {c: {**info, 'samples': dataset.members(c)} for c, info in dataset.conditions.items()},
                     'samples': {s: {k: v for k, v in rec.items() if k in ('condition', 'replicate')}
@@ -62,6 +62,10 @@ def plan_context(lib, dataset, previous=None, store=None, templates=True):
                                           **{k: v for k, v in r.get('declare', {}).items() if k == 'factor'}}
                                       for n, r in dataset.external_sets.items()},
                     'defaults': dict(dataset.defaults),
+                    # the other datasets in this registry directory: a page for one dataset says that more exist
+                    'other_datasets': dataset.other_datasets(),
+                    # the sample fields beyond the engine's own, as registered, one line per field (Dataset.other_facts)
+                    'other_facts': dataset.other_facts(),
                     # the registry's grouping (a sample table column that splits the samples): {column: {value: n samples}}
                     **({'grouping': {c: {v: len(m) for v, m in g.items()} for c, g in dataset.grouping_columns().items()}}
                        if dataset.grouping_columns() else {}),
@@ -93,7 +97,7 @@ def earlier(store, lib):
 
 def chromosomes(dataset):
     """Chromosome names every sample's matrix has, in the first sample's order (how a request's chroms are spelled)."""
-    return list(matrix_chroms(dataset))
+    return list(contract.dataset_chroms(dataset))
 
 
 def after_results(lib, declared=None):

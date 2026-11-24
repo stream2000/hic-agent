@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hicagent.delivery_summary import parameter_rows
 from hicagent.library.load import Operator
 from tests.helpers.executor import OPERATOR, Store, compiled, executor, step
 
@@ -42,7 +43,7 @@ def plan(lab, version="source-1", second_value="x"):
     steps = [step("first", params={"signal": str(lab.signal)}),
              step("second", ref="first", params={"value": second_value, "signal": str(lab.signal) + "-second"})]
     for s in steps:
-        s["version"] = version
+        s["version"] = s["code"] = version
     return compiled(steps)
 
 
@@ -129,3 +130,36 @@ def test_one_setting_keeps_conversions_too(monkeypatch, tmp_path):
     assert conversion.store_root(Config()) == tmp_path / "shared" / "conversions"
     monkeypatch.setenv("HICAGENT_CONVERSION_STORE", str(tmp_path / "own"))
     assert conversion.store_root(Config()) == tmp_path / "own"
+
+
+@pytest.mark.parametrize(('read_size', 'size_bp', 'window_bp'), [
+    (100, '100', '300'),
+    ({'B': 200, 'A': 100}, '{"A":100,"B":200}', '{"A":300,"B":600}'),
+])
+def test_delivered_bin_parameters_follow_the_layer_read_even_on_reuse(lab, read_size, size_bp, window_bp):
+    source = lab.tmp / 'read-layer.py'
+    source.write_text(OPERATOR.replace('    names = params',
+                                       f'    stats["read_bin_size"] = {read_size!r}\n    names = params'))
+    lab.run = executor._load_run(source)
+
+    def execute_once(library, store):
+        analysis = step('analysis', params={'bin_size': 50, 'window': 3, 'signal': str(lab.signal)})
+        analysis['spec']['params'] = {'window': {'unit': 'bins'}}
+        run_id, _ = store.new_run()
+        receipt = executor.execute(library, store, compiled([analysis]), {'run_id': run_id})
+        assert receipt['status'] == 'completed', receipt['errors']
+        job, = receipt['steps']
+        rows = parameter_rows(receipt, [job], store)
+        assert ('analysis', 'bin_size_bp', size_bp, 'computed') in rows
+        assert ('analysis', 'window_bp', window_bp, 'computed') in rows
+        return job
+
+    library, store = workspace(lab, 'original')
+    assert store.get('input-a')['facts']['binning']['value']['bin_size'] == 25
+    execute_once(library, store)
+    assert ran(lab) == {'first'}
+    assert execute_once(library, store)['reused_from']
+    assert ran(lab) == set()
+    other_library, other_store = workspace(lab, 'fresh')
+    assert execute_once(other_library, other_store)['step_store']
+    assert ran(lab) == set()

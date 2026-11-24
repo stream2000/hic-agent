@@ -1,9 +1,12 @@
 """The find page belongs to the asset set: a set without one is refused when the server opens it and when find is
 called. One bad workspace question never takes find or the lists down; a flow with one is refused. Synthetic toy
 registry (the engine `project` fixture)."""
+import asyncio
+
 import pytest
 import yaml
 
+from hicagent import planning
 from hicagent.mcp_server import create_server
 
 
@@ -19,6 +22,24 @@ def test_a_set_that_registers_no_find_page_is_refused_at_open_and_by_find(projec
         create_server('toy', ws.store.root, assets, registry)
     with pytest.raises(ValueError):
         ws.find('Did the boundaries weaken?')
+
+
+@pytest.mark.parametrize('page_budget', [planning.PAGE_BUDGET, 2500], ids=['inline', 'file-backed'])
+def test_find_keeps_the_caller_inventory_in_the_opening_preview(project, monkeypatch, page_budget):
+    ws, _, assets, registry = project
+    caller = ws.store.root.parent / 'caller'   # the caller's directory: runs deliver into the working directory
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    (caller / 'inputs.tsv').write_text('description\tpath\nmarks\t/input/marks.bw\n'
+                                      'timing\t/input/timing.bigWig\nannotation\t/input/genes.gtf.gz\n')
+    monkeypatch.setattr(planning, 'PAGE_BUDGET', page_budget)
+    server = create_server('toy', ws.store.root, assets, registry)
+    reply = asyncio.run(server.call_tool('find', {'question': 'Did the boundaries weaken?'}))
+    assert not reply.is_error
+    preview = reply.content[0].text[:2000]
+    assert 'listed in inputs.tsv' in preview
+    assert '3 rows' in preview and '2 bigWig' in preview and '1 gtf.gz' in preview
+    assert ('whole in' in preview) == (page_budget == 2500)
 
 
 BAD_ENTRY = {'I want to know which contacts gain after cohesin loss': 'compare, then classify'}   # YAML of an unquoted ': '

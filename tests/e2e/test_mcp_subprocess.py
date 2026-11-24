@@ -23,6 +23,9 @@ from tests.helpers.engine import toy_registry, whole
 from tests.helpers.library import REPO as ASSETS  # the asset repository (sets/core, sets/lab); the test sets come from the environment
 
 
+# One stdio conversation supplies all three assertions.
+pytestmark = pytest.mark.xdist_group('mcp-subprocess')
+
 QUESTION = 'Does boundary strength change?'
 COUNT = '''import pandas as pd
 from hicagent.schema import StepOutput

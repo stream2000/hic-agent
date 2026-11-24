@@ -47,7 +47,7 @@ def test_map_resolution_counts_read_ends_diagonal_twice_and_trans_to_unanalysed_
 
 def test_hic_map_resolution_reads_every_block_with_an_analysed_chromosome_and_counts_only_its_ends(tmp_path, monkeypatch):
     m = operator_module('hic_map_resolution')
-    assert m.bare_name('chr21') == '21' and m.bare_name('X') == 'X'
+    assert m._chromnames.key('chr21') == '21' and m._chromnames.key('X') == 'X'
     asked = []
 
     def fake_run(command, **kwargs):
@@ -127,24 +127,24 @@ def test_the_p_s_figure_draws_the_curve_the_slope_is_fitted_on(tmp_path):
     assert curve.distance_bp.min() >= 20000                                 # the diagonals below ignore_diags are left out
 
 
-def test_r_with_gc_is_given_for_every_eigenvector_in_cooltools_order(tmp_path, monkeypatch):
+def test_spearman_rho_with_gc_is_given_for_every_eigenvector_in_cooltools_order(tmp_path, monkeypatch):
     m = operator_module('eigenvector_gc_correlation')
     common = operator_module('_common')
     starts = np.arange(10) * 100000
     gc = np.linspace(0.35, 0.55, 10)
-    e_first = -gc + 0.01 * np.sin(np.arange(10))        # the first computed eigenvector, anti-correlated with GC
+    e_first = -gc + 0.04 * np.sin(np.arange(10))        # the first computed eigenvector, anti-correlated with GC
     e_gc = gc                                            # the second one follows GC: axis=gc put it in column E1
     track = pd.DataFrame({'chrom': 'chr1', 'start': starts, 'end': starts + 100000, 'E1': e_gc, 'E2': e_first,
                           'E3': np.cos(np.arange(10))})
     track.to_parquet(tmp_path / 't.parquet')
-    monkeypatch.setattr(m, 'gc_track', lambda ctx, obj: pd.DataFrame({'chrom': 'chr1', 'start': starts,
+    monkeypatch.setattr(m, 'gc_track', lambda ctx, obj, track=None: pd.DataFrame({'chrom': 'chr1', 'start': starts,
                                                                        'end': starts + 100000, 'GC': gc}))
     obj = SimpleNamespace(path=tmp_path / 't.parquet', facts={
         'sample': 's', 'condition': 'c', 'eigvec_index': {'chr1': 2},
         'regions': {'regions': [['chr1', 0, 1_000_000, 'chr1']]}})
     out = m.run(context(tmp_path, 'gc'), {'tracks': [obj]}, {})
     frame = common.read_table(out.files['correlations'])[0].set_index('eigenvector')
-    assert frame.loc[1, 'r_gc'] == pytest.approx(np.corrcoef(e_first, gc)[0, 1])   # E1 = the first computed, negative
+    assert frame.loc[1, 'r_gc'] == pytest.approx(pd.Series(e_first).corr(pd.Series(gc), method='spearman'))   # E1 = the first computed, negative
     assert frame.loc[2, 'r_gc'] == pytest.approx(1.0) and frame.loc[2, 'taken'] and frame.loc[2, 'most_gc_correlated']
     assert not frame.loc[1, 'taken'] and frame.loc[1, 'r_gc'] < 0
 
@@ -179,41 +179,39 @@ def test_the_positions_line_names_the_source_this_run_used():
     assert called.startswith('Positions in this run: boundaries called here')
 
 
-def test_a_card_prints_bin_sizes_of_a_card_value_bp_column_as_kb_not_as_2e04():
-    """N1 (milestone 2026-11-20): a map_resolution column with one empty cell is float, so 20000.0 printed as 2e+04."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('opts_cards_bp', SET / 'tools' / 'cards.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    rows = [{'sample': 'A_R1', 'condition': 'A', 'bin_size': '20000', 'map_resolution': '20000.0'},
-            {'sample': 'A_R2', 'condition': 'A', 'bin_size': '20000', 'map_resolution': '',
-             'not_evaluable': 'cannot be estimated from this input: the coarsest bin size it holds, 20 kb, has 12.4% of bins'}]
-    plain = {'value': 'map_resolution', 'rows_by': ['condition']}
-    assert module._cell(plain, rows).startswith('2e+04;')                         # the old print
-    said = module._cell(dict(plain, bp=['map_resolution']), rows)
-    assert said.startswith('20kb;') and 'the coarsest bin size it holds, 20 kb, has 12.4% of bins' in said
-    assert module._cell(dict(plain, bp=['map_resolution']), rows[:1] + [dict(rows[0], map_resolution='100000.0')]) == '20kb–100kb (2 rows)'
-    assert [who for who, _ in module._grouped({'rows_by': ['bin_size'], 'bp': ['bin_size']}, rows)] == ['20kb']
-    assert [who for who, _ in module._grouped({'rows_by': ['bin_size']}, rows)] == ['20000']
+@pytest.mark.parametrize('limits', [[100000, 10000000], [100000, 100000000]])
+def test_decay_ratio_card_reads_the_resolved_judged_range(tmp_path, limits):
+    from hicagent.library.load import module_at
+
+    cards = module_at(SET / 'tools/cards.py')
+    render = cards._catalog()
+    measure = render.registry()['decay_ratio']
+    params = {'ratio_range': limits}
+    rendered = cards.card(measure, {}, [], tmp_path, params, set(), render, [], depth='full depth')
+    for layer in ('brief', 'full'):
+        header = ' '.join(rendered[layer][:4])
+        assert f'{cards.bp(limits[0])}–{cards.bp(limits[1])}' in header
 
 
-def test_decay_ratio_states_its_default_distance_range_and_the_parameter_that_changes_it_under_the_card_head():
-    """K6 (milestone 2026-11-20): the 100 kb-10 Mb range of the P(s) ratio was only in the buried limits, and read as the data's limit
-    although 5 kb maps exist. The card's Computes line (right under the head) states it as a default beside ratio_range."""
-    import yaml
-    m = yaml.safe_load((SET / 'measures/decay_ratio.yaml').read_text())
-    default = m['parameters']['ratio_range']['default']
-    assert default == [100000, 10000000]                       # the number is not changed
-    computes = m['computes']
-    assert '100 kb' in computes and '10 Mb' in computes and 'default' in computes and 'ratio_range' in computes
+@pytest.mark.parametrize(('view', 'smooth', 'region'), [
+    ('chrom', False, 'per-chromosome'),
+    ('arms', True, 'per-chromosome-arm'),
+])
+def test_domain_strength_card_reads_the_executed_expected_view_and_smoothing(tmp_path, view, smooth, region):
+    from hicagent.library.load import module_at
 
-
-def test_the_headline_of_a_size_card_value_is_the_size_not_a_stray_number_of_the_reason_beside_it():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('opts_cards_head', SET / 'tools' / 'cards.py')
-    cards = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cards)
-    line = cards._headline({}, (None, [], [('Auxin2days', '20kb', 'domains/sizes.tsv'), ('Untreated', '20kb–100kb', 'domains/sizes.tsv')]), 'Untreated', [], '')
-    assert line['numbers'] == 'Auxin2days 20kb (control 20kb)', line['numbers']
-    assert line['table'] == 'domains/sizes.tsv', line['table']
-    assert cards._headline({}, (None, [], [('A', '3.5', 't.tsv'), ('Untreated', '2', 't.tsv')]), 'Untreated', [], '')['numbers'] == 'A 3.5 (control 2)'
+    cards = module_at(SET / 'tools/cards.py')
+    render = cards._catalog()
+    steps = [
+        {'id': 'full.strength.expected', 'operator': 'expected', 'params': {'view': view, 'smooth': smooth}},
+        {'id': 'full.loop.expected', 'operator': 'expected', 'params': {'view': 'global', 'smooth': not smooth}},
+    ]
+    rendered = cards.card(render.registry()['domain_strength'], {}, [], tmp_path, {}, set(), render, [],
+                          depth='full depth', steps=steps)
+    for layer in ('brief', 'full'):
+        line = next(line for line in rendered[layer] if line.startswith('Denominator'))
+        assert region in line
+        assert 'unsmoothed' in line
+        assert ('smooth=false' in line) == (not smooth)
+        assert ('smoothed columns also computed' in line) == smooth
+        assert 'genome-wide expected' not in '\n'.join(rendered[layer])

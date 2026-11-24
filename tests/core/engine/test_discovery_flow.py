@@ -94,15 +94,16 @@ def test_a_format_page_is_a_page_not_a_crash(mcp):
     assert not refused(page) and 'peak_set' in page and call('describe', name='peak_bed') == page
 
 
-def test_the_catalog_filters_narrow_the_lists_and_refuse_an_unknown_family_or_kind(mcp):
+def test_the_catalog_filters_narrow_the_lists_and_refuse_an_unknown_family_or_kind(mcp, monkeypatch):
     _, call = mcp
+    monkeypatch.setattr(planning, 'PAGE_BUDGET', 10 ** 7)     # whole lists, not folded by family (folding has its own test)
     questions = question_rows(whole(call('catalog', kind='questions')))
     refusal = call('catalog', kind='questions', family='no-such-family')
     assert refused(refusal) and all(family in refusal for family in ('boundary-multifactor', 'compartment-domain', 'reference-drf'))
     assert refused(call('catalog', kind='tables')) and refused(call('catalog', kind='measures', family='boundaries'))
     every = question_rows(whole(call('catalog', kind='measures')))
     family = question_rows(whole(call('catalog', kind='measures', family='boundary')))
-    assert family and set(family) < set(every) and all(name in every for name in family) and len(questions) <= 6
+    assert family and set(family) < set(every) and all(name in every for name in family) and len(questions) <= 7
     rule = question_rows(whole(call('catalog', kind='measures', verdict='rule')))
     assert rule and set(rule) < set(every)
     hits = whole(call('catalog', kind='measures', keywords=['saddle', 'zzqx']))

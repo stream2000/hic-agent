@@ -1,12 +1,12 @@
 """A step that fails because of a fault of the engine or the assets, told apart from an input the caller can change.
 
-An exception that means the code met something it did not expect (a missing key in a fact, a wrong type, an index out
+An exception that means the code met something it did not expect (an unchecked lookup, a wrong type, an index out
 of range) is a fault: no parameter of the call changes it and the same call fails the same way. The exceptions the
-operators raise to refuse an input (ValueError, a missing file, a limit of the data) are not. The page for a fault
+operators raise to refuse an input (ValueError, a missing file, a limit of the data) are not.
+An operator that needs a caller-supplied fact validates it explicitly and raises ValueError with the fix. The page for a fault
 names the measure that failed and gives the call that leaves it out and delivers the rest.
 
-A fault in one step does not stop the independent steps: the run goes on, the steps that need the failed one are left
-out, the status is `partial` and the delivery, the cards and the first screen say which measures failed and where."""
+Operator execution errors leave independent steps running. The receipt and delivery name the quantities affected."""
 import json
 
 # What an operator's own refusal is not: a lookup, a type, an arithmetic or an assertion failure inside the code.
@@ -22,7 +22,7 @@ def _step_of(ref, ids):
     return ref if ref in ids else ref.rpartition(".")[0]
 
 
-def measures_hit(compiled, step_id, item):
+def measures_hit(compiled, step_id, item, *, affected=None):
     """The measures of the template that read this step's result (its outputs depend on it): what a call that leaves the
     step out has to leave out. The step's own item when the template has no measure table."""
     query, steps = compiled.get("query") or {}, compiled.get("steps") or []
@@ -31,10 +31,12 @@ def measures_hit(compiled, step_id, item):
         return [item] if item else []
     from .compiler import readers_of
     ids = {s["id"] for s in steps}
-    dependent = {step_id} | readers_of(steps, {step_id})
+    dependent = {step_id} | readers_of(steps, {step_id}) if affected is None else affected
     tied = {name.partition(".")[0] for name, spec in (compiled.get("outputs") or {}).items()
             if _step_of(spec.get("from", ""), ids) in dependent}
     hit = [m for m, outputs in table.items() if tied & set(outputs)]
+    if affected is not None:
+        return hit
     if item in table and item not in hit:
         hit.insert(0, item)
     return hit or ([item] if item else [])
@@ -52,20 +54,12 @@ def _kept(compiled, drop):
     return [m for m in asked if m not in drop and not (composed and m in unnamed)], composed
 
 
-def nothing_left(compiled, drop):
-    """True when the template has measures and every one the call asked for is in `drop`: a run whose failed steps took
-    out all of them delivers no quantity at all, and is `failed`, not `partial`."""
-    if not (compiled.get("query") or {}).get("measure_outputs"):
-        return False
-    return not _kept(compiled, drop)[0]
-
-
 def call_without(compiled, drop):
     """The call that gives everything the failed call asked for except the measures in `drop`, as the caller writes it
     (run for a template, compose for a composition); None when the template has no measure to name."""
     query, values = compiled.get("query") or {}, compiled.get("params") or {}
     sources = compiled.get("param_sources") or {}
-    if not query.get("measure_outputs"):
+    if not drop or not query.get("measure_outputs"):
         return None
     kept, composed = _kept(compiled, drop)
     if not kept:
@@ -77,10 +71,10 @@ def call_without(compiled, drop):
     return f"run(query={json.dumps(query['name'])}, params={params})"
 
 
-def describe(compiled, step, item, text):
+def describe(compiled, step, item, text, *, affected=None):
     """The fields a fault error carries beyond where/what/item: the kind, the measures it takes out and the call that
     leaves them out. The hint says what to do instead of repeating the call."""
-    measures = measures_hit(compiled, step["id"], item)
+    measures = measures_hit(compiled, step["id"], item, affected=affected)
     call = call_without(compiled, set(measures))
     hint = (f"Internal fault in {item} (step {step['id']}), not an input of the call: no parameter changes it and the "
             f"same call fails the same way. Do not repeat it. "
@@ -101,3 +95,19 @@ def grouped(failed_steps):
         row["left_out"] += len(f.get("left_out") or [])
         row["measures"] += [m for m in f.get("measures") or [f["item"]] if m not in row["measures"]]
     return list(rows.values())
+
+
+def failure_banner(receipt):
+    """One line giving the affected outputs and their causes, shared by the receipt and the delivery."""
+    failures = receipt.get("failed_steps") or []
+    status = receipt.get("status")
+    if not failures or status not in ("partial", "failed"):
+        return ""
+    # Expanded plans can fail more than one copy of the same operator for the same reason.
+    groups = {}
+    for row in failures:
+        reason = (row.get("error") or row.get("reason") or "step failed").splitlines()[0].split(" | ", 1)[0]
+        groups.setdefault(reason, {}).update(dict.fromkeys(row.get("measures") or [row["step"]]))
+    missing = " | ".join(f"{', '.join(items)} ({reason})" for reason, items in groups.items())
+    label = "PARTIAL RUN" if status == "partial" else "FAILED RUN"
+    return f"{label} — missing results for {missing}."

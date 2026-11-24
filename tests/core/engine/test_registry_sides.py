@@ -77,15 +77,14 @@ def test_the_calls_own_sides_replace_the_registrys_and_wrong_ways_of_giving_them
     ds = dataset(tmp_path)
     record, supplied, errors, needs, _ = sides(ds, treated_groups=['case'], comparison_groups=['rest'])
     assert not errors and not needs and supplied['groups'] == {'rest': ['C1', 'C2'], 'case': ['T1', 'T2', 'TM']}
-    assert supplied['reference_condition'] == 'rest' and supplied['interval_samples'] == ['C1', 'C2', 'T1', 'T2', 'TM']
+    assert supplied['reference_condition'] == 'rest'
+    assert 'interval_samples' not in supplied      # one route (NL-3c 2): the script's groups are the sides, there is no unit list
     assert record['merged_maps'] == ['TM'] and record['neither'] == {'ref': 1, 'other': 1}      # a registered merged map is a unit
     _, supplied, _, needs, _ = sides(ds)                                                      # no side named: both are asked for
     assert [n['param'] for n in needs] == ['treated_groups', 'comparison_groups'] and sorted(needs[0]['options']) == ['case', 'other', 'ref', 'rest']
     assert 'groups' not in supplied
     record, _, errors, needs, _ = sides(ds, groups={'ctl': ['C1', 'C2'], 'kd': ['T1', 'T2']})
     assert not errors and not needs and record['source'] == 'caller' and record['left_out'] == {'case': ['TM']}
-    record, supplied, *_ = sides(ds, treated_groups=['case'], comparison_groups=['rest'], interval_samples=['C1', 'C2', 'T1', 'T2'])
-    assert record['not_units'] == ['TM'] and supplied['interval_samples'] == ['C1', 'C2', 'T1', 'T2']
     assert sides(ds, treated_groups=['nope'], comparison_groups=['rest'])[2][0]['what'] == 'unknown group'
     assert sides(ds, treated_groups=['case'], comparison_groups=['rest'], groups={'a': ['C1']})[2][0]['what'] == 'sides given twice'
     assert sides(ds, treated_groups=['case'])[2][0]['what'] == 'the other side is missing'
@@ -94,18 +93,18 @@ def test_the_calls_own_sides_replace_the_registrys_and_wrong_ways_of_giving_them
 def test_a_call_with_no_role_gets_the_lab_standard_and_a_call_that_sets_a_role_replaces_it_and_the_record_says_what_the_standard_was(tmp_path):
     record, supplied, errors, needs, generated = standard_sides(lab_dataset(tmp_path))
     assert not errors and not needs and record['standard']['applied'] and record['standard']['changes'] == []
-    assert (supplied['treated_groups'], supplied['comparison_groups']) == (['cohesin_and_loaders'], ['others'])
-    assert supplied['groups'] == {'others': ['C1', 'C2', 'CM'], 'cohesin_and_loaders': ['T1', 'T2', 'TM']}
-    assert supplied['interval_samples'] == ['C1', 'C2', 'CM', 'T1', 'T2', 'TM']               # merged maps count; the unloaders are on neither side
-    assert supplied['reference_samples'] == ['R'] and {'reference_samples', 'interval_samples'} <= generated
-    assert record['standard']['neither_classes'] == {'cohesin_unloaders': 'cohesin unloaders'} and record['standard']['segment_calling'] == 'custardpy_script'
+    # NL-3c flip: the comparison side is every group the treated side does not name, controls and unloaders included
+    assert (supplied['treated_groups'], supplied['comparison_groups']) == (['cohesin_and_loaders'], ['others', 'cohesin_unloaders', 'not_classified'])
+    assert supplied['groups'] == {'others+cohesin_unloaders+not_classified': ['C1', 'C2', 'CM', 'U1', 'X1'], 'cohesin_and_loaders': ['T1', 'T2', 'TM']}
+    assert sum(supplied['groups'].values(), []) == ['C1', 'C2', 'CM', 'U1', 'X1', 'T1', 'T2', 'TM']   # merged maps count; the reference map is on neither side
+    assert supplied['reference_samples'] == ['R'] and 'reference_samples' in generated
+    assert 'segment_calling' not in record['standard']      # one route (NL-3c 2): nothing to say of how segments are called
     record, supplied, errors, needs, _ = standard_sides(
-        lab_dataset(tmp_path), treated_groups=['cohesin_and_loaders'], comparison_groups=['others'], interval_samples=['C1', 'C2', 'T1', 'T2'],
-        reference_samples=['C1'], segment_calling='native')
+        lab_dataset(tmp_path), treated_groups=['cohesin_and_loaders'], comparison_groups=['others'],
+        reference_samples=['C1'])
     assert not errors and not needs and not record['standard']['applied'] and supplied['reference_samples'] == ['C1']   # the call's value stays
     changes = {c['role']: c for c in record['standard']['changes']}
-    assert set(changes) == {'interval units', 'DRF reference map', 'segment calling'}          # the sides equal the standard's
-    assert changes['segment calling'] == {'role': 'segment calling', 'standard': 'custardpy_script', 'call': 'native'}
+    assert set(changes) == {'DRF reference map'}          # the sides equal the standard's
     record, *_ = standard_sides(lab_dataset(tmp_path), groups={'ctl': ['C1', 'C2'], 'kd': ['T1', 'T2']}, reference_condition='ctl')
     changes = {c['role']: c for c in record['standard']['changes']}
     assert changes['treated side']['standard'] == ['T1', 'T2', 'TM'] and changes['treated side']['call'] == ['T1', 'T2'] and changes['comparison side']['call'] == ['C1', 'C2']
@@ -116,7 +115,7 @@ def test_the_lab_classes_are_recognised_in_any_spelling_and_a_registry_that_does
                                            'cohesin_unloaders': 'unloaders', 'not_classified': 'n/a'})
     record, supplied, errors, needs, _ = standard_sides(spelled)
     assert not errors and not needs and record['standard']['applied']
-    assert (supplied['treated_groups'], supplied['comparison_groups']) == (['Cohesin-and-Loaders'], ['Others (including control)'])
+    assert (supplied['treated_groups'], supplied['comparison_groups']) == (['Cohesin-and-Loaders'], ['Others (including control)', 'unloaders', 'n/a'])
     other = tmp_path / 'other'
     other.mkdir()
     unknown = lab_dataset(other, groups={'reference': 'ref', 'cohesin_and_loaders': 'case', 'others': 'rest', 'cohesin_unloaders': 'x', 'not_classified': 'y'})
@@ -150,13 +149,13 @@ def test_a_registry_without_a_grouping_is_classed_by_its_targets_and_its_own_gro
     record, supplied, errors, needs, _ = standard_sides(targeted_dataset(tmp_path, declared=False))
     assert not errors and not needs and record['derived'] and record['standard']['applied']
     assert supplied['groups']['cohesin_and_loaders'] == ['K1', 'KM', 'L1', 'LM', 'D1', 'L2', 'M1']        # the class of all of a sample's targets
-    assert supplied['groups']['others'] == ['C1', 'C2', 'CT', 'J1', 'J0'] and supplied['reference_samples'] == ['R'] and 'R' not in supplied['interval_samples']
-    assert 'W1' not in supplied['interval_samples'] and record['standard']['neither'] == {'reference': 1, 'cohesin_unloaders': 4}
+    assert supplied['groups']['others'] == ['C1', 'C2', 'CT', 'J1', 'J0'] and supplied['reference_samples'] == ['R'] and 'R' not in sum(supplied['groups'].values(), [])   # no registered column: the one comparison class, as before
+    assert 'W1' not in sum(supplied['groups'].values(), []) and record['standard']['neither'] == {'reference': 1, 'cohesin_unloaders': 4}
     named = [*ROWS, ('Rad21KD_9', 'single', 'others', ['WAPL']), ('CTCFKD_9', 'single', 'others', ['RAD21'])]   # by target, never by name
     other = tmp_path / 'named'
     other.mkdir()
     _, supplied, *_ = standard_sides(targeted_dataset(other, declared=False, rows=named))
-    assert 'Rad21KD_9' not in supplied['interval_samples'] and 'CTCFKD_9' in supplied['groups']['cohesin_and_loaders']
+    assert 'Rad21KD_9' not in sum(supplied['groups'].values(), []) and 'CTCFKD_9' in supplied['groups']['cohesin_and_loaders']
     bare = [(n, k, g, None if n == 'C2' else t) for n, k, g, t in ROWS]                        # no registered target: no class, asked
     two = tmp_path / 'bare'
     two.mkdir()
@@ -171,7 +170,8 @@ def test_a_registry_without_a_grouping_is_classed_by_its_targets_and_its_own_gro
     grouped.mkdir()
     record, supplied, errors, needs, _ = standard_sides(targeted_dataset(grouped))
     assert not errors and not needs and not record.get('derived')
-    assert 'L2' in supplied['groups']['others'] and 'M1' not in sum(supplied['groups'].values(), [])
+    on_sides = sum(supplied['groups'].values(), [])   # a declared column (NL-3c): every group the treated side does not name is the comparison side
+    assert 'L2' in on_sides and 'M1' in on_sides and 'R' not in on_sides
     rows = {r['sample']: r for r in record['standard']['disagreements']}
     assert set(rows) == {'L2', 'M1'} and (rows['L2']['declared_class'], rows['L2']['vocabulary_class']) == ('others', 'cohesin and loaders')
     assert rows['M1']['declared_class'] is None and rows['M1']['targets'] == ['MAU2']
@@ -236,15 +236,45 @@ def test_every_vocabulary_target_is_in_one_class_with_its_source_and_the_query_c
         for name, sample in raw['samples'].items():
             sample['table'] = {'group': 'others' if sample['condition'] == 'Control' else 'cohesin_and_loaders'}
     ws = toy_workspace(tmp_path, groups)
-    params = {'measures': ['reference_drf_selection', 'reference_drf_script_segments']}
+    params = {'measures': ['reference_drf_script_segments']}
     asked = ws.run(query='reference-drf-segments', params=params, plan_only=True)           # the toy registry has no merged control map: asked for
     assert [n['param'] for n in asked['needs']] == ['reference_samples']
     params['reference_samples'] = ['C1']
     plan = ws.run(query='reference-drf-segments', params=params, plan_only=True)
     assert not plan.get('needs') and not plan.get('errors'), plan.get('errors')
     got = {p['name']: p['value'] for p in plan['how']['params']}
-    assert got['segment_calling'] == 'custardpy_script' and (got['treated_groups'], got['comparison_groups']) == (['cohesin_and_loaders'], ['others'])
+    assert 'segment_calling' not in got and got['treated_groups'] == ['cohesin_and_loaders'] and got['comparison_groups']
     assert {c['role'] for c in plan['how']['sides']['standard']['changes']} == set()
     changed = ws.run(query='reference-drf-segments', plan_only=True, params={**params, 'treated_groups': ['cohesin_and_loaders'],
-                                                                              'comparison_groups': ['others'], 'segment_calling': 'native'})
-    assert {c['role'] for c in changed['how']['sides']['standard']['changes']} >= {'segment calling'}
+                                                                              'comparison_groups': ['others']})
+    assert changed['how']['sides']['standard']['applied'] is False
+
+
+def test_the_reference_map_is_on_neither_side_whichever_way_the_sides_are_given_and_a_call_that_names_it_on_a_side_is_refused(tmp_path):
+    # the registry does not mark R as a merged map, so the target-derived grouping puts it with the other controls
+    rows = [('R', 'single', 'reference', ['none']) if r[0] == 'R' else r for r in ROWS]
+    ds = targeted_dataset(tmp_path, declared=False, rows=rows)
+    record, supplied, errors, needs, generated = standard_sides(ds, reference_samples=['R'], treated_groups=['cohesin_and_loaders'],
+                                                                comparison_groups=['cohesin_unloaders', 'others'])
+    assert not errors and not needs and record['reference_apart'] == {'R': 'others'}
+    assert all('R' not in members for members in supplied['groups'].values()) and 'R' not in sum(supplied['groups'].values(), [])
+    assert 'C1' in supplied['groups']['cohesin_unloaders+others'] and 'W1' in sum(supplied['groups'].values(), [])   # nothing else left out
+    # a declared grouping that lists the reference in a group: the same
+    grouped = tmp_path / 'grouped'
+    grouped.mkdir()
+    record, supplied, errors, *_ = standard_sides(lab_dataset(grouped, groups={'reference': 'others', **{k: k for k in (
+        'cohesin_and_loaders', 'others', 'cohesin_unloaders', 'not_classified')}}))
+    assert not errors and record['reference_apart'] == {'R': 'others'}
+    assert all('R' not in members for members in supplied['groups'].values())
+    # named on a side by the call: refused, not dropped
+    _, _, errors, *_ = standard_sides(ds, reference_samples=['R'], groups={'case': ['K1', 'KM'], 'rest': ['R', 'C1', 'C2']})
+    assert [(e['where'], e['got']) for e in errors] == [('params.groups.rest', 'R')]
+
+
+def test_a_plan_that_names_a_reference_map_of_a_compared_condition_reads_every_other_map_against_it(tmp_path):
+    params = {'measures': ['reference_drf_script_segments'], 'reference_samples': ['C1']}
+    ws = toy_workspace(tmp_path)                                   # no grouping: the sides are the conditions
+    plan = ws.run(query='reference-drf-segments', params=params, plan_only=True)
+    assert not plan.get('errors') and not plan.get('needs'), plan.get('errors') or plan.get('needs')
+    assert plan['how']['samples']['reference_matrix'] == ['C1'] and plan['how']['sides']['reference_apart'] == {'C1': 'Control'}
+    assert sorted(plan['how']['samples']['matrices']) == ['C2', 'T1', 'T2']

@@ -1,11 +1,15 @@
-"""bin_signal (a bedGraph signal averaged onto Hi-C bins) against a per-base brute force, and class_comparison (two
-classes on one value) against scipy: point values, uncovered bins and chromosomes, missing values, refusals."""
+"""Covered-base signal means and class comparisons against independent per-base and SciPy calculations."""
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
 
+from hicagent.importing import plan_import
+from hicagent.mcp_server import plan_page
 from hicagent.schema import StepContext, StepInput
+from tests.helpers.engine import toy_workspace
 from tests.helpers.library import operator_module
 
 
@@ -66,25 +70,68 @@ def test_bin_means_equal_the_per_base_mean_and_uncovered_bins_have_no_value(tmp_
     assert set(got.columns) >= {'sample', 'condition', 'signal_sample', 'signal_condition'} and set(got['sample']) == {'A'}
 
 
+def test_unnamed_bedgraph_bins_use_the_set_name_or_object_id(tmp_path):
+    bins = pd.DataFrame({'chrom': ['c1'], 'start': [0], 'end': [100], 'E1': [.1]})
+    path = tmp_path / 'signal.bedGraph'
+    path.write_text('c1\t0\t50\t2.0\n')
+    _, coords, annotations = plan_import(path, {}, {'header': False}, 'signal_bedgraph')
+    signal = coords.assign(value=annotations.value)
+    for facts, expected in [({'external_set': 'toy_mark'}, 'toy_mark'), ({}, 'sig-0')]:
+        table = bin_signal(tmp_path / expected, bins, [(None, signal)], facts)
+        assert table.signal.tolist() == [expected]
+        assert table.signal_sample.isna().all()
+
+
 def test_bin_signal_refuses_overlapping_intervals_shared_names_and_infinite_values(tmp_path):
     bins = pd.DataFrame({'chrom': ['c1'], 'start': [0], 'end': [100], 'E1': [.1]})
     ok = pd.DataFrame({'chrom': ['c1'], 'start': [0], 'end': [50], 'value': [1.]})
     with pytest.raises(ValueError, match='overlapping'):
         bin_signal(tmp_path / 'overlap', bins, [('S', pd.DataFrame({'chrom': ['c1', 'c1'], 'start': [0, 40], 'end': [50, 90], 'value': [1., 2.]}))])
-    with pytest.raises(ValueError, match='share a name'):
+    with pytest.raises(ValueError, match='share the name'):
         bin_signal(tmp_path / 'names', bins, [('S', ok), ('S', ok)])
     with pytest.raises(ValueError, match='infinite'):
         bin_signal(tmp_path / 'inf', bins, [('S', ok.assign(value=np.inf))])
 
 
-def test_a_signal_on_another_assembly_or_chromosome_spelling_is_refused_not_returned_empty(tmp_path):
+def test_tracks_sharing_a_sample_are_named_by_their_set_and_distinct_names_are_kept(tmp_path):
+    # Q15 (coverage wave 11-21): five marks declared with sample GM12878 and no signal_name stopped bin_signal
+    bins = pd.DataFrame({'chrom': ['c1'], 'start': [0], 'end': [100], 'E1': [.1]})
+    ok = pd.DataFrame({'chrom': ['c1'], 'start': [0], 'end': [50], 'value': [1.]})
+    kept = bin_signal(tmp_path / 'kept', bins, [('S', ok), ('T', ok.assign(value=2.))], {'external_set': 'one'})
+    assert kept.signal.tolist() == ['S', 'T']                                   # distinct own names: as before
+    operator = operator_module('bin_signal')
+    sigs = [StepInput(f'sig-{i}', 'signal_track', signal_files(tmp_path / 'sets' / str(i), ok.assign(value=v)), None,
+                      {'sample': 'GM', 'condition': 'Ctl', 'assembly': 'asmA', 'coordinate_system': '0-based-half-open',
+                       'external_set': name}) for i, (name, v) in enumerate([('mark_a', 1.), ('mark_b', 3.)])]
+    bins.to_parquet(tmp_path / 'track.parquet')
+    track = StepInput('pc1-a', 'pc1_track', tmp_path / 'track.parquet', None,
+                      {'sample': 'A', 'condition': 'Ctl', 'reference': {'assembly': 'asmA'}, 'binning': {'bin_size': 100}})
+    ctx = StepContext(tmp_path / 'staging', tmp_path, 1, {}, 'test')
+    out = pd.read_parquet(operator.run(ctx, {'tracks': [track], 'signals': sigs}, {}).files['bins'])
+    assert dict(zip(out.signal, out.value)) == {'mark_a': 1., 'mark_b': 3.} and set(out.signal_sample) == {'GM'}
+    intervals = StepInput('iv', 'domain_set', signal_files(tmp_path / 'iv', bins[['chrom', 'start', 'end']].assign(name='A1'), split=False),
+                          None, {'assembly': 'asmA'})
+    by_interval = pd.read_parquet(operator.run(StepContext(tmp_path / 'staging2', tmp_path, 1, {}, 'test'),
+                                               {'intervals': [intervals], 'signals': sigs},
+                                               {'interval_class_column': 'name', 'chroms': []}).files['bins'])
+    assert dict(zip(by_interval.signal, by_interval.value)) == {'mark_a': 1., 'mark_b': 3.}
+    same = [StepInput(s.object_id, s.type, s.path, None, {**s.facts, 'external_set': 'mark_a'}) for s in sigs]
+    with pytest.raises(ValueError, match='signal_name'):
+        operator.run(ctx, {'tracks': [track], 'signals': same}, {})
+
+
+def test_signal_resolves_chromosome_aliases_and_refuses_a_disjoint_grid(tmp_path):
     bins = pd.DataFrame({'chrom': ['chr1', 'chr1'], 'start': [0, 100], 'end': [100, 200], 'E1': [.1, -.2]})
     ok = pd.DataFrame({'chrom': ['chr1'], 'start': [0], 'end': [150], 'value': [1.]})
     assert bin_signal(tmp_path / 'same', bins, [('S', ok)]).value.notna().all()
     with pytest.raises(ValueError, match='assembly asmB.*on asmA'):
         bin_signal(tmp_path / 'assembly', bins, [('S', ok)], {'assembly': 'asmB'})
-    with pytest.raises(ValueError, match='no interval on any chromosome.*signal: 1;.*map: chr1'):
-        bin_signal(tmp_path / 'spelling', bins, [('S', ok.assign(chrom='1'))])
+    aliased = bin_signal(tmp_path / 'spelling', bins, [('S', ok.assign(chrom='1'))])
+    assert aliased.value.tolist() == [1., 1.] and aliased.chrom.tolist() == ['chr1', 'chr1']
+    with pytest.raises(ValueError, match=r'chr2.*chr1'):
+        bin_signal(tmp_path / 'wrong_chrom', bins, [('S', ok.assign(chrom='chr2'))])
+    with pytest.raises(ValueError, match='finite signal'):
+        bin_signal(tmp_path / 'disjoint', bins, [('S', ok.assign(start=200, end=250))])
     with pytest.raises(ValueError, match='half-open'):
         bin_signal(tmp_path / 'system', bins, [('S', ok)], {'coordinate_system': '1-based'})
 
@@ -125,3 +172,93 @@ def test_class_comparison_equals_scipy_and_says_when_a_class_is_empty(tmp_path):
     np.testing.assert_allclose(named.U, u.statistic)
     with pytest.raises(ValueError, match='two classes'):
         class_comparison(tmp_path / 'bad', labelled, class_column='klass', class_sign=False, classes=['A'])
+
+
+def test_composed_interval_signal_uses_each_class_and_matching_reference_tracks(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ws = toy_workspace(tmp_path)
+    labels = tmp_path / 'classes.tsv'
+    labels.write_text('chrA\t0\t10\tA1\nchrA\t10\t20\tB1\nchrA\t20\t30\tB2\n'
+                      'chrA\t30\t40\tB1\nchrA\t40\t50\tB2\nchrA\t50\t60\tNA\nchrA\t60\t70\tA1\n')
+    decl = dict(assembly='synth1', coordinate_system='0-based-half-open', cell='toy', source='toy', role='signal')
+    external = {'classes': dict(path=str(labels), adapter='boundary_table', type='boundary_set',
+                                declare={**decl, 'role': 'classes', 'condition': 'Control'})}
+    for sample, condition, factor in [('ref1', 'Control', 1), ('ref2', 'Control', 3), ('query', 'Treatment', 4)]:
+        path = tmp_path / f'{sample}.bedGraph'
+        path.write_text(''.join(f'chrA\t{i * 10}\t{i * 10 + 10}\t{factor * value}\n'
+                                for i, value in enumerate([1, 2, 3, 0, 3, 10])))
+        external[sample] = dict(path=str(path), adapter='signal_bedgraph', type='signal_track',
+                                declare={**decl, 'sample': sample, 'condition': condition, 'signal_name': 'mark',
+                                         'signal_unit': 'count', 'signal_normalization': 'raw'})
+    result = ws.compose(measures=['signal_by_compartment'], external_sets=external,
+                        params=dict(signal_class_sets=['classes'], signal_sets=['ref1', 'ref2', 'query'], chroms=['chrA']))
+    assert result['status'] == 'completed', result.get('errors') or result.get('failed_steps')
+    path = next(Path(result['delivery_directory']).rglob('signal_by_interval_class.tsv'))
+    table = pd.read_csv(path, sep='\t').set_index(['sample', 'class_a'])
+    query = table.loc['query']
+    assert set(query.index) == {'A1', 'B1', 'B2'}
+    np.testing.assert_allclose(query.median_ratio, [2, 2, 2])
+    row = query.loc['B2']
+    signal = [4, 8, 12, 0, 12]
+    rho = stats.spearmanr([0, 0, 1, 0, 1], signal)
+    rank_sum = stats.mannwhitneyu([12, 12], [4, 8, 0])
+    assert (row.n_a, row.n_b, row.n_unclassified, row.n_missing) == (2, 3, 1, 1)
+    np.testing.assert_allclose([row.spearman_rho, row.spearman_p, row.U, row.p],
+                               [rho.statistic, rho.pvalue, rank_sum.statistic, rank_sum.pvalue])
+    # the card leads with the class table this recipe computed, not the A/B or switch tables of the other recipes
+    root = Path(result['delivery_directory'])
+    card = next(root.rglob('cards.md')).read_text()
+    section = card.split('== signal_by_compartment', 1)[1]
+    assert 'signal_by_compartment.tsv was not delivered' not in card
+    assert 'signal_by_switch_class.tsv was not delivered' not in card
+    first = next(line for line in section.splitlines()[1:] if line.startswith('- '))
+    assert 'auc (class above all other labelled intervals)' in first and 'class median' in first
+
+    single_reference = dict(signal_class_sets=['classes'], signal_sets=['ref1'], chroms=['chrA'])
+    plan = ws.compose(measures=['signal_by_compartment'], external_sets=external, params=single_reference,
+                      plan_only=True)
+    assert plan['status'] == 'completed', plan.get('errors')
+    baseline = next(p for p in plan['how']['params'] if p['name'] == 'signal_class_baseline')
+    assert (baseline['value'], baseline['from']) == ('reference_all', 'data')
+    assert 'no signal track outside the reference condition' in plan_page(plan)
+    result = ws.run_plan(plan['plan_id'])
+    assert result['status'] == 'completed', result.get('errors') or result.get('failed_steps')
+    path = Path(result['delivery_folder']) / 'class_comparison' / 'signal_by_interval_class.tsv'
+    single = pd.read_csv(path, sep='\t').set_index('class_a')
+    np.testing.assert_allclose(single.loc[['A1', 'B1', 'B2'], 'median_ratio'], [0.4, 0.4, 1.2])
+    card = (Path(result['delivery_directory']) / result['delivery_folder'] / 'cards.md').read_text()
+    assert 'Ratio of the class median signal to the reference median' in card
+
+    refused = ws.compose(measures=['signal_by_compartment'], external_sets=external,
+                         params=dict(single_reference, signal_class_baseline='reference_class'), plan_only=True)
+    assert refused['status'] == 'needs_input'
+    assert any(error['where'] == 'params.signal_class_baseline' and 'reference_all' in error.get('hint', '')
+               for error in refused['errors'])
+
+    # An explicit null opts out even when a single condition could supply a baseline.
+    opt_out = ws.compose(measures=['signal_by_compartment'], external_sets=external,
+                         params=dict(single_reference, signal_sets=['query'], signal_class_baseline='reference_all',
+                                     signal_reference_condition=None),
+                         plan_only=True)
+    assert opt_out['status'] == 'completed', opt_out.get('errors')
+    reference = next(p for p in opt_out['how']['params'] if p['name'] == 'signal_reference_condition')
+    assert (reference['value'], reference['from']) == (None, 'caller')
+
+    # With no signal reference or shared reference, infer from the selected track.
+    inferred = ws.compose(measures=['signal_by_compartment'], external_sets=external,
+                          params=dict(single_reference, signal_sets=['query'], signal_class_baseline='reference_all',
+                                      reference_condition=None),
+                          plan_only=True)
+    assert inferred['status'] == 'completed', inferred.get('errors')
+    reference = next(p for p in inferred['how']['params'] if p['name'] == 'signal_reference_condition')
+    assert (reference['value'], reference['from']) == ('Treatment', 'data')
+    result = ws.run_plan(inferred['plan_id'])
+    assert result['status'] == 'completed', result.get('errors') or result.get('failed_steps')
+    path = Path(result['delivery_folder']) / 'class_comparison' / 'signal_by_interval_class.tsv'
+    single = pd.read_csv(path, sep='\t').set_index('class_a')
+    assert set(single.reference_condition) == {'Treatment'}
+    np.testing.assert_allclose(single.reference_median, 10)
+    np.testing.assert_allclose(single.loc[['A1', 'B1', 'B2'], 'median_ratio'], [0.4, 0.4, 1.2])
+    receipt = pd.read_csv(path.with_name('parameters.tsv'), sep='\t')
+    receipt = receipt[~receipt.step.str.contains('genome_median')].set_index('param')      # the genome-median step beside has its own rows
+    assert receipt.loc['reference_condition', 'value'] == 'Treatment'

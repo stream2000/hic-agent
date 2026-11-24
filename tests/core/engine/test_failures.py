@@ -1,12 +1,15 @@
 """C-EXEC-3: failures. An engine fault is told apart from an input the caller can change; a fault in one quantity leaves
-the independent ones delivered (partial); an input error stops the run; a failed operator keeps its upstream and reuses on
-retry. Statuses, error fields, steps and delivered outputs are asserted, not the wording of hints."""
+the independent ones delivered (partial); an operator refusal also leaves independent work running. Finished jobs stay
+reusable. Statuses, error fields, steps and delivered outputs are asserted, not the wording of hints."""
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
 
 from hicagent import failure
-from tests.helpers.executor import compiled, execute, step
+from hicagent.api import public_receipt
+from hicagent.mcp_server import wire
+from tests.helpers.executor import HeldJobs, compiled, execute, executor, step
 
 
 def test_a_failed_operator_keeps_its_upstream_and_a_retry_reuses_it(setup):
@@ -14,10 +17,42 @@ def test_a_failed_operator_keeps_its_upstream_and_a_retry_reuses_it(setup):
     failed = execute(setup, plan)
     assert failed["status"] == "failed" and "deliberate operator failure" in failed["errors"][0]["what"]
     assert failed["steps"][1]["status"] == "failed"
-    assert setup[1].get(failed["steps"][0]["outputs"][0])
+    upstream = setup[1].get(failed["steps"][0]["outputs"][0])
+    assert not failed["checks"]
+    assert upstream["label"]["checks"] != "all_passed"
     plan["steps"][1]["params"] = {}
     retry = execute(setup, plan)
     assert retry["status"] == "completed" and retry["steps"][0]["reused_from"] == failed["run_id"]
+
+
+def test_completed_job_scratch_is_removed_while_a_second_job_runs_and_the_run_scratch_at_its_end(setup, monkeypatch):
+    held = HeldJobs(monkeypatch, executor)
+    submit = held.submit
+    paths = {}
+
+    def submit_with_scratch(job):
+        tmp = Path(job.context["tmp"])
+        marker = tmp / "operator.log"
+        marker.write_text(tmp.name)
+        paths[tmp.name] = marker
+        return submit(job)
+
+    monkeypatch.setattr(held, "submit", submit_with_scratch)
+    snapshots = []
+
+    def during_execution(receipt):
+        if any(row["id"] == "first" and row["status"] == "completed" for row in receipt["steps"]):
+            if any(job["step"] == "second" for job in receipt["progress"].get("running", [])):
+                snapshots.append((paths["first-0"].parent.exists(), paths["second-0"].is_file()))
+
+    plan = compiled([step(), step("second", params={"fail": True})])
+    result = execute(setup, plan, on_update=during_execution)
+
+    assert snapshots == [(False, True)]
+    assert result["status"] == "failed"
+    completed = next(row for row in result["steps"] if row["id"] == "first")
+    assert setup[1].resolve(completed["outputs"][0]).path.read_text() == "A"
+    assert not paths["second-0"].exists()          # the run's scratch is removed when execution ends
 
 
 def test_a_failed_job_is_on_the_receipt_while_the_other_job_still_runs_and_that_job_is_kept(setup):
@@ -29,7 +64,10 @@ def test_a_failed_job_is_on_the_receipt_while_the_other_job_still_runs_and_that_
     def on_failure():
         seen["receipt"] = setup[1].read_receipt(next(iter(setup[1].updates))["run_id"])
         signal.touch()
-    plan = compiled([step("failed", params={"fail": True}), step("slow", params={"wait_for": str(signal), "value": "slow"}),
+    failed = step("failed", params={"fault": True})
+    failed.pop("operator")
+    failed["script"] = str(setup[0].root / "operator.py")
+    plan = compiled([failed, step("slow", params={"wait_for": str(signal), "value": "slow"}),
                      step("downstream", "failed"), step("later", "slow")])
     result = execute(setup, plan, on_failure=on_failure)
     early = seen["receipt"]
@@ -45,9 +83,9 @@ def test_a_failure_in_one_branch_records_the_finished_branch_its_progress_and_it
     sibling = step("sibling", params={"value": "sibling"})
     sibling["spec"]["report"] = ["n"]
     result = execute(setup, compiled([failed, sibling, step("downstream", "failed")]))
-    assert result["status"] == "failed"
+    assert result["status"] == "failed"  # the sibling is an intermediate, and the only declared output was skipped
     assert {row["id"]: row["status"] for row in result["steps"]} == {"failed": "failed", "sibling": "completed"}
-    assert {k: result["progress"][k] for k in ("steps_done", "steps_total")} == {"steps_done": 1, "steps_total": 3}
+    assert result["progress"] == {"steps_done": 3, "steps_total": 3}
     assert result["values"] == [{"step": "sibling", "job": 0, "stats": {"n": 1}}]
     done = next(row for row in result["steps"] if row["id"] == "sibling")
     assert setup[1].reuse(done["reuse_key"])["objects"] == done["outputs"]
@@ -135,7 +173,8 @@ def test_a_fault_of_the_code_names_its_quantity_and_the_call_without_it_and_an_i
     plan["steps"][1]["params"] = {"fail": True, "result_key": "loop_count_change"}   # the same place, an error of the input
     result = execute(setup, plan)
     [error] = result["errors"]
-    assert result["status"] == "failed" and "ValueError" in error["what"] and "fault" not in error and not result.get("failed_steps")
+    assert result["status"] == "partial" and "ValueError" in error["what"] and "fault" not in error
+    assert error["measures"] == ["loop_count_change"] and "params" in error
 
 
 def test_an_internal_fault_in_one_step_leaves_the_independent_steps_and_the_run_is_partial(setup):
@@ -151,11 +190,27 @@ def test_an_internal_fault_in_one_step_leaves_the_independent_steps_and_the_run_
     assert [row["name"] for row in result["outputs"]] == ["good"]          # what finished is a result
 
 
-def test_an_input_error_still_stops_the_whole_run_where_a_fault_would_not(setup):
+def test_an_operator_error_skips_its_readers_and_a_retry_reuses_the_independent_branch(setup, monkeypatch):
+    monkeypatch.setenv("HICAGENT_MAX_JOBS", "1")
     plan = fault_plan()
     plan["steps"][1]["params"] = {"fail": True, "result_key": "loop_count_change"}
+    for job in plan["steps"][2:4]:
+        job["params"] = {"value": job["id"]}
     result = execute(setup, plan)
-    assert result["status"] == "failed" and result["failed_steps"] == []
+
+    assert result["status"] == "partial"
+    assert [row["name"] for row in result["outputs"]] == ["good"]
+    [failed] = result["failed_steps"]
+    assert failed["step"] == "fault" and failed["left_out"] == ["later", "latest"]
+    assert "ValueError: deliberate operator failure" in failed["error"]
+    assert not {"later", "latest"} & {job["id"] for job in result["steps"]}
+
+    plan["steps"][1]["params"].pop("fail")
+    retry = execute(setup, plan)
+    assert retry["status"] == "completed" and {row["name"] for row in retry["outputs"]} == {"good", "bad"}
+    assert {job["id"]: job["reused_from"] for job in retry["steps"]} == {
+        "upstream": result["run_id"], "sibling": result["run_id"], "fault": None, "later": None, "latest": None,
+    }
 
 
 def test_a_fault_in_one_job_of_a_for_each_step_fails_the_step_and_the_rest_goes_on(setup):
@@ -169,3 +224,63 @@ def test_a_fault_in_one_job_of_a_for_each_step_fails_the_step_and_the_rest_goes_
     rows = {(row["id"], row["job"]): row["status"] for row in result["steps"]}
     assert rows[("fault", 0)] == "completed" and rows[("fault", 1)] == "failed"
     assert rows[("sibling", 0)] == rows[("sibling", 1)] == "completed"
+
+
+def test_failed_step_points_to_its_completed_input_without_naming_unrelated_outputs(setup):
+    plan = compiled([step(), step("unrelated", params={"value": "other"}),
+                     step("second", "first", {"fail": True})])
+    receipt = execute(setup, plan)
+    page = wire(public_receipt(receipt)).content[0].text
+    [line] = [line for line in page.splitlines() if 'describe(names=["script"])' in line]
+    jobs = {job["id"]: job for job in receipt["steps"]}
+    assert jobs["first"]["outputs"][0] in line
+    assert all(oid not in line for oid in jobs["unrelated"]["outputs"])
+
+
+def test_a_failed_required_list_member_blocks_the_whole_input_and_a_without_slot_can_run(setup):
+    first = step("first", params={"fail": True})
+    second = step("second", params={"fail_sample": "A"})
+    good = step("good", params={"value": "good"})
+    required = step("required", ["first.out", "good.out", "second.out"])
+    fallback = step("fallback", ["first.out", "good.out"])
+    fallback["without"] = {"items": ["optional_input"]}
+    result = execute(setup, compiled([first, second, good, required, step("downstream", "required.out"), fallback]))
+    assert result["status"] == "partial"
+    assert {row["step"]: row["left_out"] for row in result["failed_steps"]} == {
+        "first": ["required", "downstream"],
+        "second": ["required", "downstream"],
+    }
+    fallback_job = next(row for row in result["steps"] if row["id"] == "fallback")
+    good_job = next(row for row in result["steps"] if row["id"] == "good")
+    assert result["outputs"][0]["object_id"] in fallback_job["outputs"]
+    assert fallback_job["inputs"]["items"] == good_job["outputs"]
+
+
+def test_a_cancelled_job_stops_the_run_before_any_independent_pending_work(setup, monkeypatch):
+    monkeypatch.setenv("HICAGENT_MAX_JOBS", "1")
+    runner = HeldJobs(monkeypatch, executor)
+
+    def cancel(job):
+        future = Future()
+        future.cancel()
+        return future
+
+    monkeypatch.setattr(runner, "submit", cancel)
+    monkeypatch.setattr(executor, "wait", lambda futures, **kwargs: (set(futures), set()))
+    result = execute(setup, compiled([step("first"), step("downstream", "first"), step("independent")]))
+    assert result["status"] == "failed" and "CancelledError" in result["errors"][0]["what"]
+    assert result["errors"][0]["where"] == "steps.first"
+    assert not (result["failed_steps"] or result["outputs"] or result["steps"])
+
+
+def test_same_key_failure_records_each_blocked_branch(setup):
+    first = step("first", params={"fail": True})
+    twin = step("twin", params={"fail": True})
+    good = step("good", params={"value": "good"})
+    result = execute(setup, compiled([first, twin, step("after_twin", "twin.out"), good]))
+
+    assert result["status"] == "partial"
+    failures = {row["step"]: row for row in result["failed_steps"]}
+    assert failures["twin"]["error"] == failures["first"]["error"]
+    assert failures["twin"]["left_out"] == ["after_twin"]
+    assert {row["id"] for row in result["steps"]} == {"first", "twin", "good"}

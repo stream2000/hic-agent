@@ -1,16 +1,20 @@
 """Mock library and store for executor tests: a toy operator that copies, waits, fails or faults on request."""
 
 
+from concurrent.futures import Future
+from contextlib import nullcontext
 from copy import deepcopy
 import importlib.util
 import json
 import os
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 from hicagent.library.load import Operator
+from hicagent.step import run_step
 
 
 SOURCE = Path(__file__).parents[2] / "src/hicagent/executor.py"
@@ -18,6 +22,33 @@ module_spec = importlib.util.spec_from_file_location("executor_v2_under_test", S
 executor = importlib.util.module_from_spec(module_spec)
 sys.modules[module_spec.name] = executor
 module_spec.loader.exec_module(executor)
+
+
+class HeldJobs:
+    """Keep every submitted job active until the scheduler asks for a completion."""
+
+    def __init__(self, monkeypatch, engine):
+        self.running = {}
+        self.starts = []
+        monkeypatch.setattr(engine, "make_runner", lambda *args, **kwargs: nullcontext(self))
+        monkeypatch.setattr(engine, "wait", self.finish_one)
+
+    def submit(self, job):
+        future = Future()
+        self.starts.append((job, tuple(self.running.values())))
+        self.running[future] = job
+        return future
+
+    def finish_one(self, futures, **kwargs):
+        # Finish the oldest job first so a queued descendant can use the freed cores.
+        future = next(iter(self.running))
+        result = run_step(self.running.pop(future))
+        future.set_result(result.timed(time.monotonic()))
+        return {future}, set(futures) - {future}
+
+    @property
+    def peak(self):
+        return max(1 + len(active) for _, active in self.starts)
 
 
 class Store:
@@ -92,6 +123,12 @@ def run(ctx, inputs, params):
     objects = [obj for group in inputs.values() for obj in group]
     if params.get("fail") or any(obj.facts.get("sample") == params.get("fail_sample", "") for obj in objects):
         raise ValueError("deliberate operator failure")
+    if params.get("input_file"):
+        class InputFileError(ValueError):
+            input_file = True
+        raise InputFileError("matrix.mtx is corrupt: a NUL byte at line 3")
+    if params.get("missing_input"):
+        raise FileNotFoundError(2, "No such file or directory", str(objects[0].path))
     if params.get("fault") or any(obj.facts.get("sample") == params.get("fault_sample", "") for obj in objects):
         # a fact the operator expects on its input and the input does not carry: the code's fault, not the caller's
         raise KeyError("reference")
@@ -115,6 +152,8 @@ def run(ctx, inputs, params):
 def setup(tmp_path, monkeypatch):
     monkeypatch.setenv("HICAGENT_SCRATCH", str(tmp_path / "scratch"))
     monkeypatch.setenv("HICAGENT_MAX_PROCS", "2")
+    # Keep two slots for tests that exercise overlapping jobs and early failure.
+    monkeypatch.setenv("HICAGENT_MAX_JOBS", "2")
     path = tmp_path / "operator.py"
     path.write_text(OPERATOR)
     run = executor._load_run(path)
@@ -138,7 +177,7 @@ def setup(tmp_path, monkeypatch):
 
 def step(name="first", ref="initial", params=None, each=False):
     return {"id": name, "operator": "copy", "in": {"items": ref}, "params": params or {},
-            "for_each": ref if each else None, "version": "source-1", "spec": {
+            "for_each": ref if each else None, "version": "source-1", "code": "code-1", "runtime": "runtime-1", "spec": {
                 "inputs": {"items": {"type": "toy"}},
                 "outputs": {"out": {"type": "toy", "identity": {"reference": "inherit", "binning": "inherit"}}},
                 "reads_facts": {"items": ["sample", "condition", "replicate", "reference", "binning"]}}}

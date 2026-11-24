@@ -8,8 +8,8 @@ its directory. The engine names no set and keeps no table of shared files:
 
 - Which sets: the ones configured (`asset_sets:`), closed over `requires` and ordered so every set comes after the sets
   it requires (ties keep the listed order); with none configured, the repository's sets that require nothing.
-- Tool roles: the manifest entries the engine calls (`ROLES`: the image environment, the composer, cards, the find
-  page, the listing) are each declared by at most one enabled set; `environment` by exactly one. Whichever set that
+- Tool roles: the manifest entries the engine calls (`ROLES`: the image environment, the build-time checker, the composition, cards, the find
+  page, the listing, the rules directory) are each declared by at most one enabled set; `environment` by exactly one. Whichever set that
   is, is the base; nothing else distinguishes it.
 - Scope: a name a set uses (operator, check, include, measure, type, image, helper file, vocabulary parameter) resolves
   in the set itself or in a set it requires, never in another one (`check_scope`).
@@ -40,7 +40,7 @@ MANIFEST = 'assetset.yaml'
 LIBRARY_FILE = 'library.json'
 # The manifest entries the engine uses (tool roles): files of the set that declares them, except
 # execution_environment, which names an image.
-ROLES = ('environment', 'execution_environment', 'composer', 'cards', 'response', 'listing')
+ROLES = ('environment', 'execution_environment', 'build', 'composition', 'cards', 'response', 'listing', 'rules', 'quality')
 REQUIRED_ROLES = ('environment',)
 
 
@@ -386,6 +386,8 @@ def references(s):
                     out.append(('images', image, where))
             for kind in [*_port_types(spec.get('inputs')), *_port_types(spec.get('outputs'))]:
                 out.append(('types', kind, where))
+    for path in sorted((root / 'costs').glob('*.yaml')):    # observations a set adds to the cost of an operator it requires
+        out.append(('operator', path.stem, path.relative_to(root).as_posix()))
     for path in sorted((root / 'measures').glob('*.yaml')):
         rel, m = path.relative_to(root).as_posix(), _yaml(path)
         for f in [m.get('fragment'), *[o.get('fragment') for o in m.get('secondary_outputs') or []],

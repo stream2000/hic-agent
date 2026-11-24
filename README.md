@@ -116,7 +116,7 @@ to store results outside the checkout at a location of your choice.
 - [Engine overview](docs/method/engine-overview.md)
 - [Writing assets](docs/guides/assets/checklist.md)
 - [Library catalogue](docs/queries/index.md)
-- [Evaluation](docs/evaluation/index.md)
+- [Evaluation](docs/evaluation/index.md), starting with [how we score](docs/evaluation/scoring.md)
 - [Field-level reference](docs/reference/index.md)
 
 The HiCAgent code is licensed under Apache-2.0. See [LICENSE](LICENSE) and

@@ -90,7 +90,32 @@ def attach_rows(tables):
         remaining -= len(text)
 
 
-def _used_methods(steps, jobs):
+def method_sentence(spec, params):
+    """Use the first matching parameter description in declaration order."""
+    for name, declaration in spec.get('params', {}).items():
+        if name not in params or not isinstance(declaration, dict):
+            continue
+        value = params[name]
+        descriptions = declaration.get('does_by_value', ())
+        if isinstance(descriptions, dict):
+            descriptions = descriptions.items()
+        for choice, sentence in descriptions:
+            if value == choice and isinstance(value, bool) == isinstance(choice, bool):
+                return sentence
+    return spec.get('does')
+
+
+def job_method_sentence(spec, job):
+    """Describe a completed job using the values it used."""
+    params = job.get('params', {})
+    if job.get('effective_params') or job.get('unused_params'):
+        params = {**params, **job.get('effective_params', {})}
+        for name in job.get('unused_params', {}):
+            params.pop(name, None)
+    return method_sentence(spec, params)
+
+
+def _used_methods(steps, jobs, *, by_sentence=False):
     """Collect registered operators actually completed, including reused jobs."""
     specs = {step['id']: step for step in steps if 'operator' in step or step.get('method')}
     used = {}
@@ -100,7 +125,9 @@ def _used_methods(steps, jobs):
         step = specs[job['id']]
         name = step.get('operator', step['id'])
         spec = step['spec'] if 'operator' in step else {**step['method'], 'params': step.get('parameters', {})}
-        entry = used.setdefault(name, {'spec': spec, 'params': []})
+        sentence = job_method_sentence(spec, job) if by_sentence else None
+        key = (name, sentence) if by_sentence else name
+        entry = used.setdefault(key, {'spec': spec, 'params': []})
         params = job['params']
         if params not in entry['params']:
             entry['params'].append(params)
@@ -136,16 +163,18 @@ def library_settings(steps, jobs):
 
 def method_cards(steps, jobs):
     """Full registered definitions and resolved parameters for methods.json."""
-    used = _used_methods(steps, jobs)
+    used = _used_methods(steps, jobs, by_sentence=True)
     settings = library_settings(steps, jobs)
     cards = []
     compact = lambda v: json.dumps(v, ensure_ascii=False, separators=(',', ':'))
-    for name, entry in used.items():
+    for (name, sentence), entry in used.items():
         spec = entry['spec']
         reference = spec.get('reference', {})
         source = {k: reference[k] for k in ('source', 'script', 'lines', 'same', 'differs', 'basis') if k in reference}
         library = [value + ': ' + reason for (operator, value, reason) in settings if operator == name]
-        cards.append(f"{name}: {spec.get('does', 'the registration states no definition, direction, unit or handling of missing values')} actual_params={compact(entry['params'])}\n"
+        if sentence is None:
+            sentence = 'the registration states no definition, direction, unit or handling of missing values'
+        cards.append(f"{name}: {sentence} actual_params={compact(entry['params'])}\n"
                      + (f"library_settings={compact(library)}\n" if library else '')
                      + f"reference={compact(source)}")
     return cards

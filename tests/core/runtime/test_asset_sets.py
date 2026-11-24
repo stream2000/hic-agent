@@ -214,13 +214,13 @@ def test_registration_refuses_a_broken_library_and_activates_nothing(repo, tmp_p
 
 
 def test_shipped_core_alone_and_with_lab(tmp_path):
-    """The shipped repository: core alone holds no lab asset and no question; core + lab has the six questions."""
+    """The shipped repository: core alone holds no lab asset and no question; core + lab has the seven questions (E4: the replicate vote has its own)."""
     core = load(assemble_sources(ROOT / 'assets', [str(SYNTH)], tmp_path / 'core'))
     both = load(assemble_sources(ROOT / 'assets', ['lab', str(SYNTH)], tmp_path / 'both'))
     assert core.requests() == []
     assert not {n for n in core.operators if n.startswith(('reference_drf', 'boundary_multifactor', 'compartment_domain'))}
     assert {'factor_comparison', 'recovery_status'} <= set(both.operators) - set(core.operators)
-    assert len(both.requests()) == 6
+    assert len(both.requests()) == 7
     shared = set(core.operators) & set(both.operators)
     assert all(core.operators[n].version == both.operators[n].version for n in shared)
     assert [e['name'] for e in both.sets] == ['core', 'lab', 'synth']

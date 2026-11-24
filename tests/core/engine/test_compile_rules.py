@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 from hicagent import checks
-from hicagent.compiler import compile_query, reuse_key
+from hicagent.compiler import bind_inputs, compile_query, reuse_key
 from hicagent.library import load
 from hicagent.schema import sha256_json
 from tests.helpers.engine import env, operator, toy_workspace
@@ -83,6 +83,28 @@ def test_include_foreach_and_parameter_priority(env):
     assert result["how"]["steps"]["total"] == 6  # 3 score + 1 ref score + 1 ref call + compare
     assert result["how"]["samples"]["matrices"] == ["c1", "c2", "k1"]
     assert len(dataset.statted) == 1
+
+
+def test_bare_multi_output_step_binds_the_track_and_walks_its_objects(env):
+    library, dataset, store, _ = env
+    library.operators["score"].spec["outputs"]["summary"] = {"type": "delta"}
+    query = deepcopy(library.queries["small"])
+    query["name"] = "bare-multi-output"
+    query["outputs"]["track"] = {"type": "track", "from": "score"}
+    query["outputs"]["summary"] = {"type": "delta", "from": "score.summary"}
+    result = compile_query(library, dataset, store, query, provide={"matrices": ["mat-c1", "mat-c2"]})
+    assert not result["errors"] and not result["needs"]
+    score, call = result["steps"]
+    assert result["outputs"]["track"]["from"] == "score.track"
+    assert result["outputs"]["summary"]["from"] == "score.summary"
+    assert call["for_each"] == "score.track"
+    assert result["how"]["steps"]["total"] == 4
+    bindings = {
+        "score": ["track-c1", "summary-c1", "track-c2", "summary-c2"],
+        "score.track": ["track-c1", "track-c2"],
+        "score.summary": ["summary-c1", "summary-c2"],
+    }
+    assert bind_inputs(call, bindings, store, each="track-c2") == {"track": ["track-c2"]}
 
 
 def test_unique_suggestion_and_pending_values(env):
@@ -374,7 +396,7 @@ def test_foreach_matching_uses_only_the_current_sample_and_union_slots(env):
                 'reference': ['bnd-control']}
     c1 = bind_inputs(step, bindings, store, 'mat-c1')
     assert c1 == {'matrix': ['mat-c1'], 'track': ['track-c1'], 'reference': ['bnd-control']}
-    step.update(operator='measure', version='source', params={}, spec={'reads_facts': {}})
+    step.update(operator='measure', version='source', code='source', runtime='r', params={}, spec={'reads_facts': {}})
     key = reuse_key(library, store, step, c1)
     bindings['tracks'].append('track-c2')
     assert reuse_key(library, store, step, bind_inputs(step, bindings, store, 'mat-c1')) == key

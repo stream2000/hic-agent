@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from .delivery import directory as delivery_directory
+from .result_rows import job_method_sentence
 
 CARD_LIMIT = 4500
 ANSWER_LIMIT = 14000
@@ -44,13 +45,6 @@ SOURCES = {'caller': 'request', 'confirmed_groups': 'request', 'query': 'templat
 CALL_SOURCES = {'caller': 'caller', 'query': 'template default', 'dataset': 'dataset default',
                 'data': 'derived from the dataset', 'condition_order': 'the conditions of condition_order', 'confirmed_groups': 'derived from the confirmed groups',
                 'unavailable_reference': 'reference not registered, component off'}
-# Contact counts this far apart or more get the template's same-depth switches named. Poisson
-# counting noise per pixel goes as 1/sqrt(depth): at 2x the shallower sample's relative noise is
-# sqrt(2) ~ 1.4 times the deeper one's, the same size as the replicate-noise scale caveats the
-# boundary templates already state.
-DEPTH_RATIO_NOTE = 2
-
-
 def sample_contacts(receipt, store):
     """{sample: contact count} of the registered matrices the completed jobs read (cooler's
     info['sum'] at the analysed resolution, or the summed count column for files written without it);
@@ -85,28 +79,31 @@ def sample_contacts(receipt, store):
 
 
 def depth_lines(receipt, store):
-    """The samples' depths as facts, and, when they differ by DEPTH_RATIO_NOTE or more, which of the
-    template's declared same-depth switches (parameters marked depth_match) were off in this run."""
+    """Input depths, completed draw jobs, and the receipt's choice of main readings."""
     contacts = sample_contacts(receipt, store)
-    if len(contacts) < 2:
-        return []
-    high, low = max(contacts, key=contacts.get), min(contacts, key=contacts.get)
-    ratio = contacts[high] / contacts[low] if contacts[low] else math.inf
-    lines = ['Sample contacts (sum of count in the input matrix): ' + '; '.join(f'{name} {count:,}' for name, count in contacts.items())
-             + f'; max/min = {ratio:.3g}x ({high} / {low})']
-    values = {p['name']: p['value'] for p in receipt['how']['params']}
-    # seeds the plan's depth rule set are not the caller's to turn on: not listed as switches left off
+    lines = []
+    if len(contacts) >= 2:
+        high, low = max(contacts, key=contacts.get), min(contacts, key=contacts.get)
+        ratio = contacts[high] / contacts[low] if contacts[low] else math.inf
+        lines.append('Sample contacts (sum of count in the input matrix): '
+                     + '; '.join(f'{name} {count:,}' for name, count in contacts.items())
+                     + f'; max/min = {ratio:.3g}x ({high} / {low})')
     plan = receipt.get('depth_plan') or {}
-    off = [name for name in receipt.get('depth_switches', []) if not values.get(name) and name not in plan]
-    if not receipt.get('depth_reads'):
-        # a template without verdict cards (written by hand): the plan's decision and what the seeds say, here
-        from .depth_rule import SEEDS_NOTE
-        for param, x in plan.items():
-            lines.append(f"Same depth ({param}): " + (f"ran with seeds {x['seeds']}" if x['seeds'] else 'not computed')
-                         + f": {x['why']}." + (f' {SEEDS_NOTE}.' if len(x['seeds']) > 1 else ''))
-    if ratio >= DEPTH_RATIO_NOTE and off:
-        lines.append(f'Depths differ by {DEPTH_RATIO_NOTE}x or more; the switches of this template that compare at equal depth: '
-                     + ', '.join(f'{name} (this run {_literal(values.get(name))}, off)' for name in off))
+    reads = receipt.get('depth_reads') or {}
+    matched = [name for name, read in reads.items() if read['branch'] == 'depth']
+    if plan or matched:
+        seeds = sorted({job['params']['seed'] for job in receipt.get('steps') or []
+                        if job.get('operator') == 'downsample_matrix' and job['status'] == 'completed'
+                        and job.get('params', {}).get('seed') is not None})
+        if seeds:
+            lines.append(f'Same-depth draw jobs completed for seeds {seeds}.')
+        elif matched or any(entry['seeds'] for entry in plan.values()):
+            lines.append('No planned same-depth draw jobs completed.')
+        if matched:
+            lines.append('The plan selected matched-depth readings for ' + ', '.join(matched) + '.')
+        if not reads:
+            for param, entry in plan.items():
+                lines.append(f"Same-depth plan ({param}): {entry['why']}.")
     return lines
 
 
@@ -155,43 +152,69 @@ def headline_lines(receipt, destination, products):
         declared = declaration(receipt, products[name].get('operator'), columns)
         if not declared or not declared['columns']:
             continue
-        all_rows = table(path)[1]
-        lines.append(headline_line(name, columns, all_rows, declared))
-        if declared['rows'].get('branch') not in (None, 'depth') and any(row.get('branch') == 'depth' for row in all_rows):
-            lines.append(headline_line(name, columns, all_rows,
+        depth = set()
+
+        def branch(row):
+            if row.get('branch') == 'depth':
+                depth.add(True)
+        lines.append(headline_line(name, columns, lambda: stream(path), declared, branch))
+        if declared['rows'].get('branch') not in (None, 'depth') and depth:
+            lines.append(headline_line(name, columns, lambda: stream(path),
                                        dict(declared, rows=dict(declared['rows'], branch='depth'), note=None)))
     return lines
 
 
-def headline_line(name, columns, all_rows, declared):
-    """One headline line: the table's main rows under `declared` and its headline columns."""
-    rows, clause = main_filter(all_rows, dict(declared, columns=[]))
-    # The note explaining other branches stays on the table card; the citation keeps only the filter.
-    where = clause.removeprefix('main rows ').replace(f" ({declared.get('note')})", '') if clause else ''
+class _Again:
+    """An iterable that reads its rows afresh each time it is walked (a file read again rather than held)."""
+
+    def __init__(self, make):
+        self.make = make
+
+    def __iter__(self):
+        return iter(self.make())
+
+
+def headline_line(name, columns, source, declared, every=None):
+    """One headline line: the table's main rows under `declared` and its headline columns. source() gives the
+    table's dict rows (main_rows); every(row) sees each row."""
+    seen = {}
+    rows = _Again(lambda: main_rows(source, columns, dict(declared, columns=[]), seen, every))
     wanted = list(declared['columns'])
     # Depth-branch rows: the seeds side by side, one entry per seed.
     if declared['rows'].get('branch') == 'depth' and 'depth_seed' in columns and 'depth_seed' not in wanted:
         wanted.insert(0, 'depth_seed')
-    if not all_rows:
-        return name + ': ' + EMPTY
+    # The note explaining other branches stays on the table card; the citation keeps only the filter.
+    where = lambda: (seen['clause'].removeprefix('main rows ').replace(f" ({declared.get('note')})", '')
+                     if seen['clause'] else '')
     if declared['spread']:
-        return spread_line(name, where, rows, wanted, declared['spread'])
-    measured = [c for c in wanted if any(_number(r[c]) is not None for r in rows)]
+        line = spread_line(name, where, rows, wanted, declared['spread'])
+        return name + ': ' + EMPTY if not seen['total'] else line
     # a row whose numbers are NaN is shown with them (NaN, not left out): it is a result that could not be estimated;
-    # rows with the headline columns blank are rows the columns do not apply to
-    kept = [r for r in rows if any(_number(r[c]) is not None for c in measured)]
-    shown = (['subset'] if 'subset' in columns and len({r['subset'] for r in kept}) > 1 else []) + list(wanted)
+    # rows with the headline columns blank are rows the columns do not apply to. A row with a number in a headline
+    # column makes that column a measured one, so these are the rows with a number in any measured column.
+    kept, count, subsets = [], 0, set()
+    for r in rows:
+        if any(_number(r[c]) is not None for c in wanted):
+            count += 1
+            if count <= TABLE_ROWS:
+                kept.append(r)
+            if 'subset' in columns and len(subsets) < 2:
+                subsets.add(r['subset'])
+    if not seen['total']:
+        return name + ': ' + EMPTY
+    shown = (['subset'] if 'subset' in columns and len(subsets) > 1 else []) + list(wanted)
     # Delivery-relative path and the main-row filter, so the line is a ready citation and the same
     # rows/columns come back from detail(section="table", path=, where=, columns=).
-    return (name + (f' ({where})' if where else '') + ': ' + ' | '.join(shown) + ': ' + '; '.join(
-        ' | '.join(_cell(r[c]) for c in shown) for r in kept[:TABLE_ROWS])
-        + (f'; the other {len(kept) - TABLE_ROWS} rows are in this file' if len(kept) > TABLE_ROWS else ''))
+    return (name + (f' ({where()})' if where() else '') + ': ' + ' | '.join(shown) + ': ' + '; '.join(
+        ' | '.join(_cell(r[c]) for c in shown) for r in kept)
+        + (f'; the other {count - TABLE_ROWS} rows are in this file' if count > TABLE_ROWS else ''))
 
 
 def spread_line(name, where, rows, columns, spread):
     """One headline line of a long table read wide: `spread['values']` of `spread['column']` as columns
     (without `values`: every value of that column, in table order, e.g. the chromosomes of this run),
-    one entry per combination of the other headline columns; the filter is written as detail's where."""
+    one entry per combination of the other headline columns; the filter is written as detail's where
+    (where(): known once the rows are read)."""
     column, value = spread['column'], spread['value']
     values = spread.get('values') or list(dict.fromkeys(row[column] for row in rows))
     index = [c for c in columns if c != value]
@@ -200,7 +223,7 @@ def spread_line(name, where, rows, columns, spread):
         if row[column] in values:
             cells.setdefault(tuple(row[c] for c in index), {})[row[column]] = _cell(row[value])
     shown = [v for v in values if any(v in own for own in cells.values())]
-    where = ', '.join(filter(None, [where, f"{column}={_literal(shown)}" if spread.get('values') else '']))
+    where = ', '.join(filter(None, [where(), f"{column}={_literal(shown)}" if spread.get('values') else '']))
     entries = list(cells.items())
     return (name + (f' ({where})' if where else '') + ': ' + ' | '.join(index + shown) + ': '
             + '; '.join(' | '.join(list(key) + [own.get(v, '') for v in shown]) for key, own in entries[:TABLE_ROWS])
@@ -223,39 +246,87 @@ def main_subsets(values):
     return keep
 
 
-def main_filter(rows, declared):
-    """(main rows, clause) for dict rows under a `declaration`. The clause, e.g. "main rows branch=main,
-    window_bp=500000 (note); main columns a, b", goes right after the row count, before the first FIRST_END,
-    which is what the run reply's first layer shows."""
-    if not declared or not rows:
-        return rows, None
-    kept, shown = rows, []
-    for column, value in declared['rows'].items():
-        if column not in rows[0]:
-            continue
-        # 'first': the first value the column takes; rows where the column is blank (the dimension does
-        # not apply to them, e.g. counts beside retention rows) stay main rows.
-        value = next((row[column] for row in kept if row[column] != ''), '') if value == 'first' else str(value)
-        kept = [row for row in kept if row[column] in (value, '')]
-        shown.append(f'{column}={value}')
-    if declared['rows'] and not shown and 'subset' in rows[0]:
-        keep = main_subsets(list(dict.fromkeys(row['subset'] for row in rows)))
-        kept = [row for row in rows if row['subset'] in keep]
-        shown.append(f"subset={','.join(keep)}")
+def stream(path):
+    """A delivered TSV's rows as dicts, read from disk one at a time. A whole-chromosome map at a fine resolution
+    delivers tables of tens of millions of rows: read whole into a list of dicts, one of them took more than the run's
+    48 GB (Q13 r1, chrX at 25 kb: 38.6 M rows), so the summaries keep only counts and the few rows they print."""
+    with path.open(newline='') as handle:
+        yield from csv.DictReader(handle, delimiter='\t')
+
+
+def fields(path):
+    """A delivered TSV's columns as csv reads them (the header row)."""
+    with path.open(newline='') as handle:
+        return csv.DictReader(handle, delimiter='\t').fieldnames
+
+
+_UNSET = object()
+
+
+def main_rows(source, columns, declared, seen, every=None):
+    """main_filter's main rows, one at a time: source() gives the table's dict rows afresh (a file is read again
+    rather than held; the subset rule reads it twice), columns its header. Once the rows are read, seen has `total`
+    (every row) and `clause` (main_filter's clause). every(row), when given, sees every row, main or not.
+    A `first` value is the first non-blank cell of the rows the earlier filters kept: the same row the list form finds,
+    since a row before it has the column blank, and blank rows stay main rows either way."""
+    filters = [[column, _UNSET if value == 'first' else str(value)]
+               for column, value in (declared['rows'].items() if declared else []) if column in columns]
+    subsets = None
+    if declared and declared['rows'] and not filters and 'subset' in columns:
+        subsets = main_subsets(list(dict.fromkeys(row['subset'] for row in source())))
+    wanted = set(subsets or [])
+    total = 0
+    for row in source():
+        total += 1
+        if every is not None:
+            every(row)
+        main = True
+        for rule in filters:
+            cell = row[rule[0]]
+            # 'first': the first value the column takes; rows where the column is blank (the dimension does
+            # not apply to them, e.g. counts beside retention rows) stay main rows.
+            if rule[1] is _UNSET and cell != '':
+                rule[1] = cell
+            if cell not in (rule[1], ''):
+                main = False
+                break
+        if main and subsets is not None and row['subset'] not in wanted:
+            main = False
+        if main:
+            yield row
+    seen['total'] = total
+    shown = [f"{column}={'' if value is _UNSET else value}" for column, value in filters]
+    if subsets is not None:
+        shown.append(f"subset={','.join(subsets)}")
+    seen['clause'] = _clause(declared, shown) if declared and total else None
+
+
+def _clause(declared, shown):
     parts = []
     if shown:
         parts.append('main rows ' + ', '.join(shown) + (f" ({declared['note']})" if declared.get('note') else ''))
     if declared['columns']:
         parts.append('main columns ' + ', '.join(declared['columns']))
-    return kept, '; '.join(parts) or None
+    return '; '.join(parts) or None
+
+
+def main_filter(rows, declared):
+    """(main rows, clause) for dict rows under a `declaration`. The clause, e.g. "main rows branch=main,
+    window_bp=500000 (note); main columns a, b", goes right after the row count, before the first FIRST_END,
+    which is what the run reply's first layer shows. A table on disk: main_rows, without holding it."""
+    if not declared or not rows:
+        return rows, None
+    seen = {}
+    kept = list(main_rows(lambda: iter(rows), rows[0], declared, seen))
+    return kept, seen['clause']
 
 
 def count_line(total, kept, clause):
     """'N rows; main rows .... M main rows' — the main-result clause before the first FIRST_END (what
-    mcp_server.deliverable_lines shows of a card)."""
+    mcp_server.deliverable_lines shows of a card). kept: the number of main rows."""
     line = row_count(total) + (f' ({EMPTY})' if not total else '')
     if clause:
-        line += f'; {clause}{FIRST_END}' + (f'{len(kept)} main rows' if len(kept) < total else 'every row is a main row')
+        line += f'; {clause}{FIRST_END}' + (f'{kept} main rows' if kept < total else 'every row is a main row')
     return line
 
 
@@ -277,12 +348,13 @@ def _cell(text):
 def table_lines(path, declared):
     """Table, row count with the main-result clause, columns, and the main rows grouped by condition.
     A table without a condition column, or with too many main rows, gives its shape only."""
-    with path.open(newline='') as handle:
-        reader = csv.DictReader(handle, delimiter='\t')
-        columns, rows = reader.fieldnames, list(reader)
-    kept, clause = main_filter(rows, declared)
-    lines = [f"### {path.name}: {count_line(len(rows), kept, clause)}", 'Columns: ' + ', '.join(columns)]
-    if 'condition' not in columns or not kept or len(kept) > MAIN_ROWS:
+    columns, seen, kept, count = fields(path), {}, [], 0
+    for row in main_rows(lambda: stream(path), columns, declared, seen):
+        count += 1
+        if count <= MAIN_ROWS:   # more than these give the shape only
+            kept.append(row)
+    lines = [f"### {path.name}: {count_line(seen['total'], count, seen['clause'])}", 'Columns: ' + ', '.join(columns)]
+    if 'condition' not in columns or not count or count > MAIN_ROWS:
         return lines
     same = [c for c in columns if c != 'condition' and len({row[c] for row in kept}) == 1]
     if same and len(kept) > 1:
@@ -354,14 +426,27 @@ def _source(step, name, value, called):
 
 
 def step_bin_size(job, store):
-    """The resolution (bp) a job worked at: its own bin_size parameter, else the bin size its input
-    objects record (binning fact); a sorted list when the inputs differ, None when none is binned."""
+    """The resolution(s) a job read, falling back to its bin_size parameter and then input binning."""
+    reported = job.get('read_bin_size')
+    if isinstance(reported, dict) and reported:
+        return dict(sorted(reported.items()))
+    if reported:
+        return reported
     if isinstance(job['params'].get('bin_size'), int):
         return job['params']['bin_size']
     # A position set the engine derived (e.g. fixed loops for a depth draw) records binning with value None.
     sizes = {(store.get(oid).get('facts', {}).get('binning', {}).get('value') or {}).get('bin_size')
              for ids in job['inputs'].values() for oid in ids} - {None}
     return sizes.pop() if len(sizes) == 1 else sorted(sizes) or None
+
+
+def _bins_to_bp(value, size):
+    """Scale a bin count while keeping the reported resolution labels."""
+    if isinstance(size, dict):
+        return {sample: _bins_to_bp(value, read) for sample, read in size.items()}
+    if isinstance(size, list):
+        return [value * read for read in size]
+    return value * size
 
 
 def position_sources(receipt, store):
@@ -440,8 +525,9 @@ def parameter_rows(receipt, jobs, store):
                     source = _source(steps[sid], name, value, called)
                 values.setdefault((name, source), []).append((label(job), value))
                 # A parameter counted in bins also in bp, at this step's resolution.
-                if declared.get(name, {}).get('unit') == 'bins' and isinstance(value, int) and isinstance(size, int):
-                    values.setdefault((name + '_bp', 'computed'), []).append((label(job), value * size))
+                if (declared.get(name, {}).get('unit') == 'bins' and isinstance(value, int)
+                        and (isinstance(size, int) or job.get('read_bin_size'))):
+                    values.setdefault((name + '_bp', 'computed'), []).append((label(job), _bins_to_bp(value, size)))
             for name, value in job.get('settings', {}).items():
                 values.setdefault((name, 'computed'), []).append((label(job), value))
             weight = job['params'].get('weight')
@@ -477,6 +563,16 @@ def parameters_table(rows):
     return 'step\tparam\tvalue\tsource\n' + ''.join('\t'.join(map(clean, row)) + '\n' for row in rows)
 
 
+def summary_line(store, object_id):
+    """The sentence an empty summary carries (measure_summary's fact `summary_line`: "no summary: none of <tables> was delivered"),
+    or None for an object without one."""
+    try:
+        facts = store.get(object_id).get('facts') or {}
+    except (FileNotFoundError, TypeError):
+        return None
+    return (facts.get('summary_line') or {}).get('value')
+
+
 def directory_readme(receipt, destination, products, rows):
     """README of one step directory: its tables and columns, main rows by condition, and the
     complete actual parameters of the steps that wrote it. Run-wide facts are in the run README."""
@@ -505,11 +601,21 @@ def directory_readme(receipt, destination, products, rows):
         step = steps[job['id']]
         verb = step.get('operator', step.get('script', 'script'))
         spec = step.get('spec', {}) if 'operator' in step else step.get('method', {})
-        verbs.setdefault(verb, dict(does=spec.get('does') or spec.get('method') or NO_METHOD, steps=[]))
-        verbs[verb]['steps'].append(job['id'])
-    for verb, entry in verbs.items():
-        lines.append(f"**{verb}**: {entry['does']}")
-        ids = list(dict.fromkeys(entry['steps']))
+        sentence = job_method_sentence(spec, job) or spec.get('method') or NO_METHOD
+        verbs.setdefault(verb, []).append((sentence, job))
+    for verb, entries in verbs.items():
+        ids = list(dict.fromkeys(job['id'] for _, job in entries))
+        sentences = {}
+        for sentence, job in entries:
+            sentences.setdefault(sentence, []).append(job)
+        if len(sentences) == 1:
+            lines.append(f"**{verb}**: {next(iter(sentences))}")
+        else:
+            lines.append(f"**{verb}**:")
+            counts = Counter(job['id'] for _, job in entries)
+            for sentence, jobs_for_sentence in sentences.items():
+                labels = [f"{job['id']}[{job['job']}]" if counts[job['id']] > 1 else job['id'] for job in jobs_for_sentence]
+                lines.append(f"- {', '.join(labels)}: {sentence}")
         mine = [row for row in rows if any(row[0] == sid or row[0].startswith(sid + '[') for sid in ids)]
         # Rules fixed in the code are long text: named here, written out in parameters.tsv. Parameters
         # that had no effect are grouped by reason.
@@ -553,6 +659,18 @@ HEADLINE_CHARS = 240     # one answer line per result; the whole card is in card
 LIMITS_SHOWN = 8         # limits on the page; all of them: cards.md and detail(section='limits')
 
 
+# What a job found out about its own run that the run goes on without (receipt dataset_notes, from the job's stats
+# data_notes) and that is a limit of the answer, not a note on the inputs: the loop caller's chromosomes and resolutions
+# that got no normalization vector or no calls (hiccups_loops), and an Arrowhead call with no domains. They begin with the
+# tool that gave up. The asset set's cards read them through hicagent.asset_api.run_stated_limits.
+RUN_STATED_LIMITS = ('Juicer pre ', 'HiCCUPS ', 'Arrowhead ')
+
+
+def run_stated_limits(receipt):
+    """The run's own statements of what it could not do, in the order the jobs said them."""
+    return [note for note in receipt.get('dataset_notes') or [] if str(note).startswith(RUN_STATED_LIMITS)]
+
+
 def _headline(name, head, measures):
     """One answer line of a result from the cards' structured headline (assets' cards() `headlines`: verdict words,
     the index reading, main table, primary)."""
@@ -586,11 +704,14 @@ def run_readme(receipt, destination, store, query, library_root, measures=None):
     was not answered and what to give, how far to trust it, a methods paragraph from registered sentences, what to
     cite with one citable version, the files, and how to redo or change it. Machine records stay beside it.
     query: the template as run; measures: the measure registry ({measure: entry})."""
-    from .not_produced import MODE
+    from .failure import failure_banner
+    from .gap_script import run_gap_hint
+    from .planner.coverage import MODE
     measures = measures or {}
     folder = receipt['delivery_folder']
     title = query.get('title') or receipt['query']['name']
-    out = [f'# {title}', '']
+    banner = failure_banner(receipt)
+    out = ([f'**{banner}**', ''] if banner else []) + [f'# {title}', '']
     out += ['## Your question', receipt.get('question') or query.get('question') or 'Not recorded for this run.', '']
     params = receipt['how']['params']
     values = {p['name']: p['value'] for p in params}
@@ -617,7 +738,8 @@ def run_readme(receipt, destination, store, query, library_root, measures=None):
     # Answer: the verdict cards of the delivered measures, else the tables' declared main rows
     out.append('## Answer')
     cards = ((receipt.get('card_details') or {}).get('headlines') or {})
-    delivered = list(dict.fromkeys(i['measure'] for i in receipt.get('delivers') or [] if i.get('measure')))
+    from .delivers import delivered_measures
+    delivered = delivered_measures(receipt.get('delivers') or [])
     heads = [(m, cards[m]) for m in delivered if m in cards]
     if heads:
         heads.sort(key=lambda h: not h[1].get('primary'))    # the primary results first
@@ -637,29 +759,46 @@ def run_readme(receipt, destination, store, query, library_root, measures=None):
     missing = [c for c in receipt.get('checks') or [] if c.get('check') == 'delivered_tables' and c.get('result') == 'missing'
                and c.get('in_selection', True)]
     give = {row['measure']: row for row in receipt.get('will_not_produce') or []}
-    if missing:
+    from .planner.coverage import readme_lines
+    short = readme_lines(receipt.get('coverage'))
+    if missing or short:
         out.append('## Not answered')
+        out += short + ([''] if short else [])
         grouped = {}
         for row in missing:
             grouped.setdefault(row.get('measure') or row.get('quantity'), []).append(row)
         for measure, rows in grouped.items():
             name = (measures.get(measure) or {}).get('title') or measure
             plan = give.get(measure) or {}
-            # the reason recorded for each table; for one the run has none for, the plan's (will_not_produce)
-            reasons = list(dict.fromkeys(NO_ROWS if r.get('why') == MODE else r.get('why')
-                                         or '; '.join(plan.get('why') or []) or 'not delivered' for r in rows))
+            plan_reason = '; '.join(plan.get('why') or [])
+            recorded = [r.get('why') for r in rows]
+            switch_off = plan.get('kind') == 'switch off'
+            reasons = list(dict.fromkeys(
+                NO_ROWS if why == MODE else why or (
+                    'not delivered' if switch_off or row.get('producer_ran') else plan_reason or 'not delivered')
+                for row, why in zip(rows, recorded)))
             # a table made from tables that came out empty repeats their reason: keep theirs
             root = [r for r in reasons if 'computed from tables made without' not in r]
             reasons = root or reasons
             line = f"**{name}**: not delivered ({'; '.join(r['table'] for r in rows)}): {'; '.join(reasons)}."
-            if reasons != [NO_ROWS]:    # tables empty by the data: nothing to give
-                if plan.get('fix'):
+            # A measure-wide plan can list switches for several sibling outputs. Use switch advice
+            # only when this line's missing tables record a switch as their own cause.
+            at_run = (any(row.get('producer_ran') for row in rows) or
+                      any(str(w).startswith(('unavailable: ', 'failed: ')) or 'failed by an internal fault' in str(w)
+                          for w in recorded if w))
+            switch_reasons = [re.match(r'switch off \(([^)]*)\)', str(why)) for why in recorded]
+            if reasons != [NO_ROWS] and not at_run:
+                if all(switch_reasons):
+                    switches = list(dict.fromkeys(s.strip() for match in switch_reasons
+                                                  for s in match[1].split(',') if s.strip()))
+                    if switches:
+                        line += f" To get it, set {', '.join(switches)} and ask the agent to run again."
+                elif not switch_off and plan.get('fix'):
                     line += f" To get it: {plan['fix']}."
-                elif plan.get('give'):
-                    verb = 'set' if plan.get('kind') == 'switch off' else 'give'
-                    line += (f" To get it, {verb} {', '.join(plan['give'])} and ask the agent to run again"
+                elif not switch_off and plan.get('give'):
+                    line += (f" To get it, give {', '.join(plan['give'])} and ask the agent to run again"
                              + ('; the results above do not change.' if plan.get('unchanged') else '.'))
-            out += [line, '']
+            out += [line, run_gap_hint(receipt), '']
 
     # How far to trust it
     out.append('## How far to trust it')
@@ -667,7 +806,8 @@ def run_readme(receipt, destination, store, query, library_root, measures=None):
     if counts:
         out.append('Checks on the inputs and steps: ' + ', '.join(f'{n} {k}' for k, n in sorted(counts.items())) + '.')
         out += list(dict.fromkeys(f"- {c['check']}: {c['result']}; {c.get('line') or 'no reason recorded'}"
-                                  for c in receipt['checks'] if c['result'] != 'pass' and c.get('check') != 'delivered_tables'))
+                                  for c in receipt['checks'] if (c['result'] != 'pass' or c.get('summary'))
+                                  and c.get('check') != 'delivered_tables'))
     else:
         out.append('No checks were recorded for this run; nothing is taken as passed.')
     out += [f"- {c['component']}: not run; {c['reason']}" for c in receipt.get('unavailable_components', [])]
@@ -681,16 +821,22 @@ def run_readme(receipt, destination, store, query, library_root, measures=None):
         if rest:
             out.append(f"- {rest} more (some hold only under other settings): cards.md, or ask the agent for "
                        f"detail(run_id={receipt['run_id']!r}, section='limits').")
+    stated = run_stated_limits(receipt)
+    if stated:
+        out += ['', 'Stated by this run (what it could not do on this data):', *('- ' + note for note in stated)]
     out.append('')
 
     # Methods: registered sentences, in the order the steps ran
     out.append('## Methods')
-    done = {job['id'] for job in receipt['steps'] if job['status'] == 'completed'}
+    done = {}
+    for job in receipt['steps']:
+        if job['status'] == 'completed':
+            done.setdefault(job['id'], []).append(job)
     sentences = []
     for step in receipt['expanded']:
-        if step['id'] in done:
-            spec = step.get('spec', {}) if 'operator' in step else step.get('method', {})
-            sentence = first_sentence(spec.get('does') or spec.get('method') or '').strip()
+        spec = step.get('spec', {}) if 'operator' in step else step.get('method', {})
+        for job in done.get(step['id'], ()):
+            sentence = first_sentence(job_method_sentence(spec, job) or spec.get('method') or '').strip()
             if sentence and sentence not in sentences:
                 sentences.append(sentence if sentence.endswith('.') else sentence + '.')
     says = [str((measures.get(m) or {}).get('says') or '').strip() for m in delivered]
@@ -732,7 +878,8 @@ def run_readme(receipt, destination, store, query, library_root, measures=None):
     # Files
     out.append('## Files')
     files = (receipt.get('delivery_info') or {}).get('files', {})
-    quantities = {f"{folder}/{i['table']}": i['quantity'] for i in receipt.get('delivers') or [] if i.get('table')}
+    quantities = {name: item['quantity'] for item in receipt.get('delivers') or []
+                  for name in item.get('paths') or [item.get('path') or f"{folder}/{item['table']}"]}
     # the machine records this delivery wrote at its top (a set without cards has no cards.md, a product holding a
     # record's name keeps its file and the record is not written)
     info = receipt.get('delivery_info') or {}
@@ -871,12 +1018,28 @@ def conclusion_map(data):
                                                          for v in data.values())
 
 
+# A metric x value table is listed inline up to this many main rows (any other table up to TABLE_ROWS).
+INLINE_ROWS = 100
+
+
+def _named_card(columns):
+    """Whether a table's columns pick one of card()'s named layouts (SCC pairs, reference range, matrix QC)."""
+    names = set(columns)
+    quality = any(c.endswith('.valid_fraction') and c.split('.')[0].isdigit() and c.split('.')[0] + '.has_weight' in names
+                  for c in columns)
+    return ({'chrom', 'sample_a', 'sample_b', 'scc'} <= names or SCC_COLUMNS <= names or reference_range_table(columns)
+            or ('sample' in names and quality))
+
+
 def card(path, relative, proposal, declared=None):
     # Cards follow a table's columns or a JSON's structure; anything else gets the generic summary.
     limit = CARD_LIMIT
     if path.suffix in ('.tsv', '.parquet'):
         if path.suffix == '.tsv':
-            columns, rows = table(path)
+            # The tables the named cards read are short (pairs, metrics, samples) and are read whole; every other
+            # table gets the generic card, which reads it from disk and keeps only what it prints.
+            columns = fields(path)
+            rows = table(path)[1] if _named_card(columns) else None
         else:
             from .result_rows import table_rows
             columns, values, total = table_rows(path)
@@ -923,19 +1086,35 @@ def card(path, relative, proposal, declared=None):
         else:
             # The verb's main-result declaration goes before the first FIRST_END of the row-count line,
             # the part the run reply's first layer shows; the rows listed are the main ones.
-            total = len(rows)
-            rows, clause = main_filter(rows, declared)
-            count = count_line(total, rows, clause)
-            if len(rows) > TABLE_ROWS and not ('metric' in columns and 'value' in columns and len(rows) <= 100):
+            seen, kept, n = {}, [], 0
+            signal_bins = {'chrom', 'start', 'end', 'signal', 'value'} <= set(columns) and (
+                'covered_bp' in columns or {'reference_pc1', 'pc1'} <= set(columns))
+            covered = 0
+            ranges = {'outside_reference_range', 'condition', 'metric'} <= set(columns)
+            counts, conditions, metrics = Counter(), set(), set()
+            source = (lambda: stream(path)) if rows is None else (lambda: iter(rows))
+            for row in main_rows(source, columns, declared, seen):
+                n += 1
+                if signal_bins and row['value'] and row['value'].lower() not in ('na', 'nan', 'inf', '-inf'):
+                    covered += 1
+                if n <= INLINE_ROWS:
+                    kept.append(row)
+                if ranges:
+                    counts[row['outside_reference_range']] += 1
+                    conditions.add(row['condition'])
+                    metrics.add(row['metric'])
+            count = count_line(seen['total'], n, seen['clause'])
+            if n > TABLE_ROWS and not ('metric' in columns and 'value' in columns and n <= INLINE_ROWS):
                 lines = [count + ', not shown inline' + COLUMNS_MARK + ', '.join(columns) + FIRST_END + 'The full values are in this file.']
             else:
                 separator = '\t' if 'metric' in columns and 'value' in columns else ' | '
                 lines = [count + '; each column header is listed once; values keep the precision of the delivered file' + FIRST_END,
                          separator.join(columns), separator.join(['---'] * len(columns))]
-                lines += [separator.join(row[c] for c in columns) for row in rows]
-            if {'outside_reference_range', 'condition', 'metric'} <= set(columns):
-                counts = Counter(row['outside_reference_range'] for row in rows)
-                lines.append(f"{len({row['condition'] for row in rows})} conditions, {len({row['metric'] for row in rows})} metrics; reference range classes: "
+                lines += [separator.join(row[c] for c in columns) for row in kept]
+            if signal_bins and n:
+                lines[0] = f"Signal coverage {covered / n:.1%} of rows ({covered:,}/{n:,}). " + lines[0]
+            if ranges:
+                lines.append(f"{len(conditions)} conditions, {len(metrics)} metrics; reference range classes: "
                              + ', '.join(f'{key}={counts[key]}' for key in ('above','below','within')) + '.')
     elif path.suffix == '.json':
         data = json.loads(path.read_text())
@@ -1025,7 +1204,7 @@ def attach_delivery_summary(receipt, destination):
     receipt['deliverables'] = cards
     # Completed jobs and their registered metadata are the authority, including reuse.
     from .result_rows import _used_methods, library_settings
-    methods = _used_methods(receipt['expanded'], receipt['steps'])
+    methods = _used_methods(receipt['expanded'], receipt['steps'], by_sentence=True)
     settings = library_settings(receipt['expanded'], receipt['steps'])
     lines = ['Execution checks in the receipt (each kept as pass/mismatch/unchecked; unchecked is never written as passed):']
     checks = Counter((c['check'], c['result'], c.get('line', '')) for c in receipt['checks'])
@@ -1035,16 +1214,17 @@ def attach_delivery_summary(receipt, destination):
         lines.extend(describe(json.loads((destination / validation).read_text()), 'delivery_validation'))
     for record in receipt.get('source_indexes', {}).values():
         lines.extend(f'{mid}: {json.dumps(method, ensure_ascii=False, separators=(",", ":"))}' for mid, method in record['methods'].items())
-    for name, entry in methods.items():
+    for (name, sentence), entry in methods.items():
         if name.startswith('deliver_') or name == 'assemble_overview':
             continue
-        lines.append(f"{name}: {entry['spec']['does']}")
+        lines.append(f"{name}: {sentence}")
         lines.extend(describe(entry['params'], 'actual_params'))
         lines.extend(f'Library setting: {value}: {reason}' for (verb, value, reason) in settings if verb == name)
     from .conversion import methods_lines
     lines.extend(methods_lines(receipt.get('conversions') or []))
-    for track in receipt.get('gc_tracks', []):
-        lines.append(f"GC track for {track['assembly']} at {track['bin_size']} bp was {track['status']} using "
+    for track in [*receipt.get('gc_tracks', []), *receipt.get('composition_tracks', [])]:
+        kind = track.get('track', 'GC')
+        lines.append(f"{kind} track for {track['assembly']} at {track['bin_size']} bp was {track['status']} using "
                      f"{track['method']}. FASTA sha256 {track['fasta_sha256']}, track sha256 {track['sha256']}.")
     lines.append(f"Trace: query={receipt['query']['name']}, run={receipt['run_id']}, environment lock sha256={receipt['environment']}; "
                  "the file, sha256 and object ID of each card are in basis; the full operator metadata is in the receipt's expanded.")

@@ -1,6 +1,7 @@
 """C-EXEC-5: empty and missing data. An empty feature table gives empty outputs with their columns, a plot of nothing is
 unavailable (not an exception that fails the run), and a missing value is never printed as 0, dropped, or read as a value.
-Synthetic tables, one per input slot; the shipped operators and card specs."""
+Synthetic tables, one per input slot; the shipped operators. The card prints a missing summary value as not computable
+(test_card_validity_flags)."""
 import importlib
 import importlib.util
 import re
@@ -11,7 +12,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-import yaml
 
 from hicagent.schema import StepContext, StepInput
 
@@ -137,58 +137,15 @@ def test_an_apa_plot_of_zero_loops_is_unavailable_and_still_draws_the_samples_th
 
 # ---- a missing value is never printed as 0 --------------------------------------------------------------------------
 
-def specs():
-    """(measure, card_value spec) of every registered measure."""
-    for path in sorted((SET / 'measures').glob('*.yaml')):
-        m = yaml.safe_load(path.read_text())
-        cv = m.get('card_value') or []
-        for spec in cv if isinstance(cv, list) else [cv]:
-            yield m['measure'], spec
-
-
 def numbers(text):
     return [int(x) for x in re.findall(r'(?<![\w.–-])(\d+)(?![\w.–])', text)]
-
-
-def test_every_count_line_adds_up_and_a_quantity_fed_only_missing_values_is_never_0():
-    counted = [(n, s) for n, s in specs() if isinstance(s['value'], dict) and 'counts' in s['value']]
-    assert counted
-    for measure, spec in counted:      # parts add up to the total, with classes the card does not name
-        counts = spec['value']['counts']
-        if isinstance(counts, str):
-            named = list(spec['value'].get('names') or {})
-            rows = [{counts: v} for v in named + ['no_noise_bound', 'mystery', '', named[0] if named else 'x']]
-            said = cards._said(spec, rows, [])
-            parts, total = said.split(' (total ')
-            assert sum(int(p.rsplit(' ', 1)[1]) for p in parts.split(', ')) == int(total.rstrip(')')) == len(rows), (measure, said)
-    for measure, spec in specs():      # only missing values: cannot be estimated, no 0 anywhere
-        value = spec['value']
-        if isinstance(value, str):
-            column = value
-        elif 'share' in value:
-            column = value['share']
-        elif isinstance(value.get('counts'), dict):
-            column = None
-        else:
-            continue      # a count of rows or of classes counts rows, it has no cell to miss
-        rows = []
-        for sample in ('S1', 'S2'):
-            row = {'sample': sample, 'condition': 'C', 'depth_seed': '', 'not_evaluable': 'no noise bound'}
-            if column:
-                row[column] = 'NaN'
-            else:
-                row.update({c: 'NaN' for c in [*value['counts'], value['total']]})
-            rows.append(row)
-        for brief in (False, True):
-            said = cards._said(spec, rows, [], brief=brief)
-            assert 'cannot be estimated' in said and 0 not in numbers(said), (measure, said)
 
 
 def pairs(rows):
     return pd.DataFrame(rows, columns=['sample_a', 'condition_a', 'sample_b', 'condition_b', 'difference', 'not_evaluable'])
 
 
-def test_pairs_without_a_value_are_counted_and_said_and_a_sample_without_loops_counts_0_but_has_no_length():
+def test_pairs_without_a_value_are_counted_and_a_sample_without_loops_is_infinitely_different():
     contrast_rows = operator('pair_contrast').contrast
     nan = np.nan
     every = pairs([('C1', 'C', 'C2', 'C', nan, 'C1: no value'), ('T1', 'T', 'T2', 'T', nan, ''),
@@ -207,14 +164,6 @@ def test_pairs_without_a_value_are_counted_and_said_and_a_sample_without_loops_c
                   ('C1', 'C', 'T2', 'T', np.inf, ''), ('C2', 'C', 'T1', 'T', np.inf, ''), ('C2', 'C', 'T2', 'T', np.inf, '')])
     row = contrast_rows(zero, 'difference', 'C', 'distance', False)[0]
     assert row['verdict'] == 'beyond_replicate_variation' and row['n_missing'] == 0
-    counts = [{'sample': 'T1', 'condition': 'T', 'metric': 'loop_count', 'value': '12', 'not_evaluable': ''},
-              {'sample': 'T2', 'condition': 'T', 'metric': 'loop_count', 'value': '0', 'not_evaluable': ''}]
-    assert cards._said(next(s for n, s in specs() if n == 'loop_count_per_sample'), counts, ['condition']) == 'T1 12, T2 0; condition mean 6'
-    strengths = [{'sample': 'T1', 'condition': 'T', 'value': '1.8', 'not_evaluable': ''},
-               {'sample': 'T2', 'condition': 'T', 'value': 'NaN', 'not_evaluable': 'cannot be estimated: 0 loops'}]
-    length = next(s for n, s in specs() if n == 'loop_strength')
-    assert cards._said(length, strengths, ['condition']) == 'T1 1.8, T2 cannot be estimated (0 loops)'
-    assert ' 0 ' not in cards._said(length, strengths, ['condition'], brief=True)
 
 
 def test_classes_of_pairs_without_a_noise_bound_are_unestimable_not_zeros():
@@ -223,6 +172,3 @@ def test_classes_of_pairs_without_a_noise_bound_are_unestimable_not_zeros():
                                    **{'class': 'no_noise_bound'}) for i in range(3) for j in (1, 2)])
     row = consistent(positions).iloc[0]
     assert row.n_evaluable == 3 and np.isnan(row.n_weakened_every_pair) and np.isnan(row.n_other)
-    spec = next(s for n, s in specs() if n == 'loop_per_loop_change' and isinstance(s['value'], dict))
-    said = cards._said(spec, [{k: ('' if pd.isna(v) else str(v)) for k, v in row.items()}], [])
-    assert 'cannot be estimated' in said and 0 not in numbers(said), said

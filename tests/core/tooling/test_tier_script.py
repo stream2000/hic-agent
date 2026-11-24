@@ -16,10 +16,24 @@ def mini_checkout(tmp_path):
     """A one-file checkout with the real tier scripts and one passing and one failing test."""
     checkout = tmp_path / 'checkout'
     shutil.copytree(ROOT / 'scripts/test', checkout / 'scripts/test', ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copy(ROOT / 'conftest.py', checkout)
     (checkout / 'src').mkdir()
     shutil.copy(ROOT / 'src/hicagent_config.py', checkout / 'src')
     (checkout / 'tests/core').mkdir(parents=True)
-    (checkout / 'tests/core/test_green.py').write_text('def test_green():\n    assert True\n')
+    (checkout / 'tests/core/test_green.py').write_text('''\
+import pytest
+
+pytestmark = pytest.mark.xdist_group("shared-run")
+
+@pytest.fixture(scope="module", autouse=True)
+def run_once(tmp_path_factory):
+    # Sibling worker basetemps share this parent. A second setup fails.
+    (tmp_path_factory.getbasetemp().parent / "fixture-built").touch(exist_ok=False)
+
+@pytest.mark.parametrize("case", [1, 2])
+def test_green(case, pytestconfig):
+    assert pytestconfig.workerinput["workercount"] == 2
+''')
     (checkout / 'tests/core/test_red.py').write_text('def test_red():\n    assert False\n')
     return checkout
 
@@ -27,7 +41,8 @@ def mini_checkout(tmp_path):
 def tier(checkout, tmp_path, *args):
     env = {**os.environ, 'CONDA_PREFIX': sys.prefix, 'HICAGENT_RUNS': str(tmp_path / 'runs'),
            'HICAGENT_TEST_SCRATCH': str(tmp_path / 'scratch'), 'HICAGENT_CONFIG': str(tmp_path / 'none.yaml'),
-           'PYTEST_WORKERS': '0'}
+           'HICAGENT_MAX_PROCS': '2', 'HICAGENT_TEST_KEEP_ENV': '1'}
+    env.pop('PYTEST_WORKERS', None)
     (tmp_path / 'none.yaml').write_text('{}\n')
     return subprocess.run(['bash', str(checkout / 'scripts/test/tier.sh'), 'core', *args], env=env, cwd=checkout,
                           capture_output=True, text=True, timeout=120)

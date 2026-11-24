@@ -29,9 +29,10 @@ from .plan_freshness import InputChanged, compiled_inputs, content as _content
 class ProtocolError(ValueError):
     """A located refusal that the MCP integration can return without parsing prose."""
 
-    def __init__(self, code, location, message):
+    def __init__(self, code, location, message, *, recompile_reason=None, recompiled=None):
         super().__init__(message)
         self.code, self.location = code, location
+        self.recompile_reason, self.recompiled = recompile_reason, recompiled
 
     def as_dict(self):
         return {'code': self.code, 'location': self.location, 'message': str(self)}
@@ -134,14 +135,25 @@ def capture_inputs(plan, compilation, library, provide, *, live_store, imported=
 
 def _files_match(dependencies):
     registered = dependencies['registered']
-    return all(_content(path, record=registered.get(path)) == value
-               for path, value in dependencies['files'].items())
+    return (all(_content(path, record=registered.get(path)) == value
+                for path, value in dependencies['files'].items())
+            and all(not Path(path).exists() or _content(path) == value
+                    for path, value in dependencies.get('object_files', {}).items()))
 
 
 def check_candidate_sources(fingerprints):
     for path, expected in fingerprints.get('candidate_files', {}).items():
         if _content(path) != expected:
             raise ProtocolError('stale_source', 'sources', f'Candidate source changed after explain: {path}')
+
+
+def _moved(key, approved, current):
+    """Whether a fingerprint moved since the plan was explained. The external sets (`external_sets`, `overlay`: name -> hash of
+    the record) move only when a set the plan was explained with is gone or changed; a set added since (another run of the
+    workspace published its declaration) is no change of this plan."""
+    if key in ('external_sets', 'overlay') and isinstance(approved, dict) and isinstance(current, dict):
+        return any(current.get(name) != digest for name, digest in approved.items())
+    return approved != current
 
 
 class RuntimeProtocol:
@@ -183,8 +195,17 @@ class RuntimeProtocol:
             raise ProtocolError('stale_dataset', 'dataset',
                                 'Workspace dataset differs from the current registry; reopen before explain.')
         library = ws.library()
-        return {'metadata': _hash(loaded),
-                'registry': _hash(registry), 'overlay': _hash(overlay_content),
+        # the external sets are listed by name: a set another run of the workspace registered after this plan was explained
+        # does not move them (`_moved`); the plan is validated again when it is dispatched (api._run), and a set that changes
+        # what it compiles to refuses it there
+        sets = {name: _hash(record) for name, record in ws.dataset.external_sets.items()}
+        published = json.loads(overlay.read_text()) if overlay.is_file() else {}
+        # (the dataset's raw record holds the same sets, so they are left out of it too)
+        rest = {k: ({n: x for n, x in v.items() if n != 'external_sets'} if k == 'raw' and isinstance(v, dict) else v)
+                for k, v in loaded.items() if k != 'external_sets'}
+        return {'metadata': _hash(rest),
+                'external_sets': sets, 'overlay': {name: _hash(record) for name, record in published.items()},
+                'registry': _hash(registry),
                 'flow': (_content(invocation['flow']) if isinstance(invocation['flow'], str)
                          else _hash(invocation['flow']) if invocation['flow'] else None),
                 'library': _hash({'root': str(library.root), 'version': library.version,
@@ -192,18 +213,30 @@ class RuntimeProtocol:
                                   'local': _library_content(ws.local / 'queries')}),
                 'directory': str(Path.cwd().resolve())}
 
-    def _provided_inputs(self, provided):
+    def _provided_inputs(self, provided, external_sets):
         if provided:
             from .earlier_objects import provided_ids
-            return capture_inputs({}, self.ws, self.ws.library(), provided_ids(self.store, provided), live_store=self.store)
+            set_names = self.ws.dataset.external_sets.keys() | external_sets.keys()
+            ids = provided_ids(self.store, provided, set_names)
+            return capture_inputs({}, self.ws, self.ws.library(), ids, live_store=self.store)
         return None
 
     def _check_freshness(self, invocation, approved, explained=None):
-        current = self._fingerprints(invocation)
-        if any(approved.get(key) != value for key, value in current.items()):
-            raise ProtocolError('stale_plan', 'inputs', 'Library, dataset, flow or delivery directory changed.')
+        try:
+            current = self._fingerprints(invocation)
+        except ProtocolError as exc:
+            if exc.code == 'stale_dataset':
+                exc.recompile_reason = 'dataset_registry_changed'
+            raise
+        changes = {key for key, value in current.items() if _moved(key, approved.get(key), value)}
+        if changes:
+            reason = ('library_changed' if 'library' in changes else
+                      'dataset_registry_changed' if changes & {'registry', 'overlay', 'metadata', 'external_sets'} else None)
+            raise ProtocolError('stale_plan', 'inputs', 'Library, dataset, flow or delivery directory changed.',
+                                recompile_reason=reason)
         if not _files_match(approved):
-            raise ProtocolError('stale_plan', 'inputs', 'A plan input changed; explain again.')
+            raise ProtocolError('stale_plan', 'inputs', 'A plan input changed; explain again.',
+                                recompile_reason='input_files_changed')
         if explained is not None:
             from .confirmed_sources import ConfirmedSourceError, source_fingerprints
             check_candidate_sources(approved)
@@ -220,12 +253,24 @@ class RuntimeProtocol:
             self._check_freshness(approved['invocation'], approved['fingerprints'])
             current = capture_inputs(compiled, compilation, library, provide,
                                      live_store=self.store, imported=imported)
-            if any(current[key] != approved['fingerprints'][key] for key in current):
+            keys = current.keys() | (approved['fingerprints'].keys() & {'object_files'})
+            if any(current.get(key) != approved['fingerprints'].get(key) for key in keys):
                 raise ProtocolError('stale_plan', 'inputs', 'The dispatch inputs changed after validation; explain again.')
         except (OSError, ValueError) as exc:
             if isinstance(exc, ProtocolError):
                 raise
             raise ProtocolError('stale_plan', 'inputs', str(exc)) from exc
+
+    def _record_recompile(self, record, error):
+        """Record on the explanation why confirmation refused a stale plan. No diagnostic compile:
+        the caller explains again, and that compile is the one that counts."""
+        validation = error.recompiled
+        if validation is None and error.recompile_reason:
+            validation = {'status': 'stale', 'reason': error.recompile_reason}
+        if validation:
+            receipt = self.store.read_receipt(record['explain_run_id'])
+            receipt['compiled_from'] = validation
+            self.store.write_receipt(receipt)
 
     def ask(self, question, original_request, *, query=None, params=None):
         """Record the request (both texts). With query: compile it with params (no job runs) and record that compile's
@@ -258,7 +303,7 @@ class RuntimeProtocol:
         return deepcopy(record)
 
     def explain(self, *, query=None, flow=None, params=None, provide=None, accept=None,
-                external_sets=None, request_id=None, name=None, question=None, like=None):
+                external_sets=None, request_id=None, name=None, question=None, like=None, parts=None):
         """Compile only; freeze resolved arguments and persist a confirmable plan.
 
         The invocation retains the caller's arguments. Resolved values are
@@ -272,22 +317,25 @@ class RuntimeProtocol:
         invocation = dict(query=query, flow=deepcopy(flow),
                           params=deepcopy(params or {}), provide=deepcopy(provide or {}),
                           accept=deepcopy(accept), external_sets=deepcopy(external_sets or {}), name=name,
-                          question=request['question'] if request else question, like=like)
+                          question=request['question'] if request else question, like=like, parts=deepcopy(parts))
         # Detect stale cached metadata before compilation can use it.
         before = self._fingerprints(invocation)
         provided = invocation['provide']
-        before_provided = self._provided_inputs(provided)
+        before_provided = self._provided_inputs(provided, invocation['external_sets'])
         public, full = self._compile(invocation, capture=True)
         resolution = deepcopy(full.get('how', {}).get('params', []))
         key = _id('plan')
         rows = _decisions(full, key)
         ready = full['status'] == 'completed' and not any(r['required'] for r in rows)
         fingerprints = self._fingerprints(invocation)
+        if full.get('kept_declarations'):     # this call registered its valid declarations itself: the overlay moved by design
+            before = {**before, 'overlay': fingerprints['overlay'], 'metadata': fingerprints['metadata'],
+                      'external_sets': fingerprints['external_sets']}
         dependencies = full.get('input_freshness')
         if ready and dependencies is None:
             raise ProtocolError('missing_input_freshness', 'receipt.input_freshness',
                                 'The compile receipt is missing its input dependencies.')
-        if (before != fingerprints or before_provided != self._provided_inputs(provided)
+        if (before != fingerprints or before_provided != self._provided_inputs(provided, invocation['external_sets'])
                 or (dependencies is not None and not _files_match(dependencies))):
             raise ProtocolError('changed_during_explain', 'inputs', 'Inputs changed while explaining; explain again.')
         if ready:
@@ -322,8 +370,8 @@ class RuntimeProtocol:
             if name not in params or _hash(value) != _hash(params[name]):
                 raise ProtocolError('changed_choice', 'params.' + name,
                                     'This choice was not explained; explain again with that value.')
-        # The dispatch compile (Workspace._run with lifecycle) compares the plan identity and the
-        # captured inputs with this record before anything is published; here only the cheap checks.
+        # Check the accepted dependencies before staging dispatch. Workspace repeats the
+        # guard just before publishing any imports.
         try:
             explained = self.store.read_receipt(record['explain_run_id'])
             self._check_freshness(record['invocation'], record['fingerprints'], explained)
@@ -332,6 +380,8 @@ class RuntimeProtocol:
                           else {'code': 'unreadable_inputs', 'message': str(exc)})
             self._save('plans', plan_id, record)
             self._request_state(record, 'stale')
+            if isinstance(exc, ProtocolError):
+                self._record_recompile(record, exc)
             raise
         from .api import lifecycle_owner
         record.update(status='running', confirmed_choices=deepcopy(choices), confirmed=_now(),
@@ -351,6 +401,8 @@ class RuntimeProtocol:
                 record['refusal'] = exc.as_dict()
             self._save('plans', plan_id, record)
             self._request_state(record, record['status'])
+            if isinstance(exc, ProtocolError):
+                self._record_recompile(record, exc)
             raise
         record = self._get('plans', plan_id)
         record['run_id'] = receipt['run_id']

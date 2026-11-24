@@ -105,7 +105,8 @@ specific to this query:
 | `paired_controls`, `pair_by` | registry's paired control, else the shared batch | a condition whose every sample has a paired control is also judged on those pairs; the all-pairs verdict is kept beside it |
 | `measures` | all | name measures to compute only those |
 
-The same-depth seeds are set by the plan.
+Set `depth_seeds` or a family's seeds parameter to `[]` to keep full depth, or `[0, 1, 2]`
+to request the draws.
 
 ## Outputs and verdict rules
 
@@ -124,17 +125,17 @@ with margin and strength, as in [time course endpoints](time-course-endpoints.md
 | `ranking.tsv` | per quantity and composite: order, `gap_to_next`, `tied_with_next` |
 | `ratios.tsv` | with a denominator: ratio per quantity, scale and composite, with `status` |
 
-**Depth.** The depth-sensitive quantities (boundary number and compartment strength) are read at equal depth only when
-the depth rule finds depth ratios between the control and a treatment larger than between the control's own
-replicates; the dendrogram then has a `main` set (every quantity) and a `depth` set (the depth-sensitive
-quantities read at equal depth), and the groupings can differ. Loop strength, intra-domain contact and the P(s)
-slope are not declared depth-sensitive. Seeds that disagree make a verdict `uncertain`.
+**Depth.** Boundary number and compartment strength follow the [shared depth rule](index.md#how-the-queries-share-their-rules).
+Unequal depths with no replicate baseline for the comparison trigger equal-depth draws by default. When the
+draws run, the dendrogram has a `main` set (every quantity) and a `depth` set (the depth-sensitive
+quantities read at equal depth). The groupings can differ. Seeds that disagree make a verdict `uncertain`.
 
 ## Checks that guard it
 
 - `depth_draw_thinned`, `depth_draw_common_target`: the equal-depth branch downsamples and uses one target depth.
 - `rebalance_like`: rebalancing follows the parameters recorded on the original weight column.
-- `pc1_orientation`: E1 is the GC axis in every region (stops the run otherwise).
+- `pc1_orientation` reports Spearman ρ with the orientation track, the chosen axis and the weakest region.
+  The computed regions remain available.
 - `expected_matches`, `loop_expected_matches`: expected tables match the matrix in use.
 - `bins_consistent`, `reference_consistent`: shared resolution and assembly.
 - `label_check` (`sample_grouping`, `condition_separation`) and `batch_check` (`library_batches`): does each sample

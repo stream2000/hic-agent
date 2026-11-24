@@ -1,19 +1,14 @@
 """A fault in one measure of the real composed set (synthetic registry) leaves the other measures delivered; nothing
-delivered is failed. In e2e, not core: it registers a copy of the whole asset set and runs two measures (about 50 s).
+delivered is failed. The test uses the shipped library and runs the unaffected measure through delivery.
 The light core tests of the same rule are in tests/core/engine/test_failures.py."""
-import shutil
-from pathlib import Path
+from concurrent.futures import Future
+import time
 
 import pytest
 
+from hicagent.runners import LocalRunner
+from hicagent.step import StepResult
 from tests.helpers.engine import toy_workspace
-from tests.helpers.library import REPO, copy_repository
-
-
-# ---- the real composed set on the synthetic registry ----------------------------------------------------------------
-
-CORE = REPO / 'sets/core'
-REPLICATE_SIMILARITY = Path('operators/replicate_similarity.py')
 
 
 @pytest.fixture
@@ -21,15 +16,19 @@ def ws(tmp_path, monkeypatch):
     monkeypatch.setenv('HICAGENT_MAX_PROCS', '4')
     monkeypatch.setenv('HICAGENT_SCRATCH', str(tmp_path / 'scratch'))
     monkeypatch.chdir(tmp_path)
-    assets = copy_repository(tmp_path / 'assets')
-    # The worker imports the registered implementation in a separate interpreter.
-    # Reproduce the KeyError a missing fact on a merged map once caused.
-    operator = assets / 'sets/core' / REPLICATE_SIMILARITY
-    with operator.open('a') as handle:
-        handle.write("\n\ndef run(ctx, inputs, params):\n    raise KeyError('reference')\n")
-    workspace = toy_workspace(tmp_path, assets_dir=assets)
-    workspace.register_assets()
-    return workspace
+    submit = LocalRunner.submit
+
+    def submit_with_scc_fault(runner, job):
+        if job.source.name != 'replicate_similarity.py':
+            return submit(runner, job)
+        # Reproduce the worker's report of a missing reference fact at dispatch.
+        future = Future()
+        failure = StepResult(None, "KeyError: 'reference'", 0.0, {'fault': 'KeyError'})
+        future.set_result(failure.timed(time.monotonic()))
+        return future
+
+    monkeypatch.setattr(LocalRunner, 'submit', submit_with_scc_fault)
+    return toy_workspace(tmp_path)
 
 
 def test_one_measure_failing_by_a_fault_leaves_the_other_measures_delivered_and_a_call_that_finishes(ws):
@@ -45,8 +44,6 @@ def test_one_measure_failing_by_a_fault_leaves_the_other_measures_delivered_and_
     assert not any(u['step'] in left for u in result.get('unavailable') or [])           # none of them among the data's limits
     assert result['delivery_folder'] and not result.get('saved_asset')                    # delivered, not saved as a template
     assert ws.detail(run_id=result['run_id'], section='cards', measure='decay_slope')
-    shutil.copyfile(CORE / REPLICATE_SIMILARITY, ws.assets_dir / 'sets/core' / REPLICATE_SIMILARITY)
-    ws.register_assets()
     again = ws.compose(['decay_slope'], params=params)
     assert again['status'] == 'completed' and not again.get('failed_steps'), again
 

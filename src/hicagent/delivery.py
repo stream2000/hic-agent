@@ -67,6 +67,13 @@ class DeliveryCollision(ValueError):
                      "into one long table. Then run again; unchanged computations are reused.")
 
 
+class DeliveryDeclarationError(ValueError):
+    """A completed producing step left an active table declaration without its file."""
+
+    hint = ("The result was declared by the library but its file is missing. "
+            "Check the producing step and delivery paths in the receipt.")
+
+
 class Delivery:
     def __init__(self, store, destination):
         self.destination = destination
@@ -213,6 +220,13 @@ def _identified(members, frames):
     return True
 
 
+def result_table_base(path, exact_tables):
+    """The directory under result/ where a staged table is delivered."""
+    if path.suffix in ('.tsv', '.parquet') and path.with_suffix('.tsv').as_posix() in exact_tables:
+        return path.parent
+    return Path(path.parts[0]) if len(path.parts) > 1 else Path()
+
+
 def reshape(planned):
     """Caller-facing shape of a delivery: tables only as TSV (Parquet stays in the engine store and
     index.json points to it; a Parquet-only table is written out as TSV), and the TSVs a step spread
@@ -318,3 +332,63 @@ def reshape(planned):
         final[key] = dict(text=merged.to_csv(sep='\t', index=False, lineterminator='\n'),
                           info=dict(members[0]['info'], inputs=inputs, parts=parts, added_columns=extra))
     return final
+
+
+def declared_table_paths(receipt, store, exact_tables=()):
+    """Index recorded files by their actual path and by the operator's logical table name."""
+    from collections import defaultdict
+
+    folder = Path(receipt['delivery_folder'])
+    steps = {step['id']: step for step in receipt.get('expanded') or []}
+    delivered = (receipt.get('delivery_info') or {}).get('files') or {}
+    files = {**(receipt.get('empty_delivery_tables') or {}), **delivered}
+    actual, aliases, nested = set(), defaultdict(list), defaultdict(list)
+    for name, info in files.items():
+        path = Path(name)
+        if path.suffix != '.tsv' or info.get('source') == 'engine_record':
+            continue
+        parts = path.relative_to(folder).parts
+        actual.add(name)
+        if Path(*parts).as_posix() in exact_tables:
+            continue  # An explicitly declared nested table has its own declaration.
+        if len(parts) >= 2:
+            nested[(parts[0], parts[-1])].append(name)
+        step = steps.get(info.get('step')) or {}
+        params = step.get('params') or {}
+        for scope in {info.get('operator'), info.get('step'), params.get('result_key')} - {None, ''}:
+            aliases[(scope, parts[-1])].append(name)
+    omitted = receipt.get('not_produced') or {}
+    source_files = {}
+
+    def source_table(name):
+        info = files[name]
+        source = info.get('source_object_id') or info.get('object_id')
+        if source not in source_files:
+            source_files[source] = store.get(source)['content']['files']
+        contents = source_files[source]
+        basename = Path(name).name
+        matching = [f for f in contents if Path(f['path']).with_suffix('.tsv').name == basename]
+        if not matching:
+            return False, None
+        return matching[0] == contents[0], tuple(sorted(f['hash'] for f in matching))
+
+    def resolve(item):
+        table = Path(item['table'])
+        exact = (folder / table).as_posix()
+        if len(table.parts) != 2:
+            return [exact] if exact in actual or exact in omitted else []
+        key = table.parts
+        direct = nested.get(key) or []
+        candidates = sorted(direct or aliases.get(key) or ())
+        if exact in omitted and exact not in candidates:
+            candidates.append(exact)
+        # A multi-port object can retain sibling files as well as its own primary output.
+        # Keep the primary port when the same source table was delivered through two ports.
+        if not direct and len(candidates) > 1:
+            sources = {name: source_table(name) for name in candidates if name in files}
+            primary_digests = {digests for primary, digests in sources.values() if primary}
+            candidates = [name for name in candidates
+                          if name not in sources or sources[name][0] or sources[name][1] not in primary_digests]
+        return candidates
+
+    return resolve

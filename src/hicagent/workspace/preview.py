@@ -2,7 +2,10 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
+import json
+import os
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 
 from .store import SqliteStore, write_text
@@ -47,6 +50,29 @@ class PreviewStore(SqliteStore):
     def reuse(self, key):
         local = super().reuse(key)
         return self._live.reuse(key) if local is None else local
+
+    def save_imports(self, path):
+        """Keep the compiler's private imports beside its explanation for confirmation."""
+        objects = self.root / 'objects'
+        if objects.exists():
+            shutil.copytree(objects, path / 'objects', copy_function=os.link)
+        overlay = self.root / 'external_sets.json'
+        if overlay.exists():
+            shutil.copyfile(overlay, path / 'external_sets.json')
+
+    def restore_imports(self, path):
+        """Restore staged objects to a fresh preview, where validation can still discard them."""
+        for identity_path in sorted((path / 'objects').glob('*/identity.json')):
+            identity = json.loads(identity_path.read_text())
+            payload = identity_path.parent / 'data'
+            oid = identity['object_id']
+            if payload.is_dir():
+                shutil.copytree(payload, self.root / 'objects' / oid / 'data', copy_function=os.link)
+            self.rewrite(identity)
+        overlay = path / 'external_sets.json'
+        if overlay.exists():
+            shutil.copyfile(overlay, self.root / 'external_sets.json')
+        return json.loads(overlay.read_text()) if overlay.exists() else {}
 
     def publish(self):
         """Publish successfully validated imports without rereading mutable sources."""

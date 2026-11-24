@@ -34,7 +34,7 @@ exec env -i HOME="$HOME" PATH="$PATH" apptainer exec \
     HICAGENT_RUNS=/run/hicagent/results CONDA_PREFIX=/opt/conda/hicagent \
     HICAGENT_COMMIT="${HICAGENT_COMMIT:-unknown}" \
     PATH=/opt/conda/hicagent/bin:/usr/bin:/bin \
-    PYTEST_WORKERS="${PYTEST_WORKERS:-8}" HICAGENT_MAX_PROCS="${HICAGENT_MAX_PROCS:-2}" \
+    PYTEST_WORKERS="${PYTEST_WORKERS:-}" HICAGENT_MAX_PROCS="${HICAGENT_MAX_PROCS:-2}" \
     /bin/bash -c '
         set -eu
         for root in work work2 work3; do

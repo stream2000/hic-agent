@@ -24,7 +24,7 @@ This is the engine's answer to the first of three questions an evaluation asks a
 
 Every registered object has an identity record (`identity.json`) beside its data, written once and never changed; a change makes a new object. It holds:
 
-- the **type** and the **content hash** (the sorted relative paths and sha256 of every data file);
+- the **type** and the **content hash** (the sorted relative paths and sha256 of every data file; for a cooler or mcool file, the digest of its content in place of its bytes: every dataset and attribute, without the creation date and the HDF5 object-header times the writers stamp, so two runs that write the same matrix give the same hash. The record also keeps the byte hash of each file, which the integrity check and the delivery compare);
 - **facts** about the object (assembly and chromosome lengths, binning, sample, condition, replicate, how it was derived), each with its source: read from the `data`, recorded by the `engine`, or `declared` by a person;
 - **unknown** fields, listed explicitly, so that "unknown" is never read as "consistent";
 - **provenance**: for a step output, the template and its version, the step, the operator and its version (or the script path for a script step), the run ID, the input objects, the parameters, the reuse key, the library version and the operator's statistics; for registered data, the registration;
@@ -43,7 +43,7 @@ Every step runs in a registered image, and the image is part of the version. Eac
 a local SIF for the engine's worker image), and the size and sha256 of the local SIF file. The runner checks size and
 digest before each step. The image's digest, and for the worker image its Python interpreter and the hash of its
 environment, enter every operator version and so every reuse key: a different image gives different versions, never a
-silent reuse. Under `runner: host` the steps run in the current Python environment instead; their versions record host mode, so host and image products are never reused for each other.
+silent reuse. Under `runner: host` the steps run in the current Python environment instead; their reuse keys record host mode, the Python version and the digest of the library's environment file, so host and image products are never reused for each other, and a changed Python or environment file reuses nothing.
 
 ### Registered data
 

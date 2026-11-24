@@ -36,6 +36,7 @@ A measure is one file, `assets/measures/<name>.yaml`, with `kind: measure`. Work
 | `needs` | Data requirements, for example `samples: 2` |
 | `parameters` | Every parameter that decides the number, each with its `level` (`locked`, `profile_overridable`, `runtime_slot`), its `default` or `default_from` rule and its `source`. Selections and switches are not declared here. Field by field: [Measure parameters](../../reference/measure-parameters.md) |
 | `fixed` | Prose: the choices that make this quantity what it is, with the reason (the values themselves are `locked` entries in `parameters`) |
+| `applies` | `{when: <text>, not_needed: [<premise>, ...]}`: when the measure applies and which premises it does not need (for example that a caller's gene tables come from the Hi-C cultures). The describe page shows it as given; the engine does not evaluate it. The same map may sit once on a vocabulary input (`vocabulary/inputs/<slot>.yaml`) and then shows on every measure that reads it, unless the measure has its own. How each caller file is matched to the Hi-C maps is not written here: the page derives it from the compiled flow (`inputs_matched`, `src/hicagent/input_matching.py`), and `tests/core/library/test_inputs_matched.py` requires every measure that reads a caller's file to have those lines or an `applies` |
 | `switches` | Vocabulary switches that naming the measure turns on, for example a recovery reading |
 | `family`, `golden` | The concept the measure belongs to (for search; may equal its name), and the golden reference directories its numbers are checked against |
 | `qualifiers` | Qualifiers that split the quantity into blocks, for example `window` for a measure computed once per insulation window |
@@ -204,7 +205,7 @@ Below the marker line `render.py` writes `parameters`, `inputs`, `steps`, `outpu
 - `delivers`: every `delivers` entry of every measure named, tagged with the measure name and the switch that enables it.
 - `limits`: the template's own `template_limits`, then each measure's and each parameter's limits.
 
-Run `python scripts/assets/render.py` after any change to the head, the measures, the fragments or the vocabulary. `--check` fails if the generated half is out of date. Do not edit the half below the marker.
+Run `python scripts/assets/render.py` after any change to the head, the measures, the fragments or the vocabulary. One command rewrites every generated part, in the set that holds it: the build tool's parameter text, then the engine's own generator (`python -m hicagent.library.check --write`, the code that composes the half below the marker) for every `queries/*/query.yaml`. A measure that gains or changes a `summary:` (or `verdict:`, `delivers:`, a switch) moves the half below the marker of every template that names it, so run the command and commit the rewritten templates with the measure. `--check` fails if the generated half is out of date. Do not edit the half below the marker.
 
 ## Checklist for a new measure or question
 

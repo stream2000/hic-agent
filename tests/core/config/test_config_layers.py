@@ -73,4 +73,8 @@ def test_explicit_config_selects_reference_root_and_image_override(tmp_path, mon
     with pytest.raises(FileNotFoundError):  # a named file that is not there is an error, not a silent default
         Config()
     monkeypatch.delenv('HICAGENT_CONFIG')
-    assert Config().image_path('test', image) == image['path']
+    # no images root set: the local build still runs from the default root, never the registry path
+    assert Config().image_path('test', image) == str(Config().images / 'cached.sif')
+    config_path.write_text("container_images: {test: 'docker://example/tool@sha256:abc'}\n")
+    monkeypatch.setenv('HICAGENT_CONFIG', str(config_path))
+    assert Config().image_path('test', image) == 'docker://example/tool@sha256:abc'   # only an explicit choice pulls

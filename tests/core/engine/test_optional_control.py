@@ -62,3 +62,54 @@ def test_a_measure_whose_point_is_the_comparison_asks_even_when_another_measure_
     assert not asks_for_the_control(result)
     assert {row['item']: row['unavailable'] for row in result['skipped']} == {
         'enrichment': ['enrichment: output delta (step change)'], 'ratio': ['ratio']}
+
+
+# ---- a dataset of one condition (one pooled sample): the control comparison does not apply --------------------------
+
+FILES = 'result/toy_pairs/change.parquet'
+
+
+def one_condition(env, measures=('enrichment',)):
+    library, dataset, store, _ = env
+    dataset.conditions = {'KD': {'aliases': []}}
+    dataset.samples = {'k1': {'condition': 'KD'}}
+    dataset.defaults = {'bin_size': 25_000}
+    q = template(library, {'enrichment': ['delta']})
+    library.operators['change'].spec['outputs']['delta']['files'] = [FILES]
+    return compile_query(library, dataset, store, q, params={'measures': list(measures)})
+
+
+def receipt_of(result):
+    return {'how': {'params': []}, 'switch_scopes': {}, 'delivery_folder': 'result/run', 'outputs': [],
+            'expanded': [], 'not_produced': {}, 'coverage_ledger': result['coverage_ledger']}
+
+
+def test_one_condition_leaves_the_add_on_out_as_not_applicable_without_asking_or_warning(env, tmp_path):
+    from hicagent.api import missing_delivers
+    result = one_condition(env)
+    assert not asks_for_the_control(result) and not result['errors']
+    assert 'table' in result['outputs'] and 'delta' not in result['outputs']
+    assert result['skipped'] == [] and result['will_not_produce'] == []     # nothing to give, nothing to fix
+    assert result['skipped_outputs']['delta'].startswith('not applicable')
+    item = {'quantity': 'pair change', 'table': 'toy_pairs/change.tsv', 'columns': [], 'measure': 'enrichment'}
+    assert missing_delivers([item], receipt_of(result), tmp_path) == []      # not a missing delivery
+
+
+def test_with_two_conditions_and_no_control_the_missing_table_names_the_skip_that_left_it_out(env, tmp_path):
+    from hicagent.api import missing_delivers
+    library, dataset, store, _ = env
+    dataset.defaults = {'bin_size': 25_000}
+    q = template(library, {'enrichment': ['delta']})
+    library.operators['change'].spec['outputs']['delta']['files'] = [FILES]
+    result = compile_query(library, dataset, store, q, params={'measures': ['enrichment']})
+    [row] = result['skipped']
+    assert 'reference_condition' in row['needs']
+    item = {'quantity': 'pair change', 'table': 'toy_pairs/change.tsv', 'columns': [], 'measure': 'enrichment'}
+    [missing] = missing_delivers([item], receipt_of(result), tmp_path)
+    assert missing['why'].startswith('skipped') and 'reference_condition' in missing['why']
+
+
+def test_a_named_measure_that_is_only_the_comparison_says_it_does_not_apply_to_one_condition(env):
+    result = one_condition(env, ('enrichment', 'ratio'))
+    [error] = [e for e in result['errors'] if e.get('measure') == 'ratio']
+    assert error['what'] == 'measure does not apply'

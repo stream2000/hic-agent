@@ -1,18 +1,21 @@
 """Three operations backed by the Python workspace API."""
 import argparse
 import asyncio
+import csv
 import hashlib
 import json
 import os
 import re
 import threading
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from mcp.types import CallToolResult, TextContent
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from hicagent import open_workspace
-from hicagent.api import NO_RUN
+from hicagent.workspace.store import WorkspaceLocked
+from hicagent.api import NO_RUN, PLAN_STEP_NOTE_SEPARATOR
 from hicagent.planning import PAGE_BUDGET
 from hicagent_config import Config
 
@@ -43,7 +46,8 @@ async def wait_with_progress(ctx, call, receipt):
     while not task.done():
         done, _ = await asyncio.wait({task}, timeout=PROGRESS_INTERVAL)
         if not done:
-            progress = receipt()["progress"]
+            # off the event loop: a read that waits out a writer's lock must not stall the server
+            progress = (await asyncio.to_thread(receipt))["progress"]
             completed, total = progress["steps_done"], progress["steps_total"]
             await ctx.report_progress(completed, total, f"{completed}/{total} steps done{running_text(progress)}")
     return await task
@@ -78,6 +82,9 @@ def shaped(value):
     return value
 
 
+from .step_names import plain as plain_step, scrub as scrub_steps, where_plain
+
+
 def unavailable_lines(value):
     """Steps the data could not give (a job raised DataUnavailable: receipt["unavailable"]), said apart from the
     errors: a limit of the data is not a fault, and nothing the caller fixes in the call."""
@@ -86,7 +93,7 @@ def unavailable_lines(value):
         return []
     after = len(value.get('unavailable') or []) - len(gone)
     return (['Not available, a limit of the data (not an error; the rest is computed as usual):']
-            + [f"- {u['step']}: {u['reason']}" for u in gone]
+            + [f"- {plain_step(value, u['step'])}: {u['reason']}" for u in gone]
             + ([f"  ({after} step{'s' if after != 1 else ''} that needed these left out)"] if after else []))
 
 
@@ -94,6 +101,7 @@ def errors_lines(value):
     """A failed run states its errors before any delivery card; steps the data could not give follow apart."""
     lines = ['errors:']
     for error in value.get('errors') or []:
+        error = {**error, 'where': where_plain(value, error.get('where'))} if value.get('step_owners') else error
         lines.append(' | '.join(f'{key}={error[key]}' for key in ('where', 'what', 'path', 'hint') if error.get(key))
                      + ''.join(f' | {k}={json.dumps(v, ensure_ascii=False)}' for k, v in error.items()
                                if k not in ('where', 'what', 'path', 'hint')))
@@ -103,24 +111,19 @@ def errors_lines(value):
 
 
 def partial_lines(value):
-    """A partial run (a quantity failed by a fault of the code; failure.py): the first screen says which quantities are
-    NOT in the delivery, where they failed and why, and the call that leaves them out. Everything else was computed."""
-    from .failure import grouped
+    """Name the failed quantities and their causes on the partial result page."""
+    from .failure import failure_banner, grouped
     failed = grouped(value.get('failed_steps'))
     if value.get('status') != 'partial' or not failed:
         return []
-    names = ', '.join(dict.fromkeys(m for f in failed for m in f['measures']))
-    lines = [f"PARTIAL: {sum(len(f['steps']) for f in failed)} step(s) failed by an internal fault of the engine (not a limit of "
-             f"the data, not an input of the call): the quantities {names} are NOT in this delivery; nothing else is missing "
-             f"for that reason. Do not read their absence as a result."]
+    lines = [failure_banner(value)]
     for f in failed:
         n = len(f['steps'])
-        lines.append(f"- {f['item']} failed at step {f['steps'][0]}" + (f" and {n - 1} more" if n > 1 else '') + f": {f['error']}"
+        lines.append(f"- {f['item']} failed" + (f" in {n} steps" if n > 1 else '') + f": {f['error']}"
                      + (f" ({f['left_out']} later step{'s' if f['left_out'] != 1 else ''} that needed it not run)" if f['left_out'] else ''))
     if value.get('without'):
-        lines.append("The same request without them (finishes with no failure, computed steps are reused): " + value['without'])
-    lines.append(f"Say in the answer that these quantities could not be computed because of a fault of the engine; the full "
-                 f"record is detail(run_id={value['run_id']!r}, section=\"steps\").")
+        lines.append("The request with those measures omitted: " + value['without'])
+    lines.append(f"Full record: detail(run_id={value['run_id']!r}, section=\"steps\").")
     return lines + ['']
 
 
@@ -134,32 +137,112 @@ def assembly_lines(check):
     return lines
 
 
+SKELETON_MAX = 400
+
+
+def own_step_skeleton(value):
+    """`A script step reads the same inputs: {skeleton}` for a page about one measure, else None: the minimal flow call in
+    the format of the script template (describe(names=["script"])), derived from the compiled plan: the measure's include
+    with the inputs the plan resolved, by name (the caller's first, then the data's and the dataset's), the ones still
+    missing as <…> placeholders, then the script step that reads its output. At most SKELETON_MAX characters: the resolved inputs that do not fit are left out and the skeleton ends with …"""
+    measures = (((value.get('composed') or {}).get('request') or {}).get('measures')
+                or list(((value.get('query') or {}).get('measure_outputs') or {})))
+    if len(measures) != 1:
+        return None
+    missing = [e['where'].removeprefix('params.') for e in value.get('errors') or [] if e.get('where', '').startswith('params.')]
+    missing += [n['param'] for n in value.get('needs') or [] if n.get('param')]
+    resolved = [r for r in (value.get('how') or {}).get('params') or [] if isinstance(r, dict) and r.get('name') != 'measures']
+    order = {'caller': 0, 'data': 1, 'dataset': 1}
+    resolved.sort(key=lambda r: order.get(r.get('from'), 2))
+    params = {name: '<…>' for name in dict.fromkeys(missing)}
+    shown = [r for r in resolved if r['name'] not in params and r.get('from') in order and r.get('value') not in (None, [], {}, '')]
+
+    def render(items):
+        return json.dumps({'steps': [{'include': {'measure': measures[0]}, 'as': 'm', 'params': items},
+                                     {'id': 'own', 'script': 'scripts/own.py', 'in': {'source': 'm.<…>'}}]},
+                          ensure_ascii=False, separators=(',', ':'))
+
+    for row in shown:        # the caller's values first, then the data's: as many as fit, the rest left out
+        if len(render({**params, row['name']: row['value']})) > SKELETON_MAX - 1:     # room for the …
+            return render(params) + '…'
+        params[row['name']] = row['value']
+    skeleton = render(params)
+    return skeleton if len(skeleton) <= SKELETON_MAX else skeleton[:SKELETON_MAX - 1] + '…'
+
+
 def needs_page(value):
     """A run that did not compile: only what to change and how (user note 23). The values that did
     resolve stay in the receipt (detail) and are not repeated; the agent re-runs the same call fixed."""
     name = (value.get('query') or {}).get('name')
     stopped = any(c['check'] == 'assembly' and c['result'] == 'mismatch' and not c.get('accepted')
                   for c in value.get('checks') or [])
-    lines = [f"{'Not run' if stopped else 'Cannot run yet'}: {name} | {value['run_id']}"
+    from .input_matching import attached
+    matched = value.get('inputs_matched') or {}
+    drafts = [e['draft'] for e in value.get('errors') or [] if e.get('draft')]
+    if drafts:   # a sample sheet drafted from a count matrix (sample_sheet_draft): the draft is the page
+        sets = ', '.join(e['where'].split('.')[1] for e in value.get('errors') or [] if e.get('draft'))
+        return '\n\n'.join([f"Not run yet: a sample sheet was drafted for {sets}; check it and declare it | {value['run_id']}", *drafts])
+    lines = [f"{'Not run' if stopped else 'Not run yet, a value or input is missing'}: {name} | {value['run_id']}"
              + (' | nothing was computed: input coordinates and the matrices\' genome assembly do not match' if stopped else ''),
              *(f'Data: {n}' for n in value.get('dataset_notes') or []), 'To change:']
-    for e in value.get('errors') or []:
+    from .compiler import NO_NEW_FILES
+    said_files = False
+    for e in [e for e in value.get('errors') or [] if not e.get('folded_into')]:     # a folded one is on the receipt only
         # what the caller needs to fix it is always shown (the bad rows, an example, the missing columns); the rest
         # of an error's fields only when it has no hint; a consequence of this error is said once ("then")
         shown = ('missing', 'n_rows', 'rows', 'example', 'expected', 'actual')
         extra = {k: v for k, v in e.items() if k not in ('where', 'what', 'hint', 'then') and (not e.get('hint') or k in shown)}
-        lines.append(f"- {e['where']}: {e['what']}" + (f" ({json.dumps(extra, ensure_ascii=False)})" if extra else '')
-                     + (f" → {e['hint']}" if e.get('hint') else '') + (f" ({e['then']})" if e.get('then') else ''))
+        if e.get('line'):      # an input with no object in this dataset: every source it accepts (input_sources)
+            lines.append('- ' + e['line'])
+            lines += [f'  {text}' for text in attached(matched, e.get('where'), str(e.get('hint') or ''))]
+            continue
+        lines.append(f"- {where_plain(value, e['where'])}: {e['what']}" + (f" ({json.dumps(extra, ensure_ascii=False)})" if extra else '')
+                     + (f" → {e['hint']}" if e.get('hint') else ''))
+        lines += [f'  {text}' for text in attached(matched, e.get('where'), str(e.get('hint') or ''))]
+        if e.get('then'):
+            lines.append(f"  {e['then']}")
+        if e.get('where', '').startswith('external_sets.') and not said_files:     # a file that failed to read or import
+            lines.append(f"  {NO_NEW_FILES}")
+            said_files = True
+    from .compiler import required_text
     for n in value.get('needs') or []:
-        lines.append('- ' + ('parameter required: ' + n['param'] if 'param' in n else 'input required: ' + n.get('input', json.dumps(n, ensure_ascii=False)))
-                     + ''.join(f"; {k}={json.dumps(v, ensure_ascii=False)}" for k, v in n.items() if k not in ('param', 'input')))
+        if 'param' in n:
+            lines.append('- ' + required_text(n['param'], n)
+                         + ''.join(f"; {k}={json.dumps(v, ensure_ascii=False)}" for k, v in n.items()
+                                   if k not in ('param', 'options', 'means', 'set_type')))
+            lines += [f'  {text}' for text in attached(matched, None, '', n.get('param'))]
+        else:
+            lines.append('- input required: ' + n.get('input', json.dumps(n, ensure_ascii=False))
+                         + ''.join(f"; {k}={json.dumps(v, ensure_ascii=False)}" for k, v in n.items() if k != 'input'))
     for c in value.get('checks') or []:
         if c['result'] == 'mismatch' and not c.get('accepted'):
             if c['check'] == 'assembly':
                 lines += assembly_lines(c)
                 continue
             lines.append(f"- check {c['check']} mismatch: {c['line']} (if it does no harm, add accept=[\"{c['check']}\"] to run)")
-    lines.append('The other parameters resolved; fix the points above and run the same call again; resolved values and the full receipt: detail(run_id=' + repr(value['run_id']) + ').')
+    # I-text (attitude): a route, not a wall. The page says what would make the call run, and that the part it was for
+    # can still be answered another way when the missing value or input cannot be had.
+    if value.get('count_matrix_hint'):
+        lines.append(value['count_matrix_hint'])
+    if kit := value.get('step_skeleton'):
+        lines.append('A script step reads the same inputs: ' + kit['text']
+                     + f" Whole step, ready to fill (inputs listed, run() stubbed): {kit['file']}")
+    elif skeleton := own_step_skeleton(value):
+        lines.append('A script step reads the same inputs: ' + skeleton)
+    defects = [e for e in value.get('errors') or [] if 'library defect' in str(e.get('what', ''))]
+    if defects and len(defects) == len([e for e in value.get('errors') or [] if not e.get('folded_into')]) and not value.get('needs'):
+        # every line is a fault of the library: nothing in the call changes it, so the page does not say to send it again
+        lines.append('Nothing ran. The other parameters resolved (values and the full receipt: detail(run_id=' + repr(value['run_id']) + ')). '
+                     'This is a fault of the library, not something the call can give: leave this measure out and answer its part another way: '
+                     'another measure, a switch, or your own script step in a flow (describe(names=["script"]) has a template); '
+                     "say in the answer what was computed instead and how it differs from the library's method.")
+    else:
+        lines.append('Nothing ran. The other parameters resolved (values and the full receipt: detail(run_id=' + repr(value['run_id']) + ')). '
+                     'To run it: give what the points above name and send the call again. If that cannot be had on these data, '
+                     'leave this measure out and answer its part another way: another measure, a switch, or your own script step in a flow (describe(names=["script"]) has a template); '
+                     "say in the answer what was computed instead and how it differs from the library's method.")
+    if value.get('without'):      # the rest of the request can run without the measures whose input is missing
+        lines.append('The request with those measures omitted: ' + value['without'])
     return '\n'.join(lines)
 
 
@@ -171,8 +254,13 @@ def off_line(value):
     def on(s):
         return (f"{s['parameter']}: {s['on']}" if s.get('on') else
                 f"give {s['parameter']}" + (f" ({s['type']})" if s.get('type') else ''))
+    def describe(row):
+        switches = ', '.join(on(s) for s in row['switches'])
+        if row.get('reason'):
+            return f"{row['measure']} ({row['reason']}, enable with {switches} or {row['alternative']})"
+        return f"{row['measure']} ({switches})"
     return ['Off by default (each computes when its switch is given): '
-            + '; '.join(f"{r['measure']} ({', '.join(on(s) for s in r['switches'])})" for r in rows) + '.']
+            + '; '.join(describe(row) for row in rows) + '.']
 
 
 def registered_line(value):
@@ -204,11 +292,15 @@ def branch_lines(value):
     """The plan's depth branches and label rule (the same-depth checks turned off, the measures it leaves out)."""
     from .depth_rule import lines as depth_lines
     from .label_rule import lines as label_lines
-    skipped = (value.get('how') or {}).get('not_run') or []
+    how = value.get('how') or {}
+    skipped = how.get('not_run') or []
     lines = []
+    for name, by in (how.get('switched_on_by') or {}).items():
+        lines.append(f'{name}=["enabled"] because the call gave {by}.')
     for row in skipped:
         switch = f"{row['switch']}={json.dumps(row['value'], ensure_ascii=False)}"
-        advice = 'consider ' if row['recommended'] else ''
+        # recommended: the data show the reason (e.g. the compared samples' depths differ); the cost is the extra draws
+        advice = 'suggested by these data, it adds the extra draws as steps: ' if row['recommended'] else ''
         lines.append(f"not run: {row['what']}; why: {row['why']}; to run it: {advice}{switch}")
     return depth_lines(value.get('depth_plan')) + label_lines(value.get('label_plan')) + lines
 
@@ -218,7 +310,7 @@ def candidate_lines(value):
     by_definition = {}
     for output in value.get('outputs') or ():
         for item in output.get('supporting_definitions', ()):
-            if item['origin'] not in ('workspace candidate', 'new script'):
+            if item['origin'] not in ('workspace candidate', 'new script', 'workspace operator', 'workspace image'):
                 continue
             revision = item['revision']
             if item['origin'] == 'new script':
@@ -248,7 +340,7 @@ def stop_page(value):
         for c in value.get('checks') or []:
             if c.get('result') != 'mismatch' or c.get('accepted'):
                 continue
-            where = (f"step {c['step']}" + (f" (quantity {c['item']})" if c.get('item') and c['item'] != c['step'] else '')
+            where = ((f"the quantity {c['item']}" if c.get('item') and c['item'] != c['step'] else f"step {c['step']}")
                      if c.get('step') else 'compile time')
             lines += [f"- Stopped at: check {c['check']} of {where}" + (f": {c['title']}" if c.get('title') else ''),
                       f"  Measured: {c.get('line', '')}"]
@@ -259,7 +351,7 @@ def stop_page(value):
     else:
         for e in value.get('errors') or []:
             item = e.get('item')
-            where = e.get('where', '')
+            where = where_plain(value, e.get('where', '')) if value.get('step_owners') else e.get('where', '')
             lines.append("- Failed at: " + (f"quantity {item} ({where})" if item and where else item or where))
             lines.append(f"  Error: {e.get('what', '')}")
             if e.get('hint'):
@@ -320,9 +412,17 @@ def precondition_lines(value):
     single = value.get('single_sample')
     weak = [r for r in rows if r['effect'] == 'weak_evidence']
     rows = [r for r in rows if r['effect'] != 'weak_evidence']
-    from .chrom_scope import chrom_scope_lines, standard_default_lines
-    lines = (standard_default_lines((value.get('how') or {}).get('standard_defaults'))
-             + chrom_scope_lines((value.get('how') or {}).get('chroms_excluded')))
+    from .chrom_scope import chrom_scope_lines, source_lines, standard_default_lines
+    from .measure_schema import snapped_lines
+    from .compiler import pool_lines, unit_lines
+    lines = ([row['hint'] for row in (value.get('how') or {}).get('hic_vectors') or []]
+             + pool_lines((value.get('how') or {}).get('pools')) + unit_lines((value.get('how') or {}).get('map_units'))
+             + snapped_lines((value.get('how') or {}).get('bin_snapped'))
+             + standard_default_lines((value.get('how') or {}).get('standard_defaults'))
+             + chrom_scope_lines((value.get('how') or {}).get('chroms_excluded'))
+             + source_lines((value.get('how') or {}).get('chroms_source'))
+             # an optional output the dataset cannot make (needs a control, one condition): said, not a precondition of the measure
+             + list(dict.fromkeys(x for row in value.get('coverage') or [] for x in row.get('optional_not_made', []))))
     if weak:
         per, by_items = {}, {}
         for r in weak:
@@ -347,11 +447,12 @@ def precondition_lines(value):
             lines.append(f"- {has}: {', '.join(items)}")
     if not rows and not skips and not needs and not off and not data_notes and not single:
         return lines + replicate_lines(replicate) + pairing
-    lines.append('Preconditions not met by this selection (everything else runs as usual):')
+    lines.append('What this selection leaves out (everything else runs as usual):')
     for n in data_notes:
         lines.append(f'- data: {n}')
     if single:
-        lines.append(f"- one sample selected ({single['sample']}): nothing is compared between samples"
+        lines.append(f"- one sample selected ({single['sample']}): steps that compare samples do not apply; quantities "
+                     f"within this sample and their tests on this map are computed"
                      + (f"; {single['left_out']} steps that compare pairs of samples are left out" if single['left_out'] else '')
                      + ('; replicate variation reads "no replicates, cannot be estimated"' if single['no_replicates'] else '')
                      + '.')
@@ -405,7 +506,7 @@ def replicate_lines(rows):
     if not rows:
         return []
     return ['Replicates of unverified origin (the verdicts treat these samples as replicates; check that they are, '
-            'or compare them as separate conditions, where a single sample still gives a verdict with weak evidence):'] + [
+            'or compare them as separate conditions, where a comparison with a single sample is judged against the other side\'s replicate pairs only ([single sample side])):'] + [
         f"- {r['condition']} ({', '.join(r['samples'])}): {'; '.join(r['why'])}" for r in rows]
 
 
@@ -436,6 +537,14 @@ def pairing_lines(rows):
                   'the reference group, or give paired_controls, to pair them):'] + [
             f"- {r['sample']}: registered paired control {', '.join(r['controls'])} ({r['why']})" for r in rows]
     return lines
+
+
+def empty_default(row):
+    """A parameter row whose value is empty ('', [], {}, null) and is the template's default (left to the template, or
+    marked equal to the default): nothing to read on a parameter page."""
+    if row.get('value') not in ('', [], {}, None):
+        return False
+    return bool(row.get('equals_default')) or (row.get('from') == 'query' and row.get('origin') == 'template')
 
 
 def given_values(how, head):
@@ -488,6 +597,32 @@ def earlier_lines(value):
     return out
 
 
+def memory_lines(value):
+    """Explain estimates over the run's memory limit and how memory admission applies to them."""
+    plan = value.get('memory_plan') or {}
+    sources = {'declared': "its operator's declaration", 'default': "the default for an operator without one",
+               'measured': 'what this run measured'}
+    if plan.get('admission') == 'off':
+        return [f"Memory: job {row['job']} of {row['step']} needs about {row['gb']:g} GB "
+                f"({sources.get(row['source'], row['source'])}), more than this run's limit of "
+                f"{plan['limit_gb']:g} GB ({plan['limit_source']}). Memory admission is off."
+                for row in plan.get('over_limit') or []]
+    return [f"Memory: job {row['job']} of {row['step']} needs about {row['gb']:g} GB ({sources.get(row['source'], row['source'])}), "
+            f"more than this run's limit of {plan['limit_gb']:g} GB ({plan['limit_source']}): "
+            + ("the run is refused before any job starts" if row['source'] == 'declared' else
+               "it runs alone and may still be killed")
+            + "; fewer chromosomes, a coarser bin size or a larger limit makes it fit."
+            for row in plan.get('over_limit') or []]
+
+
+def imported_gene_lines(value):
+    return [f"Imported {row['name']} as gene_set. Columns: {', '.join(row['columns'])}. "
+            f"Rows left out: {row['rows_left_out']} ({row['rows_other_features']} from other features)."
+            + (f" {row['ids_on_several_chromosomes']} gene IDs sit on more than one chromosome (e.g. chrX and chrY "
+               f"pseudoautosomal copies); each locus is kept." if row.get('ids_on_several_chromosomes') else '')
+            for row in value.get('external_sets', []) if 'rows_other_features' in row]
+
+
 def plan_page(value):
     """A plan_only run that compiled: the steps it would run and the values not left to the template
     default, so the agent can confirm the plan without detail (user note 23)."""
@@ -497,6 +632,22 @@ def plan_page(value):
              + (f" | plan_id {value['plan_id']}" if value.get('plan_id') else ''),
              *precondition_lines(value), *previous_line(value), *composed.get('lines', []),
              'Steps to run (id = action(input slot<-source) each per item ×jobs; steps under a switch that is off are not listed):', *('- ' + line for line in value['plan'])]
+    from .planner.coverage import coverage_line
+    first = 1
+    if line := coverage_line(value.get('coverage'), given=bool(how.get('parts_given'))):
+        lines.insert(1, line)      # one line right after the head, no list prefix: the page's first issue stays the first item
+        first = 2
+        if kit := next((r['step_skeleton'] for r in value.get('coverage') or [] if r.get('step_skeleton')), None):
+            # a part no measure answers and the first measure the catalog offers for it: its script step, ready to fill
+            lines.insert(2, f"A script step for {kit['measure']}, the first candidate: {kit['text']} Whole step, ready to fill: {kit['file']}")
+            first = 3
+    from .readings_text import rests_on_line
+    if line := rests_on_line(how.get('readings'), by_measure=True):
+        lines.insert(first, line)  # beside the Coverage line: what the conclusions rest on, from how.readings (R-d)
+        first += 1
+    from .planner.unread import unread_line
+    if line := unread_line(value.get('unread_inputs')):
+        lines.insert(first, line)  # the sets the call or the registry has that no asked measure reads (stage 2.3b-g)
     # the measures off by default, the depth branch and the expected time, just before the steps
     at = next(i for i, x in enumerate(lines) if x.startswith('Steps to run'))
     definitions = {(d['name'], d['origin']) for group in value.get('definitions', {}).values() for d in group}
@@ -504,15 +655,40 @@ def plan_page(value):
     if value.get('comparison'):
         basis.append(f"Comparison: {value['comparison']}")
     basis.append(f"Question review status: {value['query']['status']}")
-    lines[at:at] = [*basis, *registered_line(value), *earlier_lines(value), *off_line(value), *branch_lines(value)]
+    lines[at:at] = [*basis, *registered_line(value), *imported_gene_lines(value), *earlier_lines(value),
+                    *off_line(value), *branch_lines(value)]
+    if ice_skipped := how.get('ice_skipped'):
+        lines.insert(at, 'ICE skipped: no step reads it (' + ', '.join(ice_skipped) + ').')
+    from .plan_cost import cost_lines
+    from .plan_loop_positions import position_lines
+    decision_at = next((i for i, line in enumerate(lines) if line.startswith("External files:")), at)
+    lines[decision_at:decision_at] = [*position_lines(how), *cost_lines(value)]
     lines += given_values(how, 'Parameters (given by the caller, the dataset and the data registry; the rest take the template default): ')
+    if mapping := how.get('bin_size_mapping'):
+        if mapping['families']:
+            lines.append(f"bin_size={mapping['value']} applied to {', '.join(mapping['families'])}.")
+        for family, parameter in mapping.get('taken', {}).items():
+            lines.append(f"bin_size taken as {parameter} ({family}-only request).")
+        for family, row in mapping.get('defaults', {}).items():
+            lines.append(f"bin_size={mapping['value']} left {family} at its default ({row['parameter']}) because {row['why']}.")
+    if value.get('method_choices'):
+        lines += ['Method choices', *value['method_choices']]
+    lines.extend(f"- {row['measure']}: the id becomes {row['id']}"
+                 for row in how.get('measure_recipes', []) if row.get('changed'))
     lines.append('Inputs (sample names; objects that are not samples by set name; empty = nothing selected, an optional input is then not used): ' + '; '.join(
         f"{k}: {', '.join(map(str, v)) or 'empty'}" for k, v in value.get('plan_inputs', {}).items()))
-    failed = [c for c in value.get('checks') or [] if c['result'] != 'pass']
-    lines.append('Checks: ' + ('all passed' if not failed else '; '.join(f"{c['check']} {c['result']}: {c['line']}" for c in failed)))
+    checks = value.get('checks') or []
+    failed = [c for c in checks if c['result'] != 'pass' and c['check'] != 'quality']   # its units are the Quality lines
+    assessment = 'none recorded' if not checks else 'all passed'
+    if failed:
+        assessment = '; '.join(f"{c['check']} {c['result']}: {c['line']}" for c in failed)
+    lines.append('Checks: ' + assessment)
+    lines.extend(row['line'] for row in how.get('quality') or [] if row.get('line'))
+    lines.extend(memory_lines(value))
     lines.extend(row['hint'] for row in value.get('reuse_warnings') or [])
     lines.extend(row['hint'] for row in value.get('literal_warnings') or [])
     lines.extend(row['hint'] for row in value.get('text_warnings') or [])
+    lines.extend(row['hint'] for row in value.get('vector_choices') or [])
     if value.get('literal_warnings_detail'):
         lines.append('Full list of literals: ' + value['literal_warnings_detail']['path'] + ' (the receipt field literal_warnings also keeps the full text).')
     lines.append((f"Next: run(plan_id={value['plan_id']!r}) runs exactly this plan" if value.get('plan_id') else
@@ -527,7 +703,8 @@ def plan_page(value):
         f"Steps to run: {len(value['plan'])} steps, more than this page has room for, so here they are summed per block "
         f"(block: steps, jobs; the actions). Every step with its wiring and values: detail(run_id={value['run_id']!r}, "
         "section=\"steps\", page=0) and the pages after it; one step: detail(run_id=..., step=<id>).",
-        *('- ' + line for line in step_blocks(value['plan']))]
+        *('- ' + line for line in step_blocks(value['plan'])),
+        *('- ' + line for line in value['plan'] if PLAN_STEP_NOTE_SEPARATOR in line)]
     return '\n'.join(lines)
 
 
@@ -567,6 +744,7 @@ def step_blocks(plan):
     the order they first run."""
     blocks = {}
     for line in plan:
+        line = line.partition(PLAN_STEP_NOTE_SEPARATOR)[0]
         sid, _, rest = line.partition(' = ')
         action = rest.split('(', 1)[0].strip()
         jobs = re.search(r'×(\d+)\s*$', line)
@@ -606,7 +784,8 @@ def wire(value):
             # the cards page says it above its index; without cards it goes right under the status line
             from .checks import accepted_lines
             lines += accepted_lines(value.get('checks'))
-        lines += [*partial_lines(value), *precondition_lines(value), *previous_line(value), *earlier_lines(value)]
+        lines += [*partial_lines(value), *precondition_lines(value), *previous_line(value), *imported_gene_lines(value),
+                  *earlier_lines(value)]
         if failed:
             lines += errors_lines(value)
         elif value.get('unavailable') and not value.get('cards'):   # the cards say it themselves
@@ -666,6 +845,91 @@ def wire(value):
 # below that. A lower threshold made most describe pages and both lists a preview plus a file read (decision F2,
 # 11-19).
 INDEX = 2000
+
+
+def caller_inputs_line(caller, library, dataset):
+    """Show inventory rows beside possible external-set bindings, without opening the listed files."""
+    from .catalog import external_inputs, input_kinds
+    from .importing import adapter_types, default_type, signal_declaration_example
+
+    inventory = Path(caller) / 'inputs.tsv'
+    formats = Counter()
+    files = []
+    try:
+        with inventory.open(encoding='utf-8', newline='') as stream:
+            for index, row in enumerate(csv.DictReader(stream, delimiter='\t'), start=2):
+                if not row.get('path'):
+                    continue
+                suffixes = Path(row['path']).suffixes
+                compressed = suffixes and suffixes[-1].lower() in ('.gz', '.bz2', '.xz')
+                suffix = ''.join(suffixes[-2:] if compressed else suffixes[-1:]).lower().lstrip('.')
+                kind = 'bigWig' if suffix in ('bw', 'bigwig') else suffix or 'no extension'
+                formats[kind] += 1
+                files.append((index, Path(row['path']), kind))
+    except (OSError, UnicodeError):
+        return ''
+    if not files:
+        return ''
+    summary = [f'{count} {kind[:24]}' for kind, count in formats.most_common(6)]
+    if len(formats) > len(summary):
+        summary.append(f'{len(formats) - len(summary)} other formats')
+    count = len(files)
+    rows = 'row' if count == 1 else 'rows'
+    lines = [f'Caller input files listed in inputs.tsv ({count} {rows}, {", ".join(summary)}). '
+             'Open inputs.tsv in the caller files for paths.']
+    bindings = external_inputs(library)
+    recipes = {suffix: recipe for recipe in input_kinds(library).values() for suffix in recipe['suffixes']}
+    registered = {Path(spec['file']['path']): (name, spec) for name, spec in dataset.external_sets.items()
+                  if (spec.get('file') or {}).get('path')}
+    adapters = {'bigWig': ('signal_bigwig',), 'bedgraph': ('signal_bedgraph',),
+                'bedpe': ('loop_bedpe',), 'bed': ('peak_bed', 'boundary_table', 'gene_bed', 'motif_bed')}
+    groups = {}
+    track_adapters = set()
+    for index, path, kind in files:
+        file_kind, types = None, []
+        if path in registered:
+            name, spec = registered[path]
+            types = [spec.get('type') or default_type(spec.get('adapter'))]
+            file_kind = next((r['name'] for r in recipes.values() if spec.get('declare', {}).get(r['name'])), None)
+            label = f'{types[0]} registered as {name!r}. Select that name without redeclaring it'
+        elif recipe := recipes.get(kind):
+            file_kind = recipe['name']
+            label = f'possible {recipe["title"]}. If the archive has those contents, use describe(names=["{file_kind}"])'
+        elif choices := adapters.get(kind):
+            types = [type_ for adapter in choices for type_ in adapter_types(adapter)]
+            label = kind + '. See ' + ' or '.join(f'describe(names=["{adapter}"])' for adapter in choices)
+            if kind in ('bigWig', 'bedgraph'):
+                track_adapters.update(choices)
+        elif kind in ('gtf', 'gtf.gz'):
+            label = 'GTF annotation. Convert to a gene interval table to bind a gene_set slot'
+        else:
+            label = f'{kind}. Check the file contents to identify a compatible input slot'
+        slots = [
+            f'{slot} (params.{binding["parameter"]})' for slot, binding in bindings.items()
+            if (binding.get('file_kind') == file_kind if file_kind
+                else not binding.get('file_kind') and binding['type'] in types)
+        ]
+        if slots:
+            label += '. Slots accepting this type (check the required contents on the measure page): ' + ', '.join(slots)
+        groups.setdefault(label, []).append(f'row {index} {path.name}')
+    for adapter in sorted(track_adapters):
+        lines.append(f'For each {adapter} file use a distinct external_sets entry shaped like '
+                     f'{json.dumps({"track_name": signal_declaration_example(adapter)}, ensure_ascii=False)}. '
+                     'Add the set names needed for the comparison to the listed measure parameter.')
+    for label, entries in groups.items():
+        lines.append(f'{label}:')
+        lines.extend(f'- {entry}' for entry in entries)
+    # a file whose coordinates the dataset's build does not hold, said now and not at the compile that would stop on it
+    # (the import's own checks: assembly_check.caller_file_line); a registered file declared its assembly at import
+    from .assembly_check import CALLER_FILE_ROWS, caller_file_line
+    candidates, build = getattr(dataset, 'assembly_check', None), (getattr(dataset, 'raw', None) or {}).get('assembly')
+    builds = [f'row {index} {path.name}: {said}' for index, path, kind in files if path not in registered
+              if (said := caller_file_line(path, kind, candidates, build))]
+    if builds:
+        lines.append(f'Build of the listed files against this dataset ({build}), from their own coordinates (the first '
+                     f'{CALLER_FILE_ROWS:,} rows of an interval file, the header of a bigWig):')
+        lines.extend(f'- {entry}' for entry in builds)
+    return '\n'.join(lines)
 
 
 def _heading(line):
@@ -744,18 +1008,20 @@ def batch_reply(ws, names, value):
 # refuses a call without the request text or with a name, and an argument a tool does not have is refused.
 RULES = ('Rules for every call: pass the user\'s request to find(question=...) word for word, every time (do not summarize or reword it). '
          'Look up a name (a scientific question, measure, operator, type, parameter set, file format, "catalog", "authoring", "script") with describe(names=[...]), not with find. '
-         'Get the plan before running (explain(query=question name, params=...) or run(..., plan_only=true) compiles without running). '
-         'When the request points at data the registry does not match (e.g. "these two samples" without saying which), ask the user; plan with registry defaults as usual; the plan says where each value comes from. '
-         'run waits until the computation is done, long ones too (progress every 60 seconds); do not set wait=0 and poll, and do not run the Python API in a background shell. ')
-FLOW = ('Flow: 1. find(question=the user\'s words) gives this dataset\'s facts and its scientific questions. 2. A question fits: '
-        'ask(question, request, query=its name), explain(request_id, query, params) for its plan, then run(plan_id). 3. detail reads the results. ')
+         'explain(query=question name, params=...) or run(..., plan_only=true) returns the plan without running it. '
+         'When the request points at data the registry does not match (e.g. "these two samples" without saying which), ask the user where one is present; otherwise choose, and say which choice and why; plan with registry defaults as usual; the plan says where each value comes from. '
+         'run waits until the computation is done, long ones too (progress every 60 seconds); do not set wait=0 and poll, and do not run the Python API in a background shell. '
+         'No one will supply new or replacement files during this session; work with the files given (a damaged file can be read in part, or the part reported as not done with the reason). ')
+FLOW = ('Ways in: find(question=the user\'s words) gives this dataset\'s facts and its scientific questions. A question that fits: '
+        'ask(question, request, query=its name), explain(request_id, query, params) for its plan, run(plan_id). A part no question '
+        'covers: your own script step in a flow (describe(names=["script"]) has a template). detail reads the results. ')
 
 
 def instructions(lib, composes):
     """The server instructions. A set with lists (assetset.yaml `listing:`): its usage text, the same text as the first
     page and describe(names=["usage"]), and the library's size; else RULES and FLOW. Neither names the library's
     questions or measures, so the text every connection reads does not grow with the library."""
-    from .composing import set_names
+    from .catalog import set_names
     from .finding import listing_module
     module = listing_module(lib)
     measures = sum(1 for kind in set_names(lib).values() if kind == 'measure') if composes else 0
@@ -766,12 +1032,12 @@ def instructions(lib, composes):
     return LIFECYCLE_FLOW + RULES + FLOW + size
 
 
-LIFECYCLE_FLOW = ('Default workflow: ask(question=an English domain question, request=the original user text) '
-                  'records both and matches the question. Explain a selected query with explain(request_id=..., query=..., params=...). '
-                  'Return unresolved choices to the user; explain again with their choices. Explain executes no jobs. '
-                  'Run the reviewed plan with run(plan_id=...). Changed inputs require a new explain. '
-                  'run(..., plan_only=true) and compose(..., plan_only=true) explain in the same way and return a plan_id; '
-                  'without plan_only they explain and run at once. find/catalog/describe remain available for discovery. ')
+LIFECYCLE_FLOW = ('Plans and runs: ask(question=an English domain question, request=the original user text) records both '
+                  'and matches the registered questions. explain(request_id=..., query=..., params=...) makes the plan of a '
+                  'chosen question without running jobs; run(plan_id=...) runs that plan. compose(..., plan_only=true) and '
+                  'run(..., plan_only=true) make a plan the same way and return a plan_id; without plan_only they plan and run '
+                  'at once. A plan lists the choices it could not settle: settle those the request and the data settle; for the '
+                  'others, ask the user where one is present; otherwise choose, and say which choice and why. Changed inputs make a new plan. ')
 
 
 async def finished(ctx, ws, result, wait):
@@ -794,21 +1060,29 @@ def lifecycle_wire(value):
     if 'receipt' in value:
         receipt = value['receipt']
         if receipt.get('will_not_produce'):
-            # first screen: what these inputs cannot give, and what would give it (ask the user before running)
+            # first screen: what these inputs cannot give, and what would give it
             rows = receipt['will_not_produce']
             shown = lambda row: dict(result=row['title'], outputs=row['outputs'], why=row['why'], give=row['give'],
                                      **({'fix': row['fix']} if row.get('fix') else {}))
             public['will_not_produce'] = dict(
-                note='With these inputs the plan will not produce the results under `results`. Tell the user and ask '
-                     'whether to give or set what is listed (then explain again) or to run without them. `parts`: '
+                note='With these inputs the plan will not produce the results under `results`; `give` says what would. '
+                     'Routes: give or set it (external_sets, params) and plan again; compute that result as your own '
+                     'script step in a flow (describe(names=["script"])); or run without it and say so in the answer. When only '
+                     'the user can supply it, ask the user where one is present; otherwise choose, and say which choice and why. `parts`: '
                      'results that still come out, without the outputs named (often plots switched off); mention '
                      'them only when the user asked for those outputs.',
                 results=[shown(row) for row in rows if row.get('whole')],
                 parts=[shown(row) for row in rows if not row.get('whole')])
+        from .planner.coverage import short_rows
+        if short := short_rows(receipt.get('coverage')):
+            # first screen: the parts the plan does not give whole, in the caller's words
+            public['coverage'] = [{k: row.get(k) for k in ('part', 'status', 'reason', 'give')} for row in short]
         public.update(query=query_head(receipt.get('query'), f"detail(plan_id={value['plan_id']!r}, section='limits')"),
                       plan=receipt.get('plan'),
                       parameters_detail=f"detail(plan_id={value['plan_id']!r}, section='parameters')")
-        if lines := branch_lines(receipt):
+        from .compiler import pool_lines, unit_lines
+        how_ = receipt.get('how') or {}
+        if lines := pool_lines(how_.get('pools')) + unit_lines(how_.get('map_units')) + list(branch_lines(receipt) or []):
             public['plan_notes'] = lines
     elif 'run_id' in value:
         rendered = wire(value)
@@ -856,16 +1130,19 @@ def crash_text(tool, exc):
         or traceback.extract_tb(exc.__traceback__)
     at = f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ''
     return (f"{tool} could not handle this call ({type(exc).__name__}: {exc}{at}). This is a fault of the engine, not "
-            "of your values: say so in your answer; the same call with other values may still fail the same way.")
+            "of your values, and nothing was started. The same call with other values may fail the same way; the step can "
+            "be computed as your own script step in a flow (describe(names=[\"script\"])). Say in the answer which call failed.")
 
 
-def refusal_page(tool, name, text):
+def refusal_page(tool, name, text, fault=False):
     """A call a tool did not take, as a page rather than an exception (an exception reaches the agent prefixed
-    "Error executing tool <tool>"): which call, that nothing was started, the reason with what to give instead."""
+    "Error executing tool <tool>"): which call, that nothing was started, the reason with what to give instead. `fault`: the
+    cause is a fault of the engine (crash_text), so there is nothing in the call to change and the page does not say there is."""
     return CallToolResult(content=[TextContent(type='text', text='\n'.join([
         f"Not run: {tool}" + (f" {name}" if name else '') + ' | nothing was started or written',
         f"- {text}",
-        'Change the call as said and send it again.']))], isError=True)
+        'Nothing ran; this is a fault of the engine, not something the call can change.' if fault
+        else 'Nothing ran; the line above says what the call needs.']))], isError=True)
 
 
 # An argument a tool does not take is otherwise dropped by the SDK without a word (pydantic ignores extra fields): a
@@ -880,7 +1157,16 @@ class HiCAgentServer(MCPServer):
             hints = [f"{k} (closest: {', '.join(close)})" if (close := difflib.get_close_matches(k, sorted(known), 2, 0.5)) else k
                      for k in unknown]
             return refusal_page(name, None, f"{name} has no argument {', '.join(hints)}; its arguments are {', '.join(sorted(known))}.")
-        return await super().call_tool(name, arguments, context)
+        try:
+            return await super().call_tool(name, arguments, context)
+        except Exception as exc:
+            locked = exc
+            while locked is not None and not isinstance(locked, WorkspaceLocked):
+                locked = locked.__cause__ or locked.__context__
+            if locked is None:
+                raise
+            # what the agent reads instead of "Error executing tool <tool>": the lock, the wait, the retry
+            return CallToolResult(content=[TextContent(type='text', text=f'Failed: {name} | {locked}')], isError=True)
 
 
 def create_server(dataset=None, workspace=None, assets=None, registry=None, previous=None):
@@ -898,14 +1184,15 @@ def create_server(dataset=None, workspace=None, assets=None, registry=None, prev
         if name not in workspaces:
             workspaces[name] = open_workspace(name, assets_dir=assets, registry_dir=registry)
         return workspaces[name]
-    composes = workspaces[dataset].library().manifest.get('composer')
+    from .catalog import composes as composes_by_name
+    composes = composes_by_name(workspaces[dataset].library())
     mcp = HiCAgentServer('HiCAgent', instructions=instructions(workspaces[dataset].library(), composes))
 
     @mcp.tool(structured_output=False)
     async def ask(question: str, request: str, dataset: str = initial_dataset,
                   query: str | None = None, params: dict | None = None) -> CallToolResult:
-        """Start a request: question is its English domain formulation; request preserves the user's original text.
-Return matches and choices to resolve, then explain the selected query. No computation is started. query=a registered
+        """Record a request: question is its English domain formulation; request preserves the user's original text.
+Returns the matching registered questions and the choices a plan needs; explain plans the chosen one. No computation is started. query=a registered
 question's name plans that question with params (its values; the plan says where each value comes from)."""
         try:
             return lifecycle_wire(await asyncio.to_thread(ws_for(dataset).ask, question, request, query=query, params=params))
@@ -917,7 +1204,7 @@ question's name plans that question with params (its values; the plan says where
                       query: str | None = None, flow: str | None = None, params: dict | None = None,
                       provide: dict | None = None, accept: list[str] | None = None,
                       external_sets: dict | None = None, name: str | None = None) -> CallToolResult:
-        """Explain and persist a plan without executing jobs. Resolve required decisions with the user and explain again.
+        """Explain and persist a plan without executing jobs. A required decision the request and the data settle is yours to set; for the others, ask the user where one is present; otherwise choose, and say which choice and why; then explain again.
 Only a ready plan can run with run(plan_id=...). detail(plan_id=..., section='parameters') pages resolved values and sources; section='limits' lists the template's limits."""
         try:
             result = await asyncio.to_thread(ws_for(dataset).explain, request_id=request_id, query=query, flow=flow,
@@ -936,7 +1223,21 @@ Only a ready plan can run with run(plan_id=...). detail(plan_id=..., section='pa
 
     @mcp.tool(structured_output=False)
     async def register_operator(manifest: str, dataset: str = initial_dataset, replace: bool = False) -> CallToolResult:
-        """Register a workspace-local YAML operator and its declared Python sources as a candidate revision."""
+        """Register your own operator (and, when a method truly needs one, an image) in this workspace only, as an unreviewed candidate: use it when the library has no measure or operator for a step the request needs and the step must compose with library operators (for_each, as the input of a library operator); a one-off computation is simpler as a script step in a flow (describe(names=["script"])). It stays in this workspace and is not added to the library; it is used by name in flows here (operator: <name>), and the run page names it as unreviewed. manifest is the path of a YAML file like:
+operators:
+  my_caller:
+    impl: my_caller.py               # defines run(ctx, inputs, params) -> StepOutput; beside the manifest
+    sources: [helpers.py]            # other files it imports, relative (from .helpers import ...)
+    does: "What it computes, in one sentence, as the paper or tool defines it."
+    inputs: {tracks: {type: di_track, count: {min: 1}}}
+    outputs: {domains: {type: domain_set, files: [result/my_caller/domains.parquet], identity: {reference: inherit}}}
+    params: {seed: {type: int, default: 0, basis: "Why this default: the paper's or the tool's value."}}
+    reads_facts: {tracks: [sample, condition]}
+    reference: {source: "Paper and tool", script: "file of the original", same: ["what matches"], differs: ["what does not"]}
+The code runs in the worker image (Python 3.12 with numpy, pandas, scipy, scikit-learn, cooler, cooltools) and imports only these, the standard library, hicagent.asset_api (StepOutput) and its own sources, never assets.* (copy a helper instead). Python there is the usual way. If the method truly needs another tool, add its image in the same manifest, pinned by digest, and run the tool's own script:
+images:
+  tadcompare-1.20.0: {path: "docker://quay.io/biocontainers/bioconductor-tadcompare@sha256:<digest>", source: "where it comes from (tag, build)"}
+with, on the operator, environment: tadcompare-1.20.0 and interpreter: [Rscript] (impl is then the script; it reads the job file given as its last argument and writes the result file it names: describe(names=["operators"])). replace=true installs a new revision under the same name."""
         try:
             return wire(await asyncio.to_thread(ws_for(dataset).register_operator, manifest, replace=replace))
         except Exception as exc:
@@ -957,13 +1258,16 @@ query is refused: a chosen question is planned with ask(question, request, query
         try:
             ws = ws_for(dataset)
             seen = dict(lists_shown)   # kept only once the reply is built: a failed find leaves the lists unseen
-            reply = to_file(ws, 'find', wire(ws.find(question, shown=seen)))
+            reply = wire(ws.find(question, shown=seen))
+            if inputs := caller_inputs_line(Path.cwd(), ws.library(), ws.dataset):
+                reply.content[0].text = inputs + '\n\n' + reply.content[0].text
+            reply = to_file(ws, 'find', reply)
             lists_shown.update(seen)
             return reply
         except ValueError as exc:
             return refusal_page('find', query, str(exc))
         except Exception as exc:
-            return refusal_page('find', query, crash_text('find', exc))
+            return refusal_page('find', query, crash_text('find', exc), fault=True)
 
     @mcp.tool(structured_output=False)
     def describe(names: list[str] | str | None = None, dataset: str = initial_dataset, name: str | None = None) -> CallToolResult:
@@ -986,42 +1290,42 @@ A reply longer than 40,000 characters is kept whole in a file in the workspace; 
         except ValueError as exc:
             return refusal_page('describe', label, str(exc))
         except Exception as exc:
-            return refusal_page('describe', label, crash_text('describe', exc))
+            return refusal_page('describe', label, crash_text('describe', exc), fault=True)
 
     @mcp.tool(structured_output=False)
     async def run(ctx: Context, dataset: str = initial_dataset, query: str | None = None, flow: str | None = None, params: dict | None = None,
             provide: dict | None = None, plan_only: bool = False, accept: list[str] | None = None,
             wait: float | None = None, question: str | None = None, name: str | None = None,
             external_sets: dict | None = None, like: str | None = None,
-            plan_id: str | None = None, choices: dict | None = None) -> CallToolResult:
+            plan_id: str | None = None, choices: dict | None = None, parts: list[dict] | None = None) -> CallToolResult:
         """Run a reviewed explain result with plan_id. choices may echo explained values; changes require explain again.
 Expert calls: query is a scientific question's name from the question catalog (a composition's plan is run with the plan_id compose(..., plan_only=true) returns); params holds only the values that change; plan_only=true explains without running and returns a plan_id; unknown arguments are refused.
-Compile and run a query or a query file; external_sets={set name: declaration} imports unregistered files read-only, declaration format in describe(names=["external_sets"]); an earlier run's object in this workspace goes in provide or external_sets as {"object": "<id>"}. When done, deliverables gives a readable bounded summary per file, methodology the methods actually used and the checks, judgment where to fill in the judgment, and basis can be cited directly; with no delivered files, outputs[].table returns the declared tables, and how.methods has one line per finished operator, listing only the parameters used that differ from the registered defaults and the source script name; full card at the how.methods_detail path or describe(names=[operator name]). run without wait waits until the computation is done, long ones too (the engine reports progress every 60 seconds and the call is not cut off); do not set wait=0 and poll yourself, and do not call the Python API in a shell background job and poll it. To do it as last time and change only a few values: like="previous" (the latest run of the same template in the previous request; when none was handed over, this workspace\'s own latest run of it, completed first, and the reply says which run it took) or like=run_id; the parameters, provide, external_sets and accept set last time are carried over as they were, and params holds only what changes now; unchanged steps are reused."""
+Compile and run a query or a query file; external_sets={set name: declaration} imports unregistered files read-only, declaration format in describe(names=["external_sets"]); an earlier run's object in this workspace goes in provide or external_sets as {"object": "<id>"}. When done, deliverables gives a readable bounded summary per file, methodology the methods actually used and the checks, judgment where to fill in the judgment, and basis can be cited directly; with no delivered files, outputs[].table returns the declared tables, and how.methods has one line per finished operator, listing only the parameters used that differ from the registered defaults and the source script name; full card at the how.methods_detail path or describe(names=[operator name]). run without wait waits until the computation is done, long ones too (the engine reports progress every 60 seconds and the call is not cut off); do not set wait=0 and poll yourself, and do not call the Python API in a shell background job and poll it. To do it as last time and change only a few values: like="previous" (the latest run of the same template in the previous request; when none was handed over, this workspace\'s own latest run of it, completed first, and the reply says which run it took) or like=run_id; the parameters, provide, external_sets and accept set last time are carried over as they were, and params holds only what changes now; unchanged steps are reused. parts=[{"part": "<what you want answered, in your words>", "measures": [measure ids]}] makes the plan's coverage field answer per part (planned, partial, not_planned, not_available); a part without a target changes no step or value. A part no measure answers yet is given with measures: [] (its coverage then says so); it is a part to answer another way (another measure, or your own script step), not an error. A part may also give target={"type": ...}: region or domain with region "chrom:start-end"; element with name and/or region, and partners; contrast with conditions [a, b]; series with an optional name; features with sets [names]. The plan then fills the parameter that takes that kind of target, adds a measure that answers it if none of the part's measures does, and says in coverage and how.targets what became of it, so state the type yourself: the words of the part are never read."""
         ws = ws_for(dataset)
         try:
             if plan_id:
-                if plan_only or any(v is not None for v in (query, flow, params, provide, accept, question, name, external_sets, like)):
+                if plan_only or any(v is not None for v in (query, flow, params, provide, accept, question, name, external_sets, like, parts)):
                     raise ValueError('plan_id runs the explained invocation; use explain again to change its arguments.')
                 result = await asyncio.to_thread(ws.run_plan, plan_id, choices, wait=0)
             else:
                 if choices is not None:
                     raise ValueError('choices requires plan_id')
-                result = await asyncio.to_thread(ws.run, query, flow, params, provide, plan_only, accept, 0, question, name, external_sets, like)
+                result = await asyncio.to_thread(ws.run, query, flow, params, provide, plan_only, accept, 0, question, name, external_sets, like, parts)
         except ValueError as exc:
             return refusal_page('run', query or flow, str(exc))
         except Exception as exc:
-            return refusal_page('run', query or flow, crash_text('run', exc))
+            return refusal_page('run', query or flow, crash_text('run', exc), fault=True)
         result = await finished(ctx, ws, result, wait)
         return lifecycle_wire(result) if plan_id else wire(result)
 
     @mcp.tool(structured_output=False)
     async def detail(ctx: Context, dataset: str = initial_dataset, run_id: str | None = None, object_id: str | None = None, section: str | None = None,
-               check: str | None = None, page: int = 0, page_size: int = 20, wait: float | None = None, step: str | None = None,
+               check: str | None = None, page: int = 0, page_size: int | None = None, wait: float | None = None, step: str | None = None,
                path: str | None = None, columns: list[str] | None = None, where: dict | None = None,
                measure: str | list[str] | None = None, plan_id: str | None = None,
-               request_id: str | None = None) -> CallToolResult:
+               request_id: str | None = None, order_by: str | None = None, top: int | None = None) -> CallToolResult:
         """Rules: detail reads only runs made in this workspace; long sections come in pages (page=0, 1, …) and the reply says how many there are.
-detail needs run_id (or plan_id, request_id, object_id): every run, compose and explain reply carries them. The summary is merged by logical step; section=steps/jobs/values/checks are paged, check= looks up a check, wait= waits for a change in progress. section=steps gives each step's wiring, parameters, job count and reuse; step=step id gives that step's full declaration and checks. section=deliverables gives per-file notes (path=directory or file for that part only), section=methodology the full methods text (when long, in parts: page=0, 1, … reads part 1, 2, …); section=limits all limits the template registers (also with plan_id; the run and explain replies list the ones that always hold and count the conditional ones, which may apply to this plan); section=cards, measure=measure name or list of names gives the full verdict card: the verdict cards in the run reply are only the first screen (a long card page is cut there to each card's header and first lines, and the reply says so; the whole page is the delivery file cards.md); to see a measure's verdict range, each seed, the other depth branch, each sample's value with numerator and denominator, all limits and the delivered tables, use this; it costs less than reading the tables (without measure: all the cards if they fit one reply, else each card's name and size; the cards go back in order up to about 40,000 characters a call and the rest are named); section=table, path=a delivered table gives some columns and rows of it (columns=[column], where={column: value or list of values}), compact with no alignment spaces; it costs less than cat on the whole table. A reply longer than 40,000 characters is kept whole in a file in the workspace; the reply names the file, what it holds (with line numbers) and its start."""
+detail needs run_id (or plan_id, request_id, object_id): every run, compose and explain reply carries them. The summary is merged by logical step; section=steps/jobs/values/checks are paged, check= looks up a check, wait= waits for a change in progress. section=steps gives each step's wiring, parameters, job count and reuse; step=step id gives that step's full declaration and checks. section=deliverables gives per-file notes (path=directory or file for that part only), section=methodology the full methods text (when long, in parts: page=0, 1, … reads part 1, 2, …); section=limits all limits the template registers (also with plan_id; the run and explain replies list the ones that always hold and count the conditional ones, which may apply to this plan); section=cards, measure=measure name or list of names gives the full verdict card: the verdict cards in the run reply are only the first screen (a long card page is cut there to each card's header and first lines, and the reply says so; the whole page is the delivery file cards.md); to see a measure's verdict range, each seed, the other depth branch, each sample's value with numerator and denominator, all limits and the delivered tables, use this; it costs less than reading the tables (without measure: all the cards if they fit one reply, else each card's name and size; the cards go back in order up to about 40,000 characters a call and the rest are named); section=table, path=a delivered table gives some columns and rows of it (columns=[column], where={column: value or list of values}), compact with no alignment spaces; it costs less than cat on the whole table. A table is read in pages of rows: page counts from 0 (page=0 is the first rows, page=1 the next, …) with page_size=rows a page (without it, as many rows as fit about 8,000 characters); order_by=a column (a - in front for descending) puts the rows in that order first, and top=n keeps only the first n rows after that, so order_by=\"-value\", top=10 is the ten largest. When rows are left out, the reply's last line says which rows it shows (rows first–last of n) and is the call for the next rows and the path of the whole file for read_file. A reply longer than 40,000 characters is kept whole in a file in the workspace; the reply names the file, what it holds (with line numbers) and its start."""
         ws = ws_for(dataset)
         if plan_id or request_id:
             if (plan_id and request_id) or run_id or object_id:
@@ -1036,11 +1340,20 @@ detail needs run_id (or plan_id, request_id, object_id): every run, compose and 
                                    'condition does, check it against this plan\'s values):'] + [f'- {limit_text(x)}' for x in limits])
                 return to_file(ws, f'detail {plan_id} limits', CallToolResult(content=[TextContent(type='text', text=text)]))
             if section in ('parameters', 'decisions'):
+                page_size = page_size or 20
                 if page < 0 or page_size < 1:
                     return refusal_page('detail', key, 'page must be nonnegative and page_size positive.')
                 rows = record.get('resolution' if section == 'parameters' else 'decisions', [])
+                hidden = []
+                if section == 'parameters':
+                    # a row whose value is empty and is the template's empty default says nothing (no_contrast: '');
+                    # the plan record keeps it, the page names it
+                    hidden = [r['name'] for r in rows if empty_default(r)]
+                    rows = [r for r in rows if not empty_default(r)]
                 value = {('plan_id' if plan_id else 'request_id'): key, 'section': section,
-                         'page': page, 'total': len(rows), 'items': rows[page * page_size:(page + 1) * page_size]}
+                         'page': page, 'total': len(rows), 'items': rows[page * page_size:(page + 1) * page_size],
+                         **({'hidden_empty': f'{len(hidden)} parameters whose value and template default are both empty, '
+                                             f'kept in the plan record: {", ".join(hidden)}'} if hidden else {})}
                 text = json.dumps(value, ensure_ascii=False)
                 from .planning import PAGE_BUDGET
                 if len(text) > PAGE_BUDGET:
@@ -1059,7 +1372,7 @@ detail needs run_id (or plan_id, request_id, object_id): every run, compose and 
             return ws.store.read_receipt(identity_run)
         try:
             result = await wait_with_progress(ctx,
-                lambda: ws.detail(run_id, object_id, section, check, page, page_size, wait, step, path, columns, where, measure), receipt)
+                lambda: ws.detail(run_id, object_id, section, check, page, page_size, wait, step, path, columns, where, measure, order_by, top), receipt)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         # a reply over the page budget (one long card: decay_ratio's per-bin verdicts were 77k) is kept whole in a
@@ -1071,9 +1384,9 @@ detail needs run_id (or plan_id, request_id, object_id): every run, compose and 
         @mcp.tool(structured_output=False)
         def catalog(kind: str, dataset: str = initial_dataset, family: str | None = None, needs: str | None = None,
                     verdict: str | None = None, keywords: list[str] | None = None) -> CallToolResult:
-            """Rules: nothing here is ranked or scored; the rows are for choosing, how to use a chosen one is describe(names=[its name]); every name you then use comes from these rows or a describe page and is confirmed by compiling (plan_only=true); a row this dataset cannot run is listed with what it lacks, not hidden.
-kind="questions" (screen these first): every scientific question by family then name: what it answers, what it delivers and how each is judged, its measures (* main), what it gives beyond composing them (or "equivalent to composing these measures"), which to take instead, whether it runs on this data. kind="measures" (when no question matches, or one lacks a measure): every measure by family then name: what it is, how users say it, what it reads (unit; judged against replicates, by its own rule, or descriptive only), the inputs it needs and whether this dataset has them, the questions that use it.
-Optional filters only narrow the list: family=, needs=<input, e.g. "peak_sets">, verdict= (measures: replicates, rule, descriptive, none, or a combined-verdict filter the enabled sets list on catalog), keywords=[...] (a shortcut: English words and phrases with their glossary synonyms, each keyword its own group of hits; a keyword without one says so with the closest names). Longer than a page: one line per family, family= opens one. A reply longer than 40,000 characters is kept whole in a file in the workspace; the reply names the file, what it holds (with line numbers) and its start."""
+            """Rules: nothing here is ranked or scored; the rows are for choosing, how to use a chosen one is describe(names=[its name]); every name you then use comes from these rows or a describe page (a compiled plan shows it is real); a row this dataset cannot run is listed with what it lacks, not hidden.
+kind="questions" (a question that fits brings its defaults, endpoints and limits): every scientific question by family then name: what it answers, what it delivers and how each is judged, its measures (* main), what it gives beyond composing them (or "equivalent to composing these measures"), which to take instead, whether it runs on this data. kind="measures": every measure by family then name: what it is, how users say it, what it reads (unit; judged against replicates, by its own rule, or descriptive only), the inputs it needs and whether this dataset has them, the questions that use it.
+Optional filters only narrow the list: family=, needs=<input, e.g. "peak_sets", or a set type, e.g. "peak_set">, verdict= (measures: replicates, rule, descriptive, none, or a combined-verdict filter the enabled sets list on catalog), keywords=[...] (a shortcut: English words and phrases with their glossary synonyms, each keyword its own group of hits; a keyword without one says so with the closest names). Longer than a page: one line per family, family= opens one. A reply longer than 40,000 characters is kept whole in a file in the workspace; the reply names the file, what it holds (with line numbers) and its start."""
             try:
                 ws = ws_for(dataset)
                 text = ws.catalog(kind, family=family, needs=needs, verdict=verdict, keywords=keywords)
@@ -1081,29 +1394,30 @@ Optional filters only narrow the list: family=, needs=<input, e.g. "peak_sets">,
             except ValueError as exc:
                 return refusal_page('catalog', kind, str(exc))
             except Exception as exc:
-                return refusal_page('catalog', kind, crash_text('catalog', exc))
+                return refusal_page('catalog', kind, crash_text('catalog', exc), fault=True)
 
-    if composes:   # a set that composes by measure names (composing.py)
+    if composes:   # a set that composes by measure names (catalog.py)
         @mcp.tool(structured_output=False)
         async def compose(ctx: Context, measures: list[str] | None = None, dataset: str = initial_dataset, params: dict | None = None,
                           plan_only: bool = False, provide: dict | None = None, accept: list[str] | None = None,
                           wait: float | None = None, question: str | None = None, name: str | None = None,
                           external_sets: dict | None = None, qualifiers: dict | None = None,
                           overrides: dict | None = None, preset: str | None = None, base: str | None = None,
-                          add: list[str] | None = None, drop: list[str] | None = None, comparison: str | None = None) -> CallToolResult:
-            """Rules: measures are names from catalog(kind="measures") or a describe page, never guessed; a composition is not a reviewed question, so get its plan first: compose(measures=[...], params=..., plan_only=true) gives the measures to compute, the shared and reused steps, each parameter's value and source; run(plan_id=the plan_id it returns) runs that plan, or the same call without plan_only explains and runs it at once (a composition is not run by run(query=its plan name)).
+                          add: list[str] | None = None, drop: list[str] | None = None, comparison: str | None = None,
+                          parts: list[dict] | None = None) -> CallToolResult:
+            """Rule: measures are names from find's lists, catalog(kind="measures") or a describe page, never guessed (a guessed name traces to nothing). compose(measures=[...], params=..., plan_only=true) returns the plan without running it: the measures to compute, the shared and reused steps, each parameter's value and source; run(plan_id=the plan_id it returns) runs that plan, or the same call without plan_only explains and runs it at once (a composition is not run by run(query=its plan name)).
 compose(..., plan_only=true) is explain for a composition: its reply ends with run(plan_id=...), which runs exactly that plan.
-Use it when the user picks the measures. comparison= names a comparison registered by an enabled set (catalog and describe list them). A question that covers most of the request and lacks a measure or two: compose(base=its name, add=[measure names], drop=[its measures to leave out], plan_only=true) keeps its measures and what it gives beyond them (endpoints, its defaults and limits; the receipt says derived_from); composing its measures plus others by name loses that, and the plan says what. The reference objects a family needs are added automatically. Write a switch as ["enabled"] or [] (true/false read as a switch too). plots: ["enabled"] in params draws each measure's default plot (a measure without one draws none; the plan says so). preset=parameter set name (e.g. "custardpy_defaults") applies a registered set of values when the user asks for a named pipeline or their usual parameters; params win over it. External files: choose a registered set by name in its parameter (e.g. anchor_sets=["untreated_loops"]); declare your own in the same call with external_sets={name: declaration} (how: describe(names=["external_sets"])). Other parameters as for run; without wait it waits until the computation is done."""
+Use it when the user picks the measures. comparison= names a comparison registered by an enabled set (catalog and describe list them). A question that covers most of the request and lacks a measure or two: compose(base=its name, add=[measure names], drop=[its measures to leave out], plan_only=true) keeps its measures and what it gives beyond them (endpoints, its defaults and limits; the receipt says derived_from); composing its measures plus others by name loses that, and the plan says what. The reference objects a family needs are added automatically. Use ["enabled"] or [] for on/off switches (true/false also work). For a condition list, use registered names, for example between_conditions=["Treatment A", "Treatment B"]. plots: ["enabled"] in params draws each measure's default plot (a measure without one draws none; the plan says so). preset=parameter set name (e.g. "custardpy_defaults") applies a registered set of values when the user asks for a named pipeline or their usual parameters; params win over it. External files: choose a registered set by name in its parameter (e.g. anchor_sets=["untreated_loops"]); declare your own in the same call with external_sets={name: declaration} (how: describe(names=["external_sets"])). parts as for run. Other parameters as for run; without wait it waits until the computation is done."""
             ws = ws_for(dataset)
             label = ', '.join(measures or []) or (f'base={base}' if base else '')
             try:
                 result = await asyncio.to_thread(ws.compose, measures, qualifiers, overrides, params, provide, plan_only,
                                                  accept, None if plan_only else 0, question, name, external_sets, preset,
-                                                 base, add, drop, comparison)
+                                                 base, add, drop, comparison, parts)
             except ValueError as exc:
                 return refusal_page('compose', label, str(exc))
             except Exception as exc:
-                return refusal_page('compose', label, crash_text('compose', exc))
+                return refusal_page('compose', label, crash_text('compose', exc), fault=True)
             return wire(await finished(ctx, ws, result, wait))
     return mcp
 

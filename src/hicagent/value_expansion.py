@@ -1,6 +1,6 @@
 """Expand explicit parameter sweeps into ordinary steps before compilation."""
 from copy import deepcopy
-from itertools import product
+from itertools import product, repeat
 
 
 def walk_steps(steps):
@@ -60,7 +60,22 @@ def slot_kinds(kind):
     return set(kind) if isinstance(kind, list) else {kind}
 
 
-def expand_values(steps, parameters, bind_parameter, exported=None, later_copies=None):
+def _draws(axes, aligned, issue, where):
+    if not aligned:
+        return product(*(enumerate(values) for values in axes.values()))
+    if not all(axes.values()):
+        if any(axes.values()):
+            issue(where, 'supply each paired list together')
+        return ()
+    size = max(map(len, axes.values()))
+    if any(len(values) not in (1, size) for values in axes.values()):
+        issue(where, 'paired lists must have equal lengths or contain one shared value')
+        return ()
+    return zip(*(repeat((0, values[0]), size) if len(values) == 1 else enumerate(values)
+                 for values in axes.values()), strict=True)
+
+
+def expand_values(steps, parameters, bind_parameter, exported=None, later_copies=None, issue=None):
     # Kept outside the execution engine: every draw is a normal, reusable job.
     # `exported` collects this level's sweep outputs so an enclosing sweep can export them too.
     # `later_copies` {sweep parameter: {parameter: value}}: in every copy of a block over `$<sweep parameter>` but the
@@ -97,11 +112,11 @@ def expand_values(steps, parameters, bind_parameter, exported=None, later_copies
             continue  # bind_parameter already reports the invalid axis type.
         exports = {key: [] for key in original.get('outputs', {})}
         names = [step.get('id', step.get('as')) for step in original['steps']]
-        positions = list(product(*(range(len(values)) for values in axes.values())))
-        for index, values in enumerate(product(*axes.values())):
-            env = dict(zip(axes, values))
+        draws = _draws(axes, original.get('zip_values'), issue, 'steps.' + original['id'] + '.for_values')
+        for index, draw in enumerate(draws):
+            env = dict(zip(axes, (value for _, value in draw)))
             later = {}
-            for (name, ref), position in zip(sweep.items(), positions[index]):
+            for (name, ref), position in zip(sweep.items(), (position for position, _ in draw)):
                 swept = parameter_refs(ref) if isinstance(ref, str) else set()
                 if position and len(swept) == 1 and next(iter(swept)) in (later_copies or {}):
                     later.update(later_copies[next(iter(swept))])
@@ -114,7 +129,7 @@ def expand_values(steps, parameters, bind_parameter, exported=None, later_copies
 
             inner = {}
             children = expand_values(replace_parameters(_sweep_refs(original['steps'], sweep), {**env, **later}),
-                                     {**parameters, **env, **later}, bind_parameter, inner)
+                                     {**parameters, **env, **later}, bind_parameter, inner, issue=issue)
             # a nested sweep's outputs, as a sibling of it reads them by bind (an include bound to the two split
             # halves inside a window sweep): spelled from this level, so the compiler resolves them like a top one
             aliases.update({prefix + key: [prefix + r for r in values] for key, values in inner.items()})

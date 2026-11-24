@@ -45,6 +45,9 @@ class Dataset:
 
     time_axis = None
 
+    def usable_sizes(self):
+        return [50_000, 100_000]
+
     def group_times(self, groups):
         return {}
 
@@ -86,9 +89,26 @@ def operator(inputs, outputs, params=None, checks=None, reads=None):
                           "checks": checks or [], "reads_facts": reads or {}}, run=forbidden, version="v1")
 
 
+_RULES = []
+
+
+def shipped_rules():
+    """The rules of the shipped set's `rules/` directory as a library holds them (`library.rules`), for the toy libraries
+    of tests that compile or call parameter_default without loading the whole set."""
+    if not _RULES:
+        import yaml
+        from hicagent.library import module_at
+        from tests.helpers.library_tree import library_tree
+        root = library_tree()
+        directory = root / yaml.safe_load((root / 'assetset.yaml').read_text())['rules']
+        _RULES.append({name: dict(entry, file=path.name) for path in sorted(directory.glob('*.py'))
+                       for name, entry in module_at(path).RULES.items()})
+    return _RULES[0]
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    library = SimpleNamespace(
+    library = SimpleNamespace(runtime_digest=lambda: 'runtime-1', rules=shipped_rules(), 
         root=tmp_path, types={name: {} for name in ("matrix", "track", "boundary", "delta")},
         operators={
             "score": operator({"matrix": {"type": "matrix", "count": 1}}, {"track": {"type": "track"}},
@@ -177,15 +197,12 @@ def external_set_workspace(tmp_path, **kwargs):
 
 
 def render_module():
-    """The library's generator (tools/render.py of the assembled test library, so it reads core, lab and the test set) as a
-    module; the engine does not import it."""
-    import importlib.util
+    """The engine's composer (planner/compose) over the assembled test library (core, lab and the test set merged in one tree, as
+    the library of a workspace is): compose, registry, load_vocabulary, depth_declared and the helpers the tests read."""
+    from hicagent.library import load
+    from hicagent.planner.compose import Composer
     from tests.helpers.library_tree import library_tree
-    path = library_tree() / 'tools' / 'render.py'
-    spec = importlib.util.spec_from_file_location('hicagent_assets_render', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return Composer(load(library_tree()))
 
 
 def timed(raw):

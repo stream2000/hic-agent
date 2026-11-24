@@ -11,6 +11,8 @@ import pandas as pd
 import pytest
 import yaml
 
+from hicagent.library.load import module_at
+from hicagent.result_rows import method_cards
 from hicagent.schema import StepContext, StepInput
 from tests.helpers.library import SET, defaults, operator_module, shipped
 
@@ -82,6 +84,35 @@ def cool_input(tmp_path, name, gain, scale, **facts):
     with clr.open('r+') as h:          # balanced values of the size a balanced map has (dots reads them so)
         h['bins/weight'][:] = 1e-3
     return StepInput(name, 'matrix', path, None, {'sample': name, 'condition': name[0], 'reference': {'assembly': 'toy'}, **facts})
+
+
+def test_loop_strength_identifies_nonconverged_recomputed_weights(tmp_path):
+    lib = shipped()
+    sample = cool_input(tmp_path, 'recomputed', 4.0, 2000)
+    balance = lib.operators['rebalance_matrix'].run(
+        step(tmp_path, 'balance'), {'matrix': [sample]}, defaults(lib, 'rebalance_matrix', max_iters=1))
+    matrix = replace(sample, path=balance.files['matrix'], facts={
+        'sample': 'recomputed', 'condition': 'Control', **balance.facts['matrix']})
+    clr = cooler.Cooler(matrix.uri)
+    with clr.open('r') as handle:
+        assert not handle['bins/weight'].attrs['converged']
+    status = pd.read_parquet(tmp_path / 'balance/result/rebalance_matrix/recomputed/balance_status.parquet')
+    assert status.loc[0, 'n_iterations'] == 1
+
+    ctx = step(tmp_path, 'strength')
+    view = pd.DataFrame([['chrA', 0, N * BIN, 'chrA']], columns=['chrom', 'start', 'end', 'name'])
+    exp = cooltools.expected_cis(clr, view_df=view, smooth=False, ignore_diags=0, nproc=1)
+    expected = StepInput('e', 'expected_table', common.write_table(ctx, 'expected.parquet', exp), None,
+                         {'source_matrix': matrix.object_id})
+    loops = StepInput('loops', 'loop_set', common.write_table(ctx, 'loops.parquet', anchors()), None, {})
+    operator = lib.operators['loop_pileup']
+    result = operator.run(ctx, {'matrices': [matrix], 'expecteds': [expected], 'loops': [loops]},
+                          defaults(lib, 'loop_pileup', shift_controls=0, center_window=3))
+    jobs = [{'id': 'strength', 'status': 'completed', 'settings': result.stats['settings'], 'params': {}}]
+    methods = method_cards([{'id': 'strength', 'operator': 'loop_pileup', 'spec': operator.spec}], jobs)
+    cards = module_at(SET / 'tools/cards.py')._balance_lines({'steps': jobs})
+    for lines in (methods, cards):
+        assert any('recomputed weight: recomputed, not converged' in line and '1 iteration' in line for line in lines)
 
 
 MERGED = dict(view='chrom', chroms=[], lambda_bin_fdr=0.1, flank=100000, center_window=3, min_distance=100000, max_distance=2000000)
@@ -290,9 +321,8 @@ def site_pair_run(tmp_path, nproc=1, site_summary=True, shift_controls=2):
     return operator_module('measure_features').run(ctx, {'matrices': matrices, 'expecteds': expecteds, 'reference_set': [ref]}, params)
 
 
-def test_pileups_are_snipped_serially_at_any_core_count_with_the_same_readings(tmp_path, monkeypatch):
-    """K5/R5/R8 (milestone 11-20): the step got 6-16 cores and each cooltools.pileup call (per matrix and batch)
-    started its own process pool: 60 s -> 720 s. Pileups are now snipped with nproc=1 whatever the step's cores."""
+def test_direct_cooltools_calls_stay_single_process_at_any_step_core_count(tmp_path, monkeypatch):
+    """K5/R5/R8 (11-20): a separate cooltools pool for each P2LL batch cost 60 s -> 720 s."""
     seen = []
     pileup = cooltools.pileup
 
@@ -335,7 +365,7 @@ def test_the_site_summary_ranks_each_site_by_the_mean_change_over_its_evaluable_
 
 
 def test_site_pair_shift_count_controls_how_many_control_pixels_are_measured(tmp_path):
-    default = defaults(shipped(), 'measure_loops')['shift_controls']
+    default = defaults(shipped(), 'loop_pileup')['shift_controls']
     for count in (default, 2, 0):
         result = site_pair_run(tmp_path / str(count), shift_controls=count)
         rows = common.read_table(result.files['summary'])[0]

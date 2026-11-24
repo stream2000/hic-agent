@@ -1,7 +1,7 @@
 """Version 1 of the per-job JSON protocol. Workers read payload files directly."""
 from __future__ import annotations
 
-from concurrent.futures import Future
+from concurrent.futures import CancelledError, Future
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -98,8 +98,11 @@ class StepSpec:
 
     @classmethod
     def create(cls, source, symbol, package, asset_root, context, inputs, params, environment, interpreter=None):
+        job_context = asdict(context)
+        if job_context.get("job_cores") is None:
+            job_context.pop("job_cores", None)
         return cls(source, symbol, package, hashlib.sha256(source.read_bytes()).hexdigest(), asset_root,
-                   asdict(context), {slot: [dict(asdict(obj), path=obj.path.absolute()) for obj in items]
+                   job_context, {slot: [dict(asdict(obj), path=obj.path.absolute()) for obj in items]
                                      for slot, items in inputs.items()},
                    params, environment, interpreter)
 
@@ -155,6 +158,26 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _reset_peak():
+    """Start this process's peak resident size afresh (Linux: 5 into clear_refs resets VmHWM), so the peak a job
+    reports is its own and not the largest of the jobs this reused worker ran before. False where it cannot."""
+    try:
+        with open("/proc/self/clear_refs", "w") as handle:
+            handle.write("5")
+        return True
+    except OSError:
+        return False
+
+
+def _peak_kb():
+    """This process's peak resident size in kB since the last _reset_peak (VmHWM), else since it started."""
+    try:
+        with open("/proc/self/status") as handle:
+            return next(int(line.split()[1]) for line in handle if line.startswith("VmHWM:"))
+    except (OSError, StopIteration, ValueError):
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
 def run_step(job, command=None):
     if job.interpreter is not None:
         if job.environment["mode"] != "host":
@@ -165,6 +188,9 @@ def run_step(job, command=None):
         return run(job)
     started, wall = time.monotonic(), now()
     output = error = fault = None
+    in_operator = operator_error = input_file = False
+    own_peak = _reset_peak()
+    children_before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     try:
         if job.asset_root:
             # Scripts can import the chosen asset set as `assets` even in a new Python process.
@@ -181,21 +207,36 @@ def run_step(job, command=None):
                 context["container"] = context["container"].with_transport(command)
         inputs = {slot: [StepInput(**obj) for obj in items] for slot, items in job.inputs.items()}
         run = _load_run(job.source, job.symbol, job.package, job.source_sha256)
-        result = run(StepContext(**context), inputs, job.params)
+        context = StepContext(**context)
+        in_operator = True
+        result = run(context, inputs, job.params)
+        in_operator = False
         output = {"files": {slot: Path(path) for slot, path in result.files.items()},
                   "facts": result.facts, "stats": result.stats}
     except FileNotFoundError as exc:
+        operator_error = in_operator
         error = {"errno": exc.errno, "strerror": exc.strerror, "filename": exc.filename}
     except Exception as exc:
-        error = ({"unavailable": str(exc)} if getattr(exc, "data_unavailable", False)
+        error = ({"unavailable": str(exc), **({"skipped_chroms": exc.skipped_chroms} if getattr(exc, "skipped_chroms", None) else {})}
+                 if getattr(exc, "data_unavailable", False)
                  else error_text(exc, job.source))
         fault = type(exc).__name__ if is_fault(exc) else None
+        operator_error = in_operator and not isinstance(exc, (CancelledError, MemoryError))
+        input_file = operator_error and bool(getattr(exc, "input_file", False))
     trace = {"started_at": wall, "finished_at": now(), "host": socket.gethostname(),
-             "peak_rss_kb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+             # this job's own peak (the worker is reused; see _reset_peak), and its pool children's when they set a new
+             # maximum (a child's peak counts here only once it exceeds every earlier child's of this worker)
+             "peak_rss_kb": _peak_kb(), **({} if own_peak else {"peak_rss_scope": "worker"}),
+             **({"children_peak_rss_kb": children}
+                if (children := resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss) > children_before else {}),
              "worker_pid": os.getpid(), "python": ".".join(map(str, sys.version_info[:3])),
              "environment": job.environment}
+    if operator_error:
+        trace["operator_error"] = True
     if fault:
         trace["fault"] = fault
+    if input_file:
+        trace["input_file"] = True      # the exception says the failure is about a file the step was given
     return StepResult(output, error, time.monotonic() - started, trace)
 
 
@@ -234,6 +275,8 @@ def serve(reader, writer):
             pending[request_id] = future = Future()
             send(writer, "command", id=request_id, **request)
         reply = future.result()
+        if reply.get("peak_rss_kb") is not None:
+            command_peaks.append(reply["peak_rss_kb"])
         if reply.get("error"):
             error = RuntimeError(reply["error"])
             error.log_tail = reply.get("log_tail")
@@ -242,8 +285,13 @@ def serve(reader, writer):
 
     send(writer, "ready")
     Thread(target=read_frames, daemon=True).start()
+    command_peaks = []
     while (job := steps.get()) is not None:
+        command_peaks.clear()
         result = run_step(job, command)
+        if command_peaks:
+            # the image commands this job ran (outside this process): the largest one's peak
+            result.trace["command_peak_rss_kb"] = max(command_peaks)
         with lock:
             try:
                 send(writer, "result", **asdict(result))

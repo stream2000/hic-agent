@@ -113,17 +113,54 @@ def test_a_window_gives_its_own_subdirectory_and_the_window_column(setup):
     assert pd.read_parquet(out.files['pileups']).window_bp.eq(500_000).all()
 
 
-def test_the_card_value_picks_the_rows_the_operator_writes(setup):
-    """The measure's card_value.where must match the summary rows as written (the card said 'no rows of this
-    measure' on every run: its metric filter did not match the operator's metric cell; 11-20)."""
-    import importlib.util
-    import yaml
-    pile, _ = setup
-    out, _, _ = pile('bnd')
-    rows = pd.read_parquet(out.files['summary']).astype(str).to_dict('records')
-    spec = importlib.util.spec_from_file_location('pileup_cards', SET / 'tools' / 'cards.py')
-    cards = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cards)
-    where = yaml.safe_load((SET / 'measures' / 'domain_rescaled_pileup.yaml').read_text())['card_value']['where']
-    picked = [r for r in rows if cards._matches(r, where)]
-    assert picked and {json.loads(r['metric'])[0] for r in picked} == {'domain_oe'}
+def test_plot_uses_the_delivered_cells_and_keeps_insulation_windows_separate(setup, tmp_path):
+    from tests.helpers.library import context, shipped
+
+    pile, _, = setup
+    inputs = []
+    for window in (500_000, 800_000):
+        out, _, _ = pile('bnd', window=window)
+        inputs.append(StepInput(str(window), 'metric_table', out.files['pileups'], None, {}))
+    ctx = context(tmp_path, 'plot')
+    plot = shipped().operators['plot_domain_pileup'].run(
+        ctx, {'cells': inputs}, {'name': 'domains', 'formats': ['png']})
+    drawn = pd.read_parquet(plot.files['figure'])
+    assert plot.stats['n_panels'] == 2
+    assert (ctx.staging / 'result/plots/domains.png').stat().st_size > 0
+    pd.testing.assert_frame_equal(drawn, pd.concat([pd.read_parquet(obj.path) for obj in inputs], ignore_index=True))
+
+
+def test_cis_expected_passes_a_typed_view_for_numeric_chromosomes(tmp_path, monkeypatch):
+    import runpy
+    import sys
+
+    import bioframe
+    from tests.helpers.library import shipped
+
+    view, bed, expected = (tmp_path / name for name in ('view.bed', 'domains.bed', 'expected.tsv'))
+    view.write_text('1\t0\t800000\t1\n')
+    bed.write_text('chrom\tstart\tend\n1\t210000\t330000\n')
+    expected.write_text('region1\tregion2\tdist\tbalanced.avg\n1\t1\t2\t4.0\n')
+    cool = write_cooler(tmp_path / 'map.cool', {'1': 80}, lambda i, j, b: 10 + i * 0,
+                        resolution=10_000, internal=False)
+    seen = []
+
+    def pileup(clr, domains, *, view_df, expected_df, **params):
+        assert bioframe.is_viewframe(view_df)
+        assert view_df.values.tolist() == [['1', 0, 800000, '1']]
+        assert expected_df.region1.tolist() == expected_df.region2.tolist() == domains.chrom.tolist() == ['1']
+        assert clr.chromnames == ['1']
+        assert params['local'] and params['rescale'] and params['min_diag'] == 2
+        return 'piled'
+
+    monkeypatch.setitem(sys.modules, 'coolpuppy.coolpup', SimpleNamespace(pileup=pileup))
+    monkeypatch.setitem(sys.modules, 'coolpuppy.lib.io', SimpleNamespace(save_pileup_df=lambda *args: seen.append(args)))
+    op = shipped().operators['domain_pileup']
+    script = Path(op.run.__code__.co_filename).with_name('coolpup_expected.py')
+    command = op.container.commands['pileup_expected']
+    fields = dict(script=script, cool=cool, bed=bed, expected=expected, view=view, weight='weight',
+                  rescale_size=21, rescale_flank=1, ignore_diags=2, out=tmp_path / 'result.clpy')
+    assert command[0] == 'python'
+    monkeypatch.setattr(sys, 'argv', [str(arg).format_map(fields) for arg in command[1:]])
+    runpy.run_path(str(script), run_name='__main__')
+    assert seen == [(str(fields['out']), 'piled')]

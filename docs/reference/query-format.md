@@ -79,6 +79,7 @@ A parameter declares `type` and `basis` (the reason for its default or its meani
 | `suggest` | When the parameter has no default, the options offered: `all_samples`, `sample_condition_count`, `condition_groups`, or an option list name known to the dataset (`shared_bin_sizes`) |
 | `dataset_key` | The dataset convention to read instead of the parameter's own name (for example a family's `bin_size` read from the dataset's `decay_bin_size`) |
 | `dataset_default: false` | Ignore the dataset's value for this name |
+| `item_choices` | Allowed entries in a list of names. Repeated names are used once, in caller order. |
 | `depth_match: true` | The parameter is an equal-depth switch; the plan names it when depths differ by two-fold or more and none is on |
 
 **Types** are `int`, `float`, `bool`, `string`, `list`, `mapping`, `condition` (a dataset condition, aliases
@@ -101,10 +102,12 @@ it. In a caller flow, a literal `default` takes precedence over the dataset defa
 | `dataset.time_order`, `dataset.condition_times`, `dataset.time_unit` | the groups ordered by the registered time axis; their times; the axis unit |
 | `dataset.finest_shared_resolution` | the finest bin size every selected sample registers |
 | `dataset.shared_resolution_near:<bp>[:<formats>]` | the shared bin size closest to `<bp>`; with formats (`mcool`, `mcool,juicer_dense`), only sizes every sample has in one of them |
+| `dataset.shared_resolution_near:<bp>?<switch>:<on-bp>` | with the list switch on, the shared bin size closest to `<on-bp>`, taking precedence over the dataset default. With the switch off, the dataset default or the shared bin size closest to `<bp>` applies. A caller-supplied bin size takes precedence in either case. |
 | `dataset.matrix_chroms_except:<chrom,…>` | the chromosomes the registered matrices cover, except those named |
 | `dataset.paired_controls`, `dataset.single_samples`, `dataset.library_qc` | the registry's paired controls; samples alone in their condition; on when the registry has library statistics |
 | `dataset.registered_loops`, `dataset.registered_boundaries[:<bin>:<windows>]`, `dataset.registered_features:<role>` | switches that are on when every selected sample registers its own loop calls, boundary calls at that scale, or annotations of that role |
-| `external_sets.loop_set`, `external_sets.peak_set` | the registered loop sets; the peak sets declared for the selected conditions |
+| `external_sets.loop_set`, `external_sets.peak_set`, `external_sets.gene_set` | the registered loop sets; the peak sets declared for the selected conditions; the registered gene annotation when exactly one gene set is registered (none or several: empty) |
+| `external_sets.role:<role>` | the registered external sets declared with that role (`declare.role`) for the dataset's assembly (a declared assembly must equal the dataset's); none registered = none |
 | `loops.sample_calls` | on unless the loop positions are fixed by an external set and no per-sample call was asked for |
 | `assembly.autosomes`, `assembly.view` | the assembly's autosomes; its preferred compartment view |
 | `assembly.view:<parameter>:<value>=<view>,…` | the named view when the earlier recipe parameter has that value (`compartment_method:custardpy_juicer=chrom`: CustardPy's Juicer PC1 is per whole chromosome), otherwise the assembly's preferred compartment view |
@@ -349,7 +352,7 @@ In this example:
   measure needs, so a call that asks for `measures: [custard_boundary_multifactor_classes]` prunes the annotation
   and enrichment steps.
 - `matrices` expands, for the conditions the caller gives, to the cooler or Juicer maps of the control and the
-  compared conditions at `bin_size`. `reference_matrices` expands to the control's maps only. Inputs with
+  compared conditions at `bin_size`. `reference_matrices` expands to the control's maps only (a measure's `reference_maps: merged` makes it one map per condition, the registered merged map in place of the replicates it was merged from). Inputs with
   `count: {min: 0}` (`peaks`, `tads`, the gene and loop sets) are empty when their parameter is `[]` and the steps
   that read them are skipped.
 - `bin_size` reads the dataset's `defaults` unless `dataset_default: false`, as here; with no value it takes the shared

@@ -1,16 +1,12 @@
 """What the first screen says about the positions a run measured (core-set B, R4/R5 11-19): where they come from (a call
 in this run, a call reused from an earlier run, a registered set), what a parameter left out before measuring, and only
 the limits whose condition the run meets."""
-import csv
 import importlib.util
-import re
-from statistics import mean
 
-import pytest
+from hicagent.delivery_summary import depth_lines
 
-from hicagent.delivery_summary import run_readme
-
-from tests.helpers.library import SET  # the library tree: core + lab + the test set
+from tests.helpers.engine import render_module
+from tests.helpers.library import SET
 
 
 def load_cards():
@@ -23,53 +19,35 @@ def load_cards():
 cards = load_cards()
 
 
-@pytest.mark.parametrize('measure', ['compartment_strength', 'loop_strength'])
-def test_delivery_headline_and_readme_point_to_the_tables_behind_the_numbers(tmp_path, measure):
-    readings = cards._render().registry()[measure]['readings']
-    primary, secondary = readings['primary'], readings['secondary']
-    specs = [primary, *(secondary if isinstance(secondary, list) else [secondary])]
-    conditions = {'a': 'Control', 'b': 'Control', 'c': 'Treated', 'd': 'Treated'}
-    folder = 'result/contrast'
-    tables = {}
-    for i, spec in enumerate(specs):
-        tables.setdefault(spec['table'], []).extend(
-            dict(sample=sample, condition=condition, **spec['where'], value=10 * i + j)
-            for j, (sample, condition) in enumerate(conditions.items(), start=1)
-        )
-    delivers = []
-    for table, rows in tables.items():
-        path = tmp_path / folder / table
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('w', newline='') as handle:
-            writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter='\t')
-            writer.writeheader()
-            writer.writerows(rows)
-        delivers.append(dict(measure=measure, table=table, path=f'{folder}/{table}', quantity=table))
-    query = {'name': 'contrast', 'measures': [{'measure': measure, 'primary': True}]}
-    receipt = dict(run_id='run-1', dataset='toy', query=query, delivery_folder=folder, delivers=delivers,
-                   steps=[], expanded=[], checks=[], outputs=[],
-                   how={'params': [{'name': 'reference_condition', 'value': 'Control'}]})
-    rendered = cards.cards(receipt, query, conditions, tmp_path)
-    receipt['card_details'] = rendered
-    readme = run_readme(receipt, tmp_path, None, query, cards.HERE.parent)
-    opening = next(line for line in rendered['page'].splitlines() if f' ({measure}): ' in line)
-    card_table = opening.rsplit('; table ', 1)[1]
-    readme_table = next(line.partition(': ')[2] for line in readme.splitlines() if line.startswith('Main table: '))
-    shown = tuple(float(number) for number in re.search(r'Treated ([\d.]+) \(control ([\d.]+)\)', opening).groups())
-    for table in (card_table, readme_table):
-        with (tmp_path / folder / table).open(newline='') as handle:
-            rows = list(csv.DictReader(handle, delimiter='\t'))
-        metric = next(spec['where']['metric'] for spec in specs if spec['table'] == table)
-        assert shown == tuple(mean(float(row['value']) for row in rows
-                                   if row['condition'] == condition and row['metric'] == metric)
-                              for condition in ('Treated', 'Control'))
-    for table in tables:
-        assert table in rendered['measures'][measure]
+def test_readme_uses_completed_draws_and_depth_reads_when_the_generic_switch_is_empty():
+    receipt = {
+        'sample_contacts': {'a': 100, 'b': 900},
+        'how': {'params': [{'name': 'depth_seeds', 'value': []}]},
+        'depth_switches': ['depth_seeds'],
+        'depth_reads': {'compartment_strength': {'branch': 'depth', 'reason': 'automatic depth match'}},
+        'depth_plan': {'compartment_depth_seeds': {'seeds': [0, 1, 2], 'why': 'automatic depth match'}},
+        'steps': [
+            {'operator': 'downsample_matrix', 'status': status, 'params': {'seed': seed}}
+            for seed, status in [(0, 'completed'), (1, 'unavailable'), (2, 'completed')]
+        ],
+    }
+    text = '\n'.join(depth_lines(receipt, None))
+    assert 'seeds [0, 2]' in text and 'compartment_strength' in text
+    assert 'off)' not in text and 'seeds [0, 1, 2]' not in text
+
+
+def test_the_saddle_limit_points_to_the_callable_cis_distance_band_option():
+    out = render_module().compose({'name': 'test-saddle-bands', 'question': 'What does the saddle measure?',
+                          'measures': ['compartment_strength', 'compartment_contact_classes']})
+    query = out['query']
+    assert 'distance_bands' in query['parameters']
+    limits = [line for line in query['limits'] if 'strength ratio uses' in line]
+    assert any('distance_bands' in line and 'compartment_contact_classes' in line and '-1' in line for line in limits)
 
 
 def test_a_card_states_the_registered_calls_limit_only_when_the_registered_calls_were_taken():
     """R4: the card said each sample's loops are its registered loop calls while cooltools dots had called them."""
-    render = cards._render()
+    render = cards._catalog()
     m = render.registry()['loop_count_per_sample']
     registered = [x['text'] for x in m['limits'] if (x.get('when') or {}).get('registered_sample_loops') == ['enabled']]
     assert registered
@@ -79,6 +57,18 @@ def test_a_card_states_the_registered_calls_limit_only_when_the_registered_calls
     assert set(registered) <= limits(['enabled'])
     standing = {x['text'] for x in m['limits'] if not x.get('when')}
     assert standing <= limits([]) and standing <= limits(['enabled'])            # unconditioned limits stay on the card
+
+
+def test_a_compartment_card_names_the_orientation_track_the_run_took():
+    """A3 pig run: the card of an E1 oriented by gene density still said no other track than GC could orient it."""
+    render = cards._catalog()
+    for name in ('compartment_sign', 'reference_pc1', 'compartment_strength', 'expression_by_compartment'):
+        m = render.registry()[name]
+        limits = lambda track: ' '.join(cards._card_limits(m, {'orientation_track': track}, {1}, [], None, render))
+        assert 'oriented by the gene density' in limits('gene_density') and 'oriented by the gene density' not in limits('gc')
+    m = render.registry()['compartment_sign']
+    gc_only = lambda track: 'cannot be set by GC' in ' '.join(cards._card_limits(m, {'orientation_track': track}, {1}, [], None, render))
+    assert gc_only('gc') and not gc_only('gene_density')
 
 
 def test_the_first_screen_says_what_a_parameter_left_out_and_where_the_positions_come_from():
@@ -114,14 +104,12 @@ def test_a_call_made_in_one_run_and_reused_in_the_next_is_recorded_with_the_run_
     assert made['reused_from'] == [] and reused['reused_from'] == [first['run_id']]
 
 
-def test_a_verdict_line_gives_the_replicate_pairs_own_values_beside_their_spread():
-    """N4 (11-19): "replicate-pair range 0.00113" alone was read as "the replicates are almost identical"; they differed
-    by 0.0599 and 0.061 and 0.00113 is the spread between those two pair values (contrast.tsv noise)."""
-    row = {'margin': '-0.0417', 'noise': '0.00113', 'within_reference_min': '0.0599', 'within_reference_max': '0.0599',
-           'within_condition_min': '0.0610', 'within_condition_max': '0.0610', 'verdict': 'within_replicate_variation'}
-    text = cards._margin_text(row)
-    assert all(value in text for value in ('-0.0417', '0.0599', '0.061', '0.00113'))
-    assert cards._margin_text(dict(row, margin='')) == ''
+def test_the_card_surfaces_failed_half_jobs_even_when_one_job_in_the_step_succeeds():
+    reason = ('Split-half ruler not available: halves did not converge at 5 kb '
+              '(C1~half1: 1,234,567 contacts per half, after 2,000 ICE iterations on the whole genome).')
+    job = {'id': 'draw.split', 'operator': 'split_half', 'status': 'unavailable', 'unavailable': reason}
+    lines = cards._split_half_ruler_notes([job, job, {'id': job['id'], 'operator': 'split_half', 'status': 'completed'}])
+    assert len(lines) == 1 and '5 kb' in lines[0] and '1,234,567' in lines[0]
 
 
 def test_index_keeps_the_answering_cards_verdict_when_the_doubt_above_takes_the_room():
@@ -146,3 +134,30 @@ def test_index_keeps_the_answering_cards_verdict_when_the_doubt_above_takes_the_
     long = [('answering', 'moves strongly toward the active compartment ' * 40, ''), *optional]
     line = cards._index(long, 'result/x/cards.md', 13715, reserve=1500)[1]
     assert line.startswith('- answering: moves') and line.endswith('…')
+
+
+def test_card_for_a_skipped_measure_points_to_a_delivered_input(tmp_path):
+    measure = 'loop_strength'
+    folder = 'result/contrast'
+    table = f'{folder}/upstream.tsv'
+    (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / table).write_text('value\n1\n')
+    query = {'name': 'contrast', 'measures': [{'measure': measure}]}
+    receipt = dict(run_id='run-1', query=query, delivery_folder=folder, checks=[],
+                   delivery_info={'files': {table: {'source': 'ran_query', 'source_object_id': 'met-upstream'}}},
+                   skipped=[{'unavailable': [measure], 'item': 'strength', 'needs': 2, 'has': 1,
+                             'fix': 'give a second group'}])
+    rendered = cards.cards(receipt, query, {}, tmp_path)
+    for page in (rendered['page'], rendered['measures'][measure]):
+        assert any('describe(names=["script"])' in line and table in line for line in page.splitlines())
+
+
+def test_the_enrichment_card_names_the_de_background_the_run_took():
+    """Q07 (11-22): NIPBL-up read 1.55x on one run and 1.07x on another and nothing on the card said that one drew
+    gene sets (the authors' null) and the other boundary sets."""
+    render = cards._catalog()
+    m = render.registry()['custard_boundary_class_annotation_enrichment']
+    limits = lambda mode: ' '.join(cards._card_limits(m, {'de_background_mode': mode}, {1}, [], None, render))
+    assert 'random gene sets' in limits('gene_subset') and 'random boundary sets' not in limits('gene_subset')
+    assert 'random boundary sets' in limits('boundary_subset') and 'random gene sets' not in limits('boundary_subset')
+    assert 'n_background_pool' in limits('gene_subset') and 'n_background_pool' in limits('boundary_subset')

@@ -38,17 +38,18 @@ name stay with the operator registration, which records its own source.
 
 ### Levels
 
-The level says who may change the value. Each level allows what the one above allows, plus one more writer:
+The level says who may change the value. The table lists the writers and how a change is recorded.
 
 | `level` | Measure file | Variant | Template | Call |
 | --- | --- | --- | --- | --- |
 | `locked` | sets it | no | no | no |
-| `profile_overridable` | sets it | yes, and the result's id changes | no | no (it may select a variant) |
+| `profile_overridable` | sets it | yes, and the result's id changes | no | yes, and the result's id carries the value |
 | `runtime_slot` | sets the default | yes | yes (`parameter_overrides`) | yes |
 
 - `locked`: the value is part of what the measure measures. Another value is another measure.
 - `profile_overridable`: a convention with an outside origin, for example a thresholding method or a group count.
-  Another value is a named variant.
+  Set it in the call with `param=value` in `params`, or choose a named variant. A listed alternative carries its
+  source, and other values are marked non-standard. Use `{"value": v, "reason": "..."}` to record a reason.
 - `runtime_slot`: a value the caller chooses for the question, for example the distance ranges of a P(s) slope.
 
 ### Derived defaults
@@ -84,7 +85,8 @@ measure[@variant][part=value,...]        e.g.  boundary_retention[boundary_sourc
 
 - **Qualifiers** (`qualifiers:`, such as `window`) are swept values; each value is part of the id and must be a
   `runtime_slot`.
-- **`@variant`** appears when a variant changed a `profile_overridable` parameter of that measure.
+- **`@variant`** names a variant that sets a conventional parameter, including an exact match from a direct call.
+- **Conventional call changes** appear as `parameter=value` with a JSON value, sorted with qualifiers and id parts.
 - **Id parts** name which positions or inputs defined the quantity (below).
 - Derived values (the resolved bin size) and selections do not enter the id; the receipt records them.
 
@@ -162,10 +164,11 @@ A call that sets a parameter above its level is refused before anything runs, at
 - **locked**: the parameter is part of what the measure measures, with its value and source; a call cannot change it;
   the measures of the same family are named, or "none is registered"; drop the parameter to run the measure as
   defined.
-- **profile_overridable**: the parameter is a convention the measure fixes, with its value, source and known
-  alternatives; the registered variants that set it are named, or none; drop it to run the measure as defined.
-- **not whole bins**: the value is not a whole number of bins at the resolved bin size; the nearest valid values are
-  given.
+- **not whole bins**: the value the call gave is not a whole number of bins at the resolved bin size; the nearest
+  valid values are given. A default (the measure's or the template's) that is not whole bins on the grid is not
+  refused: the nearest whole multiple is used, a tie (x.5 bins) rounds down (500 kb at 40 kb is 12.5 bins, so
+  480 kb), a list keeps each value once, and the plan page says it, e.g. "Default windows 200000, 500000 → 200000,
+  480000 (whole bins at bin_size 40000: 500000 is 12.5 bins, a tie, rounds down to 480000; …)".
 
 A library that breaks a rule is refused when it loads, with the file and the rule: a missing source or golden
 reference, a fragment parameter the measure does not declare, a template `parameter_overrides` entry on a

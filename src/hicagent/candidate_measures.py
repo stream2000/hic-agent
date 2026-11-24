@@ -60,7 +60,7 @@ def names(library):
 def registered(library):
     """The measure names the pinned set registers (a candidate never takes one)."""
     from .compiler import measure_registry
-    from .composing import set_names
+    from .catalog import set_names
     return (set(library.queries) | set(library.operators) | set(library.types) | set(library.checks)
             | set(measure_registry(library)) | set(set_names(library)))
 
@@ -105,9 +105,9 @@ def definition_identity(library, measure, bind=(), assemblies=()):
     key holds their content). The combine checks are those of each operator's declared input types: compile runs
     those of the producers' output types, which are always among the declared ones. An edit anywhere else in the set,
     including another assembly's reference, leaves it unchanged."""
-    from .composing import composer
+    from .planner.compose import compose
     request = {'name': '_definition', 'question': measure, 'measures': [measure], **({'bind': sorted(bind)} if bind else {})}
-    result = composer(library).compose(request)
+    result = compose(library, request)
     if result['problems']:
         return {f'measure {measure}': None}
     fragment = result['query']
@@ -273,11 +273,13 @@ def _check_defines(library, top, steps):
             isinstance(v, str) or isinstance(v, dict) and 'type' in v for v in slots.values())
         rules = [(name not in seen, 'is defined once in the flow'),
                  (any(s is step for s in top), 'is on a top-level step, not inside a block'),
-                 ('script' in step and 'for_each' not in step, 'is on a script step that runs once (no for_each)'),
+                 ('script' in step and 'for_each' not in step,
+                  'is a script step that runs once (no for_each: the script loops over its inputs itself)'),
                  (typed(step.get('inputs')) and typed(step.get('outputs')) and step.get('outputs'),
                   'declares typed inputs and outputs'),
                  (method.get('does') and reference.get('source'), 'gives method.does and method.reference.source')]
-        problems += [f'{where} {name!r}: needs a step that {rule}' for ok, rule in rules if not ok]
+        problems += [f'{where} {name!r}: needs a step that {rule}'.replace('a step that is a script step', 'a script step')
+                     for ok, rule in rules if not ok]
         seen.add(name)
     taken = seen & registered(library)
     problems += [f'defines {n!r}: a registered name of {library.name}; a workspace script defines a measure '
@@ -319,7 +321,10 @@ def _definition(library, written, plan, step, compiled, revisions, candidates, e
             what = ('a script whose definition was not published' if source is not None and source.get('defines')
                     else 'an unnamed step' if source is not None else 'a caller input')
             raise ValueError(f'{where} reads {ref}, {what}; a candidate reads named measures, or caller inputs '
-                             'directly in its own slots')
+                             'directly in its own slots' + (
+                                 ' (an included measure a candidate builds on reads the caller\'s inputs through '
+                                 'its own slots: leave out bind on that include and give the flow the input its '
+                                 'describe page names under slots)' if source is None else ''))
         return f'{trace(head)}.{port}'
 
     incoming = {}

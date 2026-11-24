@@ -37,7 +37,16 @@ scripts/test/clean_env.sh                 # `tier.sh all` in an offline containe
 2. copies the checkout to a private scratch directory (`HICAGENT_TEST_SCRATCH`, default `~/.cache/hicagent/tests`)
    and runs there, so a test never writes into the directory it was started from. Point it at a tmpfs or a local
    SSD: every engine sqlite commit fsyncs, and on a spinning disk (40-60 ms per commit, against under 1 ms) a core
-   run took 10-15 min and tests hit the 300 s timeout;
+   run took 10-15 min and tests hit the 300 s timeout. `tier.sh all` needs more than 20 GB free in that scratch
+   (11-22: it filled accordion's 26 GB `/run/user` tmpfs with 20.5 GB free, 500 reds all "No space left on device";
+   on guitar's 76 GB tmpfs it passed, peaking at most 27 GB in a directory shared with another run). Run it where the
+   scratch has 32 GB or more free (guitar, cornet), not on a host whose tmpfs is 26 GB (accordion, bagpipe, bandoneon);
+   check with `df -h` on the scratch before launching. All tiers use `PYTEST_WORKERS` if set (use `0` for serial
+   execution), then `HICAGENT_MAX_PROCS`, then the lesser of `nproc` and 32. Labrun supplies the grant in both
+   variables. A single pytest invocation runs the selected paths, including both directories for `all`.
+   The `loadgroup` scheduler distributes individual tests and keeps explicitly marked `xdist_group` cases
+   together when they share a completed run or MCP conversation. The six-query suite groups by query, so
+   different queries can run concurrently;
 3. writes `SUMMARY.md`, `junit.xml` and `pytest.log` under `<runs>/tests/<date-time-host-tier-pid>/`
    (`runs` from the config layer, `CONFIG.md`) and prints the summary. A core test over 20 s is named there.
 

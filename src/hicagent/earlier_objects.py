@@ -13,7 +13,8 @@ Keys may be combined (they must then agree) and `type` may be added (the object 
 - `external_sets={name: reference}`: the name then stands for the object wherever a set name goes (anchor_sets,
   boundary_sets, a flow input's select.external_sets), in compose as in a flow. Only for this call: the name is not
   added to the dataset's sets, so it never becomes a default of a later run (as a declared file would).
-- `provide={input: reference}` (or a list of them): a flow input without `select`, as a plain object id always could.
+- `provide={input: reference}` (or a list of them): a flow or composed input can be given a reference, a plain object id
+  or an external set name.
 
 The object must be in this workspace (a fresh workspace has none, so evaluations are unaffected), made by a run, and
 its files must still hash to its content hash. It is used as it is: no copy, no import. The receipt records each
@@ -69,7 +70,8 @@ def content_problem(store, object_id, identity):
         digest = 'sha256:' + found['sha256']
         if digest != record['hash']:
             return f"its file {record['path']} no longer matches its recorded hash"
-        seen.append((record['path'].removeprefix('data/'), digest))
+        # an object the engine identified by a content digest (a cooler) records it beside the byte hash
+        seen.append((record['path'].removeprefix('data/'), record.get('content', digest)))
     if sha256_json(sorted(seen)) != identity['content']['hash']:
         return 'its files do not give its content hash'
     return None
@@ -181,9 +183,7 @@ def resolve(store, reference, where, identities=None):
 
 
 def resolve_call(store, provide, external_sets, registered=()):
-    """(provide with object ids, {set name: object id}, file declarations left for importing, records, errors): the
-    earlier objects a call names in provide and external_sets. A plain object id given in provide is recorded too
-    when an earlier run made it. A set name the dataset already has (`registered`) is not taken for an object."""
+    """Collect provide entries as (name, is_resolved_object_id) and split earlier aliases from file declarations."""
     identities = None
     records, errors, ids, named, files = [], [], {}, {}, {}
 
@@ -198,6 +198,7 @@ def resolve_call(store, provide, external_sets, registered=()):
         records.append(record)
         return record['object']
 
+    set_names = set(registered) | (external_sets or {}).keys()
     for slot, value in (provide or {}).items():
         values = value if isinstance(value, list) else [value]
         out = []
@@ -206,21 +207,20 @@ def resolve_call(store, provide, external_sets, registered=()):
             if is_reference(item):
                 oid = one(item, where)
                 if oid:
-                    out.append(oid)
-            else:
-                out.append(item)
-                if not isinstance(item, str):
-                    continue   # not an object id: the compile refuses it as it refuses any such value
+                    out.append((oid, True))
+            elif isinstance(item, str):
+                out.append((item, False))
+                if item in set_names:
+                    continue
                 try:
                     identity = store.get(item)
                 except FileNotFoundError:
                     continue
                 if (identity.get('provenance') or {}).get('run'):
                     one({'object': item}, where)
-        if isinstance(value, list):
-            ids[slot] = out
-        elif out:
-            ids[slot] = out[0]
+            else:
+                errors.append(_provide_error(slot, where, 'unsupported input binding', item))
+        ids[slot] = out
     for name, declaration in (external_sets or {}).items():
         if is_reference(declaration) and name in registered:
             errors.append({'where': f'external_sets.{name}', 'what': 'a set of that name is registered', 'got': name,
@@ -235,9 +235,46 @@ def resolve_call(store, provide, external_sets, registered=()):
     return ids, named, files, records, errors
 
 
-def provided_ids(store, provide):
-    """provide with each earlier-object reference replaced by its object id (left out when it does not resolve: the
-    compile says why)."""
+def _provide_error(slot, where, what, got):
+    return {'where': where, 'what': what, 'got': got,
+            'hint': 'Give a registered or same-call declared external set name, an object ID, an earlier-object '
+                    'reference (object, hash, or run and output), or a list of those. '
+                    f'For example, provide={{{slot!r}: "my_set"}}.'}
+
+
+def bind_provided_sets(dataset, store, provided, earlier, imported, declarations):
+    """Resolve set names to object IDs after the preview has imported the call's file declarations."""
+    sets = {**earlier, **{item['name']: item['object_id'] for item in imported}}
+    bound, errors = {}, []
+    for slot, items in provided.items():
+        bound[slot] = []
+        where = f'provide.{slot}'
+        for item, resolved in items:
+            if resolved:
+                oid = item
+            elif item in sets:
+                oid = sets[item]
+            elif item in declarations:
+                continue  # a failed declaration already has a compile error
+            elif item in dataset.external_sets:
+                try:
+                    oid = sets[item] = dataset.external(item, store)
+                except (KeyError, OSError, ValueError) as exc:
+                    errors.append({'where': where, 'what': f'could not read external set {item!r}: {exc}'})
+                    continue
+            else:
+                try:
+                    store.get(item)
+                except FileNotFoundError:
+                    errors.append(_provide_error(slot, where, 'unknown external set or object ID', item))
+                    continue
+                oid = item
+            bound[slot].append(oid)
+    return bound, errors
+
+
+def provided_ids(store, provide, set_names):
+    """Resolve existing object bindings for the pre-compile freshness check."""
     out = {}
     for slot, value in (provide or {}).items():
         values = value if isinstance(value, list) else [value]
@@ -247,7 +284,11 @@ def provided_ids(store, provide):
                 record, _ = resolve(store, item, f'provide.{slot}')
                 if record:
                     ids.append(record['object'])
-            else:
+            elif isinstance(item, str) and item not in set_names:
+                try:
+                    store.get(item)
+                except FileNotFoundError:
+                    continue  # compilation reports unknown strings or resolves declarations
                 ids.append(item)
         out[slot] = ids
     return out

@@ -3,7 +3,7 @@ and wall clock are not asserted."""
 import json
 from pathlib import Path
 
-from tests.helpers.executor import compiled, execute, step
+from tests.helpers.executor import HeldJobs, compiled, execute, executor, step
 
 
 def test_every_sample_job_runs_once_and_its_outputs_keep_order_and_manifest_and_reuse(setup):
@@ -47,11 +47,15 @@ def test_a_for_each_step_can_take_a_reference_list_beside_each_sample(setup):
         ["input-a", "input-a"], ["input-b", "input-a"]]
 
 
-def test_a_ready_step_does_not_wait_for_an_unrelated_branch_and_the_receipt_lists_jobs_in_plan_order(setup):
-    signal = str(setup[0].root / "child-started")
-    plan = compiled([step("short", params={"delay": .05, "value": "short"}),
-                     step("long", params={"wait_for": signal, "value": "long"}),   # ends only after the child has started
-                     step("child", "short", {"signal": signal})])
+def test_a_ready_step_does_not_wait_for_an_unrelated_branch_and_the_receipt_lists_jobs_in_plan_order(setup, monkeypatch):
+    monkeypatch.setattr(executor, "memory_limit", lambda: (4, "test"))
+    monkeypatch.delenv("HICAGENT_MEMORY_ADMISSION", raising=False)
+    runner = HeldJobs(monkeypatch, executor)
+    plan = compiled([step("short", params={"value": "short"}),
+                     step("long", params={"value": "long"}),
+                     step("child", "short", {"value": "child"})])
     result = execute(setup, plan)
     assert result["status"] == "completed"
+    [active_at_child] = [active for job, active in runner.starts if job.params["value"] == "child"]
+    assert [job.params["value"] for job in active_at_child] == ["long"]
     assert [row["id"] for row in result["steps"]] == ["short", "long", "child"]

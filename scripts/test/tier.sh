@@ -69,15 +69,25 @@ if ! rsync -a --exclude .git --exclude __pycache__ --exclude .pytest_cache --exc
 fi
 cd "$work/code"
 export PYTHONPATH="$work/code/src:$work/code" HICAGENT_ROOT="$work/code" TMPDIR="$work/tmp"
+workers=${PYTEST_WORKERS:-${HICAGENT_MAX_PROCS:-}}
+if [[ -z "$workers" ]]; then
+    cpus=$(nproc)
+    workers=$(( cpus < 32 ? cpus : 32 ))
+fi
+# Each pytest worker peaks near 2 GiB (8 workers: 15.2 GiB on cornet, 11-21); a unit with a memory cap
+# (bandoneon MemoryMax=16G OOM-killed 16 workers) gets at most MemoryMax / 2.5 GiB workers. PYTEST_WORKERS=0 stays serial.
+memmax=$(cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max" 2>/dev/null || echo max)
+if [[ $memmax =~ ^[0-9]+$ ]] && (( workers > 0 )); then
+    cap=$(( memmax * 2 / 5 / 1073741824 )); (( cap < 1 )) && cap=1
+    (( workers > cap )) && { echo "workers $workers capped to $cap by the unit's memory limit"; workers=$cap; }
+fi
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 HICAGENT_MAX_PROCS=${HICAGENT_MAX_PROCS:-2}
 mkdir -p "$TMPDIR"
-workers=${PYTEST_WORKERS:-8}
-[[ $tier == e2e ]] && workers=0
 (( full )) || opts=(-m 'not full' "${opts[@]}")
 echo "tier $tier on $host, code $commit: ${targets[*]}"
 start=$(date +%s)
-# Keep module/session fixtures together (in particular the MCP server fixture).
-python -m pytest -p no:cacheprovider -n "$workers" --dist=loadscope -q -rfE --basetemp="$work/bt" \
+# Distribute individual tests, keeping each explicitly marked fixture group on one worker.
+python -m pytest -p no:cacheprovider -n "$workers" --dist=loadgroup -q -rfE --basetemp="$work/bt" \
     --junitxml="$out/junit.xml" "${targets[@]}" "${opts[@]}" > "$out/pytest.log" 2>&1
 rc=$?
 

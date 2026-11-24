@@ -52,7 +52,7 @@ def test_factor_include_matches_the_named_effects_for_the_measures_it_reads(tmp_
     jobs = ws.store.read_receipt(subset["run_id"])["steps"]
     [factor] = [job for job in jobs if job["operator"] == "factor_comparison"]
     assert len(factor["inputs"]["endpoints"]) == 2
-    assert not {job["operator"] for job in jobs} & {"measure_loops", "saddle", "measure_domains"}
+    assert not {job["operator"] for job in jobs} & {"loop_pileup", "site_pileup", "saddle", "measure_domains"}
 
     named = ws.run(query="treatment-factor-comparison",
                    params={**common, "windows": windows, "slope_ranges": slope_ranges,
@@ -80,4 +80,4 @@ def test_factor_include_matches_the_named_effects_for_the_measures_it_reads(tmp_
     pd.testing.assert_frame_equal(received.sort_values(order).reset_index(drop=True),
                                   expected.sort_values(order).reset_index(drop=True))
     assert not {job["operator"] for job in ws.store.read_receipt(composed["run_id"])["steps"]} & {
-        "measure_loops", "saddle", "measure_domains"}
+        "loop_pileup", "site_pileup", "saddle", "measure_domains"}

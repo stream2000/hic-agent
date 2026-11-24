@@ -11,7 +11,7 @@ import yaml
 from tests.helpers.engine import one_sample, render_module, toy_workspace
 
 
-from tests.helpers.library import SET  # the library tree: core + lab + the test set
+from tests.helpers.library import SET, rule_module, shipped  # the library tree: core + lab + the test set
 QUERIES = ('compartment-stratified-domains', 'boundary-multifactor-enrichment', 'reference-drf-segments',
            'time-course-endpoints', 'structure-change-recovery', 'treatment-factor-comparison')
 
@@ -19,7 +19,7 @@ QUERIES = ('compartment-stratified-domains', 'boundary-multifactor-enrichment', 
 _render = render_module
 
 
-# the engine names no parameter of any reading: each verdict declares which parameters hold what (depth_rule.KINDS);
+# the engine names no parameter of any reading: each verdict declares which parameters hold what (rules/hic.py KINDS);
 # these toy names are not any shipped measure's
 SECOND_BASELINE = {'kind': 'second_baseline', 'baseline': 'first_cond', 'compared': 'later_cond', 'when': 'later_on',
                    'what': 'the first condition {baseline} against the later one {compared}'}
@@ -33,7 +33,7 @@ def _rule(monkeypatch, depths, values, sources=None, asked=None):
     values = {'reference_condition': 'C', 'bin_size': 10000, 'chroms': ['chr1'], 'depth_seeds': [0],
               'loop_depth_seeds': [0], **({'measures': asked} if asked else {}), **values}
     groups = {'C': ['c1', 'c2'], 'T': ['t1', 't2']}
-    plan = depth_rule.depth_plan(query, None, None, values, dict(sources or {}), groups)
+    plan = depth_rule.depth_plan(query, None, None, values, dict(sources or {}), groups, library=shipped())
     return plan['loop_depth_seeds'], values['loop_depth_seeds']
 
 
@@ -77,7 +77,7 @@ def test_coverage_is_checked_on_the_pairs_each_measure_compares(monkeypatch):
         values = {'reference_condition': 'C', 'bin_size': 10000, 'chroms': ['chr1'], 'compartment_depth_seeds': [],
                   'measures': asked, 'later_on': ['enabled'], 'first_cond': 'T', 'later_cond': 'W',
                   'series': ['C', 'T', 'W'], **(extra or {})}
-        return depth_rule.depth_plan({'depth_rule': rule}, None, None, values, {}, groups)['compartment_depth_seeds']
+        return depth_rule.depth_plan({'depth_rule': rule}, None, None, values, {}, groups, library=shipped())['compartment_depth_seeds']
     # against the control every pair is within the control replicates' 1.2x: the reference comparison is covered
     assert plan(['strength'])['seeds'] == [] and plan(['strength'])['measures']['strength']['branch'] == 'main'
     # T against W differs up to 1.2x, beyond the T replicates (1.02x): the recovery and the step T -> W are not covered
@@ -106,7 +106,7 @@ def test_a_single_sample_time_course_is_covered_by_the_control_replicates_not_be
     def plan(groups, order, reference='C'):
         values = {'reference_condition': reference, 'bin_size': 10000, 'chroms': ['chr1'], 'compartment_depth_seeds': [],
                   'measures': ['strength'], 'series': order}
-        return depth_rule.depth_plan({'depth_rule': rule}, None, None, values, {}, groups)['compartment_depth_seeds']
+        return depth_rule.depth_plan({'depth_rule': rule}, None, None, values, {}, groups, library=shipped())['compartment_depth_seeds']
     groups = {'C': ['c1', 'c2', 'c3'], 'A': ['a'], 'B': ['b']}
     p = plan(groups, ['C', 'A', 'B'])
     steps = {c['what']: c for c in p['measures']['strength']['compared'] if 'step' in c['what']}
@@ -117,9 +117,10 @@ def test_a_single_sample_time_course_is_covered_by_the_control_replicates_not_be
     # a step that really is deeper than the control replicates ever differ still triggers the branch
     p = plan({**groups, 'D': ['d']}, ['C', 'A', 'B', 'D'])
     assert p['seeds'] == [] and p['hint'] and p['measures']['strength']['branch'] == 'main'
-    # no replicate pair anywhere (a single control sample): nothing to be beyond, not judged, branch stays off
+    # A measured gap without any replicate pair starts draws. Coverage still has no baseline.
     p = plan({'C': ['c1'], 'A': ['a'], 'B': ['b']}, ['C', 'A', 'B'])
-    assert p['seeds'] == [] and all(c['covered'] is None for c in p['measures']['strength']['compared'])
+    assert p['seeds'] == depth_rule.SEEDS and p['measures']['strength']['branch'] == 'depth'
+    assert all(c['covered'] is None for c in p['measures']['strength']['compared'])
 
 
 def test_every_template_s_depth_rule_says_what_the_registry_says():
@@ -189,7 +190,7 @@ def test_a_composition_without_the_default_control_still_computes_what_needs_non
 def test_the_extra_pairs_come_from_the_declaration_not_from_parameter_names_in_the_engine():
     # a toy verdict naming its own parameters gets the pairs the declaration says; the same data under other names is
     # the same pairs; an entry the rule cannot read is refused, not ignored
-    from hicagent import depth_rule
+    depth_rule = rule_module('depth_seeds')
     groups = {'C': ['c1', 'c2'], 'T': ['t1', 't2'], 'W': ['w1']}
     values = {'first_cond': 'T', 'later_cond': 'W', 'later_on': ['enabled'], 'series': ['C', 'T', 'W']}
     got = depth_rule.pairs(groups, 'C', values, [SECOND_BASELINE, ORDERED])
@@ -209,3 +210,28 @@ def test_the_extra_pairs_come_from_the_declaration_not_from_parameter_names_in_t
     for bad in ('recovery', {'kind': 'second_baseline', 'baseline': 'a'}, {'kind': 'nope'}, {**ORDERED, 'extra': 1}):
         with pytest.raises(ValueError, match='depth_rule compares'):
             depth_rule.declared({'compares': [bad]})
+
+
+def test_the_depth_ratio_a_page_prints_is_the_ratio_of_the_stored_sums_and_a_bound_only_when_no_ratio_can_be_read():
+    """Q13: three .hic maps with cis matrix sums 6.20 / 2.73 / 8.55 M (a real ratio of 3.1x) printed "at least 1.13x", the lower
+    bound S/2..S. The ratio of two stored sums is read; a stored sum against a cooler count has no ratio, and says it is a bound."""
+    hic = rule_module('depth_seeds')
+    sums = {'wt': 6.20e6, 'ko1': 2.73e6, 'ko2': 8.55e6}
+    stored = dict.fromkeys(sums, 'stored .hic cis matrix sum')
+    [c] = hic.coverage(sums, [('reference', [], [('wt', 'ko1'), ('ko2', 'ko1')])], stored)
+    gap = hic._no_baseline_gap(c)
+    assert 'differ by 3.1x (the ratio of the stored .hic cis matrix sums)' in gap and 'at least' not in gap
+    assert c['cross'] < 1.6 and c['cross_value'] == pytest.approx(8.55 / 2.73)           # the bound stays in the receipt
+    [c] = hic.coverage(sums, [('reference', [('wt', 'ko1')], [('ko2', 'ko1')])], stored)
+    assert hic._beyond(c) == ('the cross-condition depth ratios (up to 3.1x, the ratio of the stored .hic cis matrix sums) go beyond '
+                              'those between the reference replicates (up to 2.3x, the ratio of the stored .hic cis matrix sums)')
+    # a cooler's cis count against a stored sum: no ratio, a bound said as one
+    mixed = {'wt': 'raw cis contacts', 'ko1': 'stored .hic cis matrix sum'}
+    [c] = hic.coverage({'wt': 3.0e6, 'ko1': 2.73e6}, [('reference', [], [('wt', 'ko1')])], mixed)
+    assert c['cross_value'] is None
+    [c] = hic.coverage({'wt': 9.0e6, 'ko1': 2.73e6}, [('reference', [], [('wt', 'ko1')])], mixed)
+    assert hic._no_baseline_gap(c) == ('for reference, compared depths differ by at least 3.30x (a bound from the stored .hic '
+                                       'cis matrix sums) and there is no replicate pair to measure depth variation')
+    # cooler counts: unchanged wording
+    [c] = hic.coverage({'wt': 600, 'ko1': 200}, [('reference', [], [('wt', 'ko1')])], {})
+    assert hic._no_baseline_gap(c) == 'for reference, compared depths differ by 3.00x and there is no replicate pair to measure depth variation'

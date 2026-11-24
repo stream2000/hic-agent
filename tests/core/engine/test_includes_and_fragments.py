@@ -155,7 +155,8 @@ def test_caller_sets_alias_parameter_and_unwritten_step_parameter(env):
     assert params_of(result, "main.score")["chroms"] == ["chr2"]
     assert params_of(result, "main.call") == {"cutoff": 0.5, "min_size": 5}
     assert result["includes"]["main"]["params"]["chroms"] == "caller"
-    assert {"name": "main.chroms", "value": ["chr2"], "from": "caller", "level": "runtime_slot"} in result["how"]["params"]
+    row = next(r for r in result["how"]["params"] if r["name"] == "main.chroms")
+    assert {k: row[k] for k in ("value", "from", "level", "origin")} == dict(value=["chr2"], level="runtime_slot", **{"from": "caller", "origin": "caller"})
     assert next(s for s in result["steps"] if s["id"] == "main.score")["param_refs"]["chroms"] == "$main.chroms"
 
 
@@ -260,21 +261,28 @@ def _off(step, fixed):
     return any(isinstance(c, str) and c.startswith('$') and c[1:] in fixed and not fixed[c[1:]] for c in conditions)
 
 
-def _needs(templates, name, fixed=None, seen=()):
+def _needs(templates, name, fixed=None, seen=(), passed=None):
     """The parameters a template needs a value for: read in its steps, or inherited by an include that needs it
     (a middle template only passing a parameter on needs it as much as the one reading it). fixed: the literal
-    values its parent wrote; an include they switch off needs nothing."""
+    values its parent wrote; an include they switch off needs nothing. passed: the names its parent gives it at all
+    (written or inherited by name); a parameter outside them keeps the template's own default, so a switch whose
+    default is off and that nobody passes down keeps its include off (render leaves such switches out)."""
     fixed = fixed or {}
     record = templates[name]
+    state = dict(fixed)
+    if passed is not None:
+        state = {**{k: spec['default'] for k, spec in (record.get('parameters') or {}).items()
+                    if 'default' in spec and k not in passed}, **fixed}
     needs = set(_refs(list(_own(record.get('steps') or []))))
-    for step, _ in _includes(record.get('steps') or []):
-        if step['include'] in seen or _off(step, fixed):
+    for step, swept in _includes(record.get('steps') or []):
+        if step['include'] in seen or _off(step, state):
             continue
         given = step.get('params') or {}
         needs |= _refs(step.get('when')) | _refs(list(given.values()))
         literal = {k: v for k, v in given.items() if not _refs(v)}
         inherited = {k: v for k, v in fixed.items() if k not in given}
-        needs |= _needs(templates, step['include'], {**inherited, **literal}, (*seen, name)) - set(given)
+        names = set(given) | set(record.get('parameters') or {}) | set(swept)
+        needs |= _needs(templates, step['include'], {**inherited, **literal}, (*seen, name), names) - set(given)
     return needs
 
 
@@ -286,7 +294,8 @@ def test_every_parameter_an_include_reads_is_passed_down():
         for step, swept in _includes(record.get('steps') or []):
             child = templates[step['include']]
             given = step.get('params') or {}
-            read = _needs(templates, step['include'], {k: v for k, v in given.items() if not _refs(v)})
+            read = _needs(templates, step['include'], {k: v for k, v in given.items() if not _refs(v)},
+                          passed=set(given) | declared | set(swept))
             for param, spec in (child.get('parameters') or {}).items():
                 if param not in read or 'default' in spec or 'default_from' in spec:
                     continue

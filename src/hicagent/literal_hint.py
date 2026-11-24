@@ -4,6 +4,8 @@ import io
 from pathlib import Path
 import tokenize
 
+from . import contract
+
 
 def literal_warnings(dataset, params, steps):
     scripts = list(dict.fromkeys(step['script'] for step in steps if 'script' in step))
@@ -13,8 +15,7 @@ def literal_warnings(dataset, params, steps):
     for condition in dataset.conditions.values():
         names.update(condition.get('aliases', []))
     for sample in dataset.samples.values():
-        for layer in sample.get('files', {}).get('mcool', {}).get('resolutions', {}).values():
-            names.update(layer.get('chromsizes', {}))
+        names.update(contract.sample_sizes(sample))
 
     def parameter_names(values):
         for key, value in values.items():

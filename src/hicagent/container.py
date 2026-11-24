@@ -15,6 +15,7 @@ import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 
 APPTAINER = shutil.which('apptainer') or 'apptainer'
@@ -37,6 +38,26 @@ def check_bindable(*paths):
         if Path(os.path.realpath(path)).is_relative_to('/dev/shm'):   # a symlink into /dev/shm fails the same way
             raise RuntimeError(f'{path} is under /dev/shm: a container step cannot bind a folder there; put the workspace and '
                                'scratch on another tmpfs (for example /run/user/<uid>) or a disk (HICAGENT_SCRATCH, workspace root)')
+
+
+def image_unavailable(name, path, digest, explicit=False):
+    """Why image `name` cannot run on this host, or None: a local SIF that is not there, or a registry path nobody chose
+    (`explicit`: config `container_images` names it). One message with the host, the image and its registered digest:
+    the worker image is refused at explain (hicagent.runners.worker_image), a tool image right before apptainer would
+    start it (ContainerRun.run; a method that declares an image may not start it, as compartment_call on a cooler), so a
+    missing image fails at once and is never pulled from a registry (euphonium 11-21: an unset images root pulled
+    docker://rnakato/custardpy for 30 minutes)."""
+    host = socket.gethostname().split('.')[0]
+    what = f'image {name} (registered digest {digest or "none"})'
+    if '://' in str(path):
+        if explicit:
+            return None
+        return (f'{what} has no local build on host {host}: its registration names only {path}, and a run does not '
+                'pull from a registry; register a `local:` SIF, or name the URL in the config\'s container_images')
+    if not Path(path).is_file():
+        return (f'{what} is not on host {host}: no file {path}; copy the registered SIF there and check its sha256 '
+                '(the images root is HICAGENT_IMAGES, the config\'s images:, else ~/.local/share/hicagent/images)')
+    return None
 
 
 THREAD_LIMITS = ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS')
@@ -89,6 +110,8 @@ class ContainerRun:
         if self._transport is not None:
             return self._transport(name=name, fields=fields, read=read, log_name=log_name)
         check_bindable(self.staging, self.tmp)
+        if '://' not in self.image and (missing := image_unavailable(self.registration, self.image, self.digest)):
+            raise RuntimeError(missing)
         if self.size is not None:
             size = Path(self.image).stat().st_size
             if size != self.size:

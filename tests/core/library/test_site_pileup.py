@@ -1,4 +1,4 @@
-"""measure_loops with sites (core group C14): an on-diagonal pileup at 1D sites is cooltools.pileup on the 1D features,
+"""site_pileup (core group C14; measure_loops with sites before the split): an on-diagonal pileup at 1D sites is cooltools.pileup on the 1D features,
 averaged over the sites on the pixels valid in every sample; its insulation strength is coolpup.py's (within-side over
 cross quadrants); minus-strand sites are turned as coolpup.py turns them; loops behave as before."""
 import cooler
@@ -49,8 +49,8 @@ def measure(tmp_path, maps, sites, **params):
         expecteds.append(StepInput('e' + name, 'expected_table', common.write_table(ctx, f'e{name}.parquet', clrs[name][1]),
                                    None, {'source_matrix': name}))
     peaks = StepInput('sites', 'peak_set', common.write_table(ctx, 'sites.parquet', sites), None, {})
-    result = operator_module('measure_loops').run(ctx, {'matrices': matrices, 'expecteds': expecteds, 'sites': [peaks]},
-                                                  dict(PARAMS, **params))
+    result = operator_module('site_pileup').run(ctx, {'matrices': matrices, 'expecteds': expecteds, 'sites': [peaks]},
+                                                dict(PARAMS, **params))
     read = lambda k: common.read_table(result.files[k])[0]
     return read('summary'), read('cells'), read('values'), clrs, result
 
@@ -94,7 +94,7 @@ def test_site_pileup_equals_cooltools_pileup_and_reads_the_insulation(tmp_path):
     s = summary.set_index('sample').value
     assert s['C1'] > s['T1'] > 1.0          # weaker separation across the boundaries, weaker insulation
     assert set(values.metric) == {'site_insulation'} and len(values) == 2 * len(SITES)
-    assert 'center_window' in result.stats['unused_params']
+    assert 'unused_params' not in result.stats     # the operator has no loop-only parameter to report as unused
 
 
 def test_minus_strand_sites_are_turned_as_coolpup_turns_them(tmp_path):
@@ -123,8 +123,8 @@ def test_pixel_support_with_loops_is_refused(tmp_path):
     ctx = StepContext(tmp_path / 'out', tmp_path, 1, {}, 'test')
     loops = StepInput('loops', 'loop_set', tmp_path / 'loops.parquet', None, {})
     with pytest.raises(ValueError, match='pixel is the site rule; with loops use center, window or independent'):
-        operator_module('measure_loops').run(ctx, {'matrices': [], 'expecteds': [], 'loops': [loops]},
-                                             dict(PARAMS, common_support='pixel'))
+        operator_module('loop_pileup').run(ctx, {'matrices': [], 'expecteds': [], 'loops': [loops]},
+                                           dict(PARAMS, common_support='pixel'))
 
 
 def test_the_declared_pair_delivery_of_site_insulation_selects_rows_the_operators_write(tmp_path):

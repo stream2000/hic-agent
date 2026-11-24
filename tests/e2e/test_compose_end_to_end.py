@@ -55,6 +55,30 @@ def test_composing_two_measures_shares_their_common_computation_and_delivers_bot
             assert provenance[path.relative_to(work).as_posix()]['sha256'] == sha256_file(path), (measure, table)
 
 
+def test_per_sample_jobs_of_one_step_deliver_one_long_table_with_a_sample_column(tmp_path, monkeypatch, e2e_runner):
+    """local_distal_ratio runs one contact_ratio_track job per sample; each job's track goes in its own directory and
+    the delivery merges them into one table with a sample column, instead of failing with DeliveryCollision because
+    every job wrote the same file name (coverage wave Q14, 11-21). The operator is a script entry of the
+    hicagent-assets image, so this runs with the e2e runner."""
+    for name, value in e2e_runner[1].items():
+        monkeypatch.delenv(name, raising=False) if value is None else monkeypatch.setenv(name, value)
+    ws = toy_workspace(tmp_path)
+    # with the sibling open_chromatin_index (same operator, distal percentage): each has its own table
+    plan = ws.compose(['local_distal_ratio', 'open_chromatin_index'], params={}, plan_only=True)
+    assert plan['status'] == 'completed', plan.get('errors')
+    result = ws.run_plan(plan['plan_id'])
+    assert result['status'] == 'completed', (result.get('errors'), result.get('failed_steps'))
+    tracks = {}
+    for name in ('local_distal_ratio', 'open_chromatin_index'):
+        table, = (tmp_path / result['delivery_folder']).rglob(f'{name}/track.tsv')
+        track = tracks[name] = pd.read_csv(table, sep='\t')
+        assert track['sample'].nunique() >= 2 and set(track['sample']) <= set(ws.dataset.samples)
+        assert track.groupby('sample').size().nunique() == 1
+    quotient, percent = (tracks[n].set_index(['sample', 'feature_id']) for n in tracks)
+    both = quotient.join(percent, rsuffix='_pct', how='inner').dropna(subset=['raw_ratio', 'raw_ratio_pct'])
+    assert len(both) and (both.raw_ratio_pct.round(9) == (100 / (1 + both.raw_ratio)).round(9)).all()
+
+
 COMPARTMENTS = ['reference_pc1', 'compartment_strength']
 # the same two measures as a flow: each included by name, its typed outputs read by port
 FLOW = dict(format=1, kind='query', name='compartments-by-include', question='Compartment strength on the control E1 track.',

@@ -145,7 +145,8 @@ def test_ask_with_query_and_params_records_the_compile_it_ran_and_no_draft(proje
     request = project.protocol.ask('Choose a number.', 'Verbatim', query='toy', params={'choice': 2})
     assert request['status'] == 'matched' and set(request['match']) == {'query', 'compile_run_id', 'status'}
     receipt = project.ws.store.read_receipt(request['match']['compile_run_id'])
-    assert {'name': 'choice', 'value': 2, 'from': 'caller', 'level': 'runtime_slot'} in receipt['how']['params']
+    row = next(r for r in receipt['how']['params'] if r['name'] == 'choice')
+    assert {k: row[k] for k in ('value', 'from', 'level', 'origin')} == {'value': 2, 'from': 'caller', 'level': 'runtime_slot', 'origin': 'caller'}
     assert any(d['location'] == 'params.choice' and d['detail']['value'] == 2 for d in request['decisions'])
 
 
@@ -178,6 +179,15 @@ def test_changed_inputs_refuse_confirmation_before_execution(project, monkeypatc
     elif change == 'flow':
         flow.write_text(flow.read_text().replace('choice: $choice', 'choice: 2'))
     elif change == 'library':
+        from hicagent import compiler
+        compiles = []
+        compile_query = compiler.compile_query
+
+        def count(*args, **kwargs):
+            compiles.append(1)
+            return compile_query(*args, **kwargs)
+
+        monkeypatch.setattr(compiler, 'compile_query', count)
         path = project.assets / 'operators' / 'toy.py'
         path.write_text(path.read_text() + '\n# changed registered implementation\n')
         if hasattr(project.ws, 'register_assets'):
@@ -197,6 +207,25 @@ def test_changed_inputs_refuse_confirmation_before_execution(project, monkeypatc
     assert project.ws.store.get_record('plans', plan['plan_id'])['status'] == 'stale'
     assert project.ws.store.get_record('requests', request['request_id'])['status'] == 'stale'
     assert calls == []
+    if change == 'library':
+        assert compiles == []      # refused before any compile; the caller explains again
+        receipt = project.ws.store.read_receipt(plan['explain_run_id'])
+        assert receipt['compiled_from']['status'] == 'stale'
+        assert receipt['compiled_from']['reason'] == 'library_changed'
+
+
+def test_workspace_objects_added_after_explain_trigger_a_validated_recompile(project):
+    ws = project.ws
+    first = ws.explain(query='toy', params={'choice': 1})
+    second = ws.explain(query='toy', params={'choice': 2})
+    assert ws.run_plan(first['plan_id'])['status'] == 'completed'
+    result = ws.run_plan(second['plan_id'])
+    assert result['status'] == 'completed'
+    receipt = ws.store.read_receipt(result['run_id'])
+    assert receipt['compiled_from']['status'] == 'recompiled'
+    assert receipt['compiled_from']['reason'] == 'workspace_objects_changed'
+    assert receipt['plan_identity'] == ws.store.read_receipt(second['explain_run_id'])['plan_identity']
+    assert ws.store.resolve(receipt['outputs'][0]['object_id']).path.read_bytes() == b'2'
 
 
 def test_reopened_async_run_keeps_links_and_refreshes_delivery(project, monkeypatch):

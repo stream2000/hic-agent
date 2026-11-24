@@ -7,6 +7,7 @@ import yaml
 
 from hicagent.compiler import parameter_default
 from hicagent.dataset import Dataset
+from tests.helpers.engine import shipped_rules
 
 
 def dataset(tmp_path, mcool_res, hic_res):
@@ -28,7 +29,7 @@ def dataset(tmp_path, mcool_res, hic_res):
 
 
 def default(data, origin):
-    return parameter_default(SimpleNamespace(), data, 'decay_bin_size', {'type': 'int', 'default_from': origin},
+    return parameter_default(SimpleNamespace(rules=shipped_rules()), data, 'decay_bin_size', {'type': 'int', 'default_from': origin},
                              {'reference_condition': 'C0', 'conditions': ['C1']})
 
 
@@ -46,6 +47,24 @@ def test_cooler_only_data_gives_the_same_bin(tmp_path):
 def test_without_the_format_the_finest_shared_bin(tmp_path):
     data = dataset(tmp_path, mcool_res=[], hic_res=[1000, 5000])
     assert default(data, 'dataset.finest_shared_resolution:mcool') == (1000, 'data')
+
+
+def test_without_the_format_a_floor_passes_over_the_hic_finest_bin(tmp_path):
+    """loop-bin-size-on-hic: a loop measure on .hic-only samples took the .hic's 1 kb bin (14 genome-wide 1 kb
+    conversions). With :<formats>:<bp> the finest shared resolution at or above <bp> is taken there, said in the basis;
+    data with the format keeps the finest shared layer, even below <bp>."""
+    rule = 'dataset.finest_shared_resolution:mcool:5000'
+    basis = {}
+    hic = dataset(tmp_path, mcool_res=[], hic_res=[1000, 5000, 10000, 25000])
+    assert parameter_default(SimpleNamespace(rules=shipped_rules()), hic, 'loop_bin_size', {'type': 'int', 'default_from': rule},
+                             {'reference_condition': 'C0', 'conditions': ['C1']}, basis=basis) == (5000, 'data')
+    assert '5000' in basis['loop_bin_size'] and '1000' in basis['loop_bin_size']
+    for sub, mcool, expected in (('a', [1000, 5000, 25000], 1000), ('b', [5000, 10000], 5000), ('c', [10000], 10000)):
+        (tmp_path / sub).mkdir()
+        data = dataset(tmp_path / sub, mcool_res=mcool, hic_res=[1000, 5000, 10000, 25000])
+        assert default(data, rule) == default(data, 'dataset.finest_shared_resolution:mcool') == (expected, 'data')
+    (tmp_path / 'd').mkdir()
+    assert default(dataset(tmp_path / 'd', mcool_res=[], hic_res=[1000, 2000]), rule) == (2000, 'data')
 
 
 def test_the_decay_scale_is_the_cooler_resolution_nearest_1_kb_not_the_finest(tmp_path):
@@ -71,5 +90,5 @@ def test_decay_default_preserves_nominal_log_bins_on_shared_cooler_layers(tmp_pa
     data = dataset(tmp_path, mcool_res=cooler, hic_res=[20000])
     spec = {"type": "int", "default_from": "dataset.shared_resolution_for_log_bins:mcool",
             "logbin_ranges": [dict(measure="decay_slope", range="$band", bins_per_decade=density, when=[])]}
-    value, _ = parameter_default(SimpleNamespace(), data, "decay_bin_size", spec, {"band": bands})
+    value, _ = parameter_default(SimpleNamespace(rules=shipped_rules()), data, "decay_bin_size", spec, {"band": bands})
     assert value == expected

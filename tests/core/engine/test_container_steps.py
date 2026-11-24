@@ -4,6 +4,7 @@ that writes what the three commands write); what is tested is the wiring: how co
 enters the version, what the executor hands an operator, how a .hic is selected, what is refused or unavailable and why."""
 import gzip
 import shutil
+import socket
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -70,7 +71,7 @@ def run_boxed(tmp_path, library, jobs=1, each=None):
             'hash': executor._file_hash(data), 'files': [], 'external': {'path': str(data)}}, 'facts': {},
             'unknown': {}, 'label': {'origin': 'dataset', 'checks': None}, 'provenance': {}}))
     steps = [{'id': name, 'operator': name, 'in': {'items': 'initial'}, 'params': {}, 'for_each': 'initial' if each else None,
-              'version': 'v-' + name, 'spec': {'inputs': {'items': {'type': 'toy'}}, 'outputs': {'out': {'type': 'toy'}}, 'reads_facts': {}}}
+              'version': 'v-' + name, 'code': 'c-' + name, 'runtime': 'r', 'spec': {'inputs': {'items': {'type': 'toy'}}, 'outputs': {'out': {'type': 'toy'}}, 'reads_facts': {}}}
              for name in library.operators]
     plan = {'query': {'name': 'test', 'status': 'reviewed', 'version': 'q'}, 'params': {}, 'param_sources': {},
             'inputs': {'initial': ids}, 'steps': steps, 'outputs': {'result': {'from': steps[-1]['id'], 'type': 'toy'}},
@@ -123,8 +124,15 @@ def test_a_container_step_that_cannot_run_as_registered_is_refused_before_a_job_
     with pytest.raises(RuntimeError) as other:         # an image file other than the registered one
         ContainerRun(str(image), 5, {'go': ['tool']}).bind(tmp_path / 's', tmp_path / 't').run('go', {})
     assert 'not the registered 5' in str(other.value)
+    launched = []                                     # no image file on this host: said with the host, image and digest
+    with pytest.raises(RuntimeError) as gone:
+        ContainerRun(str(tmp_path / 'gone.sif'), 4, {'go': ['tool']}, registration='tool-1', digest='d' * 64).bind(
+            tmp_path / 's', tmp_path / 't').run('go', {}, launch=launched.append)
+    assert launched == [] and all(part in str(gone.value) for part in (
+        'image tool-1', 'd' * 64, f'host {socket.gethostname().split(".")[0]}', str(tmp_path / 'gone.sif')))
     monkeypatch.setenv('HICAGENT_SCRATCH', str(tmp_path / 'scratch'))
     monkeypatch.setenv('HICAGENT_MAX_PROCS', '2')
+    monkeypatch.setenv('HICAGENT_MEMORY_ADMISSION', '1')
     monkeypatch.setattr(executor, 'memory_limit', lambda: (4, 'test'))   # a step declaring more memory than the limit
     library = boxed_library(tmp_path, TIMED, ContainerRun('/images/x.sif', 1, {'go': ['tool']}, {'peak_gb': 8}))
     _, receipt = run_boxed(tmp_path, library, jobs=2, each=True)
@@ -135,14 +143,15 @@ def test_a_container_step_that_cannot_run_as_registered_is_refused_before_a_job_
 def test_jobs_start_only_while_their_declared_memory_fits_together(disk_dir, monkeypatch):
     tmp_path = disk_dir
     monkeypatch.setenv('HICAGENT_SCRATCH', str(tmp_path / 'scratch'))
-    monkeypatch.setenv('HICAGENT_MAX_PROCS', '2')
+    monkeypatch.setenv('HICAGENT_MAX_PROCS', '4')
+    monkeypatch.setenv('HICAGENT_MEMORY_ADMISSION', '1')
     monkeypatch.setattr(executor, 'memory_limit', lambda: (4, 'test'))
     image = ContainerRun('/images/x.sif', 1, {'go': ['tool']}, {'peak_gb': 3})
     store, receipt = run_boxed(tmp_path, boxed_library(tmp_path, TIMED, image), jobs=2, each=True)
     assert receipt['status'] == 'completed', receipt['errors']
     assert [row['memory_gb'] for row in receipt['steps']] == [3, 3]
     spans = sorted((s['start'], s['stop']) for s in (store.get(row['outputs'][0])['provenance']['stats'] for row in receipt['steps']))
-    assert spans[0][1] <= spans[1][0]      # two cores free, but 3 + 3 GB > 4 GB: one after the other
+    assert spans[0][1] <= spans[1][0]      # two job slots, but 3 + 3 GB > 4 GB
     monkeypatch.setattr(executor, 'memory_limit', lambda: (8, 'test'))
     (tmp_path / 'wide').mkdir()
     _, together = run_boxed(tmp_path / 'wide', boxed_library(tmp_path / 'wide', TIMED, image), jobs=2, each=True)
@@ -298,7 +307,9 @@ def fake_run(self, name, fields, read=(), log_name=None):
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(f'fake {name}\n')
     if name == 'dump':
-        Path(fields['dump']).write_text('0\t100000\t5.0\n')
+        # chrA: contacts on 6 bins (h1d's PCA takes 5 components); any other chromosome: one contact, a sparse map
+        lines = [f'{i * 100000}\t{(i + 1) * 100000}\t5.0\n' for i in range(5)] if fields['chrom'] == 'chrA' else ['0\t0\t5.0\n']
+        Path(fields['dump']).write_text(''.join(lines))
     elif name == 'dense':
         assert Path(fields['dump']).exists() and Path(fields['genometable']).exists()
         Path(fields['matrix']).write_bytes(b'dense')
@@ -323,9 +334,9 @@ def stand_in_image(monkeypatch):
     monkeypatch.setattr(ContainerRun, 'run', fake_run)
 
 
-def hic_input(sample='S1', resolutions=(BIN,), normalizations=('NONE', 'SCALE')):
+def hic_input(sample='S1', resolutions=(BIN,), normalizations=('NONE', 'SCALE'), chroms=(('chrA', CHROM_LENGTH),)):
     return StepInput(f'hic-{sample}', 'hic_file', Path(f'/data/{sample}.hic'), None, {
-        'sample': sample, 'condition': 'Control', 'reference': {'assembly': 'synth1', 'chroms': [['chrA', CHROM_LENGTH]], 'lengths': 'exact'},
+        'sample': sample, 'condition': 'Control', 'reference': {'assembly': 'synth1', 'chroms': [list(c) for c in chroms], 'lengths': 'exact'},
         'resolutions': list(resolutions), 'normalizations': list(normalizations)})
 
 
@@ -352,7 +363,10 @@ def test_the_juicer_route_runs_the_three_commands_on_the_hic_and_gives_the_coolt
     assert [c[0] for c in CALLS] == ['dump', 'dense', 'pc1']                      # in order, for the one chromosome
     dump = CALLS[0][1]
     assert dump['hic'] == Path('/data/S1.hic') and dump['normalization'] == 'SCALE' and dump['resolution'] == BIN and dump['chrom'] == 'chrA'
-    assert CALLS[0][2] == ['/data/S1.hic']                                         # the .hic is the only file read
+    assert CALLS[0][2][0] == '/data/S1.hic' and len(CALLS[0][2]) == 2              # the .hic, and h1d's wrapper (below)
+    wrapper = Path(CALLS[0][2][1])
+    assert wrapper.name == 'h1d_expect_once.py' and wrapper.is_file() and all(c[2][1] == str(wrapper) and c[1]['h1d_expect_once'] == wrapper for c in CALLS)
+    assert lib.operators['compartment_call'].spec['container']['commands']['pc1'][:3] == ['/opt/micromamba/bin/python', '{h1d_expect_once}', 'one']
     left = {p.name for p in (ctx.tmp / 'pc1' / 'chrA').iterdir()}
     assert 'dump.txt' not in left and 'observed.matrix.gz' not in left            # a whole chromosome is gigabytes: deleted once read
     assert (ctx.tmp / 'genometable.txt').read_text() == f'chrA\t{CHROM_LENGTH}\n'  # the .hic's own chromosome sizes
@@ -362,11 +376,11 @@ def test_the_juicer_route_runs_the_three_commands_on_the_hic_and_gives_the_coolt
     assert track.E2.isna().all() and track.E3.isna().all() and track.E1.isna().sum() == 2   # h1d writes only PC1; its empty bins stay
     facts = out.facts['track']
     assert np.corrcoef(track.E1[2:], gc_of_chra()[2:])[0, 1] > 0.99 and facts['gc_correlation']['chrA']['E1'] > 0.99   # h1d wrote -GC: reversed
+    assert facts['axis'] == 'E1' and facts['axis_candidates'] == 1
     assert facts['method'] == 'custardpy_juicer' and facts['source_hic'] == 'hic-S1' and facts['source_matrix'] == 'matrix-S1'
     assert facts['custardpy_juicer']['normalization'] == 'SCALE' and facts['custardpy_juicer']['resolution'] == BIN
     assert set(facts['custardpy_juicer']['commands']) == {'dump', 'dense', 'pc1'}
-    # e1_withheld is there only where a region's E1 is not the GC axis (B5): this toy map's cooltools E1 is not
-    assert set(cool.facts['track']) - {'random_seed', 'e1_withheld'} <= set(facts)  # every fact a consumer reads from a cooltools track
+    assert set(cool.facts['track']) - {'random_seed', 'e1_withheld', 'axis_choice'} <= set(facts)  # every fact a consumer reads from a cooltools track (axis_choice: the per-rank record of a multi-vector pick; one Juicer PC1 has none, and compartment_orientation maps it back)
 
 
 def test_the_juicer_route_refuses_what_it_cannot_do_before_any_command_runs_and_never_computes_another_way(lib, tmp_path, stand_in_image):
@@ -377,7 +391,7 @@ def test_the_juicer_route_refuses_what_it_cannot_do_before_any_command_runs_and_
     with pytest.raises(ValueError, match='needs a resolution'):
         juicer(lib, tmp_path, 'none', matrix=False)
     for name, params in (('res', dict(resolution=25000)), ('norm', dict(normalization='KR')), ('arms', dict(view='arms')),
-                         ('axis', dict(axis='gc')), ('backend', dict(backend='custardpy_product')), ('chrom', dict(chroms=['chrZ']))):
+                         ('backend', dict(backend='custardpy_product')), ('chrom', dict(chroms=['chrZ']))):
         with pytest.raises(ValueError):
             juicer(lib, tmp_path, name, **params)
     with pytest.raises(ValueError):
@@ -402,20 +416,61 @@ def test_the_juicer_route_refuses_what_it_cannot_do_before_any_command_runs_and_
                 frame.iloc[:-5].to_csv(f"{fields['prefix']}.bedGraph", sep='\t', header=False, index=False)
             return log, command
         return run
-    for kind in ('empty', 'heap', 'short'):                                        # a failed command is an error, never a track
+    for kind in ('heap', 'short'):                                                 # a failed command is an error, never a track
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(ContainerRun, 'run', failing(kind))
             with pytest.raises((RuntimeError, ValueError)):
                 juicer(lib, tmp_path, 'bad-' + kind)
+    with pytest.MonkeyPatch.context() as patch:                                    # no contacts on any chromosome: unavailable
+        patch.setattr(ContainerRun, 'run', failing('empty'))
+        with pytest.raises(Exception) as caught:
+            juicer(lib, tmp_path, 'bad-empty')
+        assert getattr(caught.value, 'data_unavailable', False) and 'chrA' in str(caught.value)
 
 
-def test_method_auto_on_a_cooler_is_the_cooltools_track_to_the_byte_and_starts_no_container(lib, tmp_path, stand_in_image):
+def test_a_chromosome_h1d_cannot_make_a_pc1_of_gets_nan_e1_and_its_reason_and_the_others_are_unchanged(lib, tmp_path, stand_in_image):
+    # Q15 (coverage wave 11-21): a .hic naming its mitochondrial genome MT (16569 bp: one bin at 100 kb) stopped the whole
+    # step, h1d's PCA failing on it ("Expected 2D array, got scalar array"); a chromosome with almost no contacts does the same
+    _, alone = juicer(lib, tmp_path, 'alone')
+    CALLS.clear()
+    hic = hic_input(chroms=(('chrA', CHROM_LENGTH), ('MT', 16569), ('chrS', 2000000)))
+    _, out = juicer(lib, tmp_path, 'with-short', hic=hic, chroms=['chrA', 'MT', 'chrS'])
+    ran = [(c[0], c[1]['chrom']) for c in CALLS]
+    assert not [r for r in ran if r[1] == 'MT']                                    # one bin: nothing run in the image
+    assert [r for r in ran if r[1] == 'chrS'] == [('dump', 'chrS')]                # one bin with contacts: no dense, no h1d
+    track = pd.read_parquet(out.files['track'])
+    assert track.groupby(track.chrom.astype(str), sort=False).size().to_dict() == {'chrA': CHROM_LENGTH // BIN, 'MT': 1, 'chrS': 20}
+    assert track.loc[track.chrom != 'chrA', 'E1'].isna().all()
+    assert track.loc[track.chrom == 'MT', ['start', 'end']].values.tolist() == [[0, 16569]]
+    pd.testing.assert_frame_equal(track[track.chrom == 'chrA'].reset_index(drop=True).astype({'chrom': str}),
+                                  pd.read_parquet(alone.files['track']).astype({'chrom': str}))   # the others as before
+    facts = out.facts['track']
+    assert set(facts['e1_not_computed']) == {'MT', 'chrS'} and all(v['reason'] for v in facts['e1_not_computed'].values())
+    assert 'e1_not_computed' not in alone.facts['track']                          # a track without one keeps its facts
+
+
+def test_the_default_view_leaves_out_y_and_the_mitochondrial_genome_with_or_without_the_chr_prefix(lib, tmp_path, stand_in_image):
+    # Q15 (coverage wave 11-21): makeEigen.sh's skip of chrY, chrM and chrMT missed an unprefixed .hic's Y and MT
+    views = {}
+    for spelling in (('chrY', 'chrM', 'chrMT'), ('Y', 'M', 'MT')):
+        CALLS.clear()
+        hic = hic_input(chroms=(('chrA', CHROM_LENGTH), (spelling[0], 2000000), (spelling[1], 16569), (spelling[2], 16569)))
+        _, out = juicer(lib, tmp_path, 'view-' + spelling[0], hic=hic, chroms=[])
+        track = pd.read_parquet(out.files['track'])
+        views[spelling[0]] = (sorted(set(track.chrom.astype(str))), sorted({c[1]['chrom'] for c in CALLS}))
+    assert views['Y'] == views['chrY'] == (['chrA'], ['chrA'])
+
+
+def test_method_auto_is_gone_and_a_call_naming_no_method_is_the_cooltools_track_and_starts_no_container(lib, tmp_path, stand_in_image):
     toy_map(tmp_path / 'toy.mcool')
     inputs = {'matrix': [matrix_input(tmp_path / 'toy.mcool')]}
-    _, auto = call(lib, tmp_path, 'auto', inputs, method='auto')
+    with pytest.raises(ValueError, match='method must be one of'):
+        call(lib, tmp_path, 'auto', inputs, method='auto')
+    _, bare = call(lib, tmp_path, 'bare', inputs)
     _, cooltools = call(lib, tmp_path, 'cooltools', inputs, method='cooltools')
-    assert sha256_file(auto.files['track']) == sha256_file(cooltools.files['track']) and auto.facts == cooltools.facts
-    assert not {'method', 'source_hic', 'custardpy_juicer'} & set(auto.facts['track'])    # no trace of the method
+    assert sha256_file(bare.files['track']) == sha256_file(cooltools.files['track'])
+    assert bare.facts['track'] == cooltools.facts['track']
+    assert not {'method', 'source_hic', 'custardpy_juicer'} & set(bare.facts['track'])    # no trace of the method
     _, both = call(lib, tmp_path, 'both', {**inputs, 'hic': [hic_input()]})                # a .hic beside it is not read
     assert sha256_file(both.files['track']) == sha256_file(cooltools.files['track']) and CALLS == []
 
@@ -438,22 +493,23 @@ def dense_input(tmp, sample='S1', normalization='VC_SQRT'):
 
 def test_a_juicer_dense_matrix_runs_only_h1d_on_the_registered_file_and_cannot_be_renormalized(lib, tmp_path, stand_in_image):
     matrix = dense_input(tmp_path)
-    _, out = call(lib, tmp_path, 'dense', {'matrix': [matrix]})          # method left at its default
+    _, out = call(lib, tmp_path, 'dense', {'matrix': [matrix]}, method='custardpy_juicer')   # named: no method is guessed from the file
     assert [c[0] for c in CALLS] == ['pc1']                              # no dump, no dense step: the file is that step's output
-    assert CALLS[0][1]['matrix'] == matrix.path / 'observed.VC_SQRT.chrA.matrix.gz' and CALLS[0][2] == [str(CALLS[0][1]['matrix'])]
+    assert CALLS[0][1]['matrix'] == matrix.path / 'observed.VC_SQRT.chrA.matrix.gz' and CALLS[0][2][0] == str(CALLS[0][1]['matrix'])
+    assert len(CALLS[0][2]) == 2 and Path(CALLS[0][2][1]).name == 'h1d_expect_once.py'   # the registered file and h1d's wrapper, read-only
     track, facts = pd.read_parquet(out.files['track']), out.facts['track']
     assert list(track.columns) == ['chrom', 'start', 'end', 'E1', 'E2', 'E3'] and len(track) == CHROM_LENGTH // BIN
     assert facts['method'] == 'custardpy_juicer' and facts['source_matrix'] == 'matrix-S1' and 'source_hic' not in facts
     assert facts['custardpy_juicer']['input'] == 'juicer_dense' and facts['custardpy_juicer']['normalization'] == 'VC_SQRT'
     assert facts['gc_correlation']['chrA']['E1'] > .99
-    for name, params in (('norm', dict(normalization='SCALE')), ('cooltools', dict(method='cooltools')), ('arms', dict(view='arms'))):
+    for name, params in (('norm', dict(method='custardpy_juicer', normalization='SCALE')), ('cooltools', dict(method='cooltools')), ('arms', dict(method='custardpy_juicer', view='arms'))):
         with pytest.raises(ValueError):                                  # a dense matrix cannot be renormalized; cooltools needs a cooler
             call(lib, tmp_path, name, {'matrix': [matrix]}, **params)
-    call(lib, tmp_path, 'same', {'matrix': [matrix]}, normalization='VC_SQRT')       # the registered one asked for is fine
+    call(lib, tmp_path, 'same', {'matrix': [matrix]}, method='custardpy_juicer', normalization='VC_SQRT')       # the registered one asked for is fine
     hic = StepInput('matrix-H1', 'matrix', Path('/data/H1.hic'), None, {   # a matrix registered from a .hic runs the three commands
         'sample': 'H1', 'condition': 'Control', 'matrix_format': 'juicer_hic', 'normalizations': ['NONE', 'SCALE'],
         'reference': {'assembly': 'synth1', 'chroms': [['chrA', CHROM_LENGTH]], 'lengths': 'exact'}, 'binning': {'bin_size': BIN}})
     CALLS.clear()
-    _, from_hic = call(lib, tmp_path, 'hic', {'matrix': [hic]})
-    assert [c[0] for c in CALLS] == ['dump', 'dense', 'pc1'] and CALLS[0][2] == ['/data/H1.hic']
+    _, from_hic = call(lib, tmp_path, 'hic', {'matrix': [hic]}, method='custardpy_juicer')
+    assert [c[0] for c in CALLS] == ['dump', 'dense', 'pc1'] and CALLS[0][2][0] == '/data/H1.hic'
     assert from_hic.facts['track']['source_hic'] == 'matrix-H1' and from_hic.facts['track']['custardpy_juicer']['normalization'] == 'SCALE'

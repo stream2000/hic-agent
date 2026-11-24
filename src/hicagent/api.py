@@ -13,6 +13,7 @@ import yaml
 
 from hicagent_config import Config
 
+from .gap_script import run_gap_hint, script_step_hint
 from .delivery import Delivery, DeliveryCollision, delivered_elsewhere, directory as delivery_directory, file_digest, file_stats, folder as delivery_folder, known_files, reshape
 from .dataset import Dataset
 from . import __version__, engine_commit
@@ -67,28 +68,48 @@ ENGINE_RECORDS = ('index.json in the delivery directories (per-file list, object
 NO_RUN = ('detail needs run_id or plan_id: every run, compose and explain reply carries the run_id or plan_id; '
           'run(...) or compose(...) makes a run.')
 PUBLIC = ('status', 'run_id', 'request_id', 'plan_id', 'query', 'asset_set', 'outputs', 'how', 'checks', 'values',
-          'errors', 'needs', 'hint', 'saved_as', 'progress', 'delivery', 'receipt_path', 'delivery_info', 'basis', 'deliverables', 'methodology', 'judgment', 'saved_asset', 'query_used', 'engine_version', 'engine_commit', 'papers', 'question', 'will_not_produce', 'asset_coverage', 'reuse_warnings', 'unavailable_components', 'unavailable', 'failed_steps', 'without', 'preconditions', 'replicate_notes', 'pairing_notes', 'unmet_needs', 'switched_single', 'single_sample', 'dataset_notes', 'skipped', 'text_warnings', 'delivery_folder', 'delivery_directory', 'delivery_note', 'delivers', 'cards', 'cards_error',
+          'errors', 'needs', 'hint', 'saved_as', 'progress', 'delivery', 'receipt_path', 'delivery_info', 'basis', 'deliverables', 'methodology', 'judgment', 'saved_asset', 'query_used', 'engine_version', 'engine_commit', 'papers', 'question', 'will_not_produce', 'asset_coverage', 'reuse_warnings', 'unavailable_components', 'unavailable', 'failed_steps', 'without', 'preconditions', 'replicate_notes', 'pairing_notes', 'unmet_needs', 'switched_single', 'single_sample', 'dataset_notes', 'skipped', 'text_warnings', 'vector_choices', 'delivery_folder', 'delivery_directory', 'delivery_note', 'delivers', 'cards', 'cards_error',
           'earlier_objects', 'earlier_differences')
 
 
-def plan_line(row):
+PLAN_STEP_NOTE_SEPARATOR = ' · '
+
+
+def plan_line(row, note=''):
     """One compiled step as the agent checks it: `id = verb(slot<-source) each x ×jobs`."""
     incoming = row.get('in') or {}
     pairs = incoming.items() if isinstance(incoming, dict) else ((None, v) for v in incoming)
     from .compiler import binding_text
     args = ', '.join(f'{k}<-{binding_text(v)}' if k and k != v else binding_text(v) for k, v in pairs)
     jobs = (row.get('reuse') or {}).get('total')
-    return (f"{row['id']} = {row.get('operator') or 'script ' + str(row.get('script'))}({args})"
-            + (f" each {row['for_each']}" if row.get('for_each') else '') + (f' ×{jobs}' if jobs else ''))
+    method = row.get('method_route') or (row.get('params') or {}).get('method')
+    action = row.get('operator') or 'script ' + str(row.get('script'))
+    return (f"{row['id']} = {action}" + (f"[{method}]" if method else "") + f"({args})"
+            + (f" each {row['for_each']}" if row.get('for_each') else '') + (f' ×{jobs}' if jobs else '')
+            + (PLAN_STEP_NOTE_SEPARATOR + note if note else ''))
+
+
+def memory_plan(steps):
+    """The run's memory limit, admission mode, and jobs whose memory estimate exceeds the limit."""
+    from hicagent_config import Config
+    from .executor import execution_memory_limit, memory_admission
+    limit, source = execution_memory_limit(Config())
+    admit_by_memory, _ = memory_admission()
+    jobs = [{'step': row['id'], 'job': row['memory'].get('job', 0), 'gb': row['memory']['gb'],
+             'source': row['memory']['source']} for row in steps if row.get('memory')]
+    return {'limit_gb': limit, 'limit_source': source, 'admission': 'on' if admit_by_memory else 'off',
+            'largest': max(jobs, key=lambda row: row['gb'], default=None),
+            'over_limit': [row for row in jobs if limit is not None and row['gb'] > limit]}
 
 
 def used_papers(lib, receipt):
     """The literature keys (measures/*.yaml source.paper, deduplicated, in first-use order) of the measures whose
     tables this run delivered; references/papers/<key>.yaml in the library has each key's full citation."""
     from .compiler import measure_registry
+    from .delivers import delivered_measures
     registry = measure_registry(lib)
     keys = []
-    for measure in dict.fromkeys(i['measure'] for i in receipt.get('delivers') or [] if i.get('measure')):
+    for measure in delivered_measures(receipt.get('delivers') or []):
         paper = ((registry.get(measure) or {}).get('source') or {}).get('paper') or []
         keys.extend([paper] if isinstance(paper, str) else paper)
     return list(dict.fromkeys(k for k in keys if isinstance(k, str)))
@@ -100,42 +121,123 @@ def verdict_cards(receipt, lib, q, dataset, delivery_dir):
     {'page': first screen, 'measures': {measure: full card}, 'legend': …}: the page answers the run, the full cards
     stay in the receipt (card_details) for detail(section="cards", measure=…). A card generator that fails leaves
     the run without cards: its reply says why (cards_error) and which detail sections hold the tables."""
+    from .failure import failure_banner
+    banner = failure_banner(receipt)
+    failed = receipt.get('failed_steps') or []
+    if banner:
+        receipt['cards'] = banner
+    # The shipped card generator's failure-specific cards describe internal faults. Input/execution errors
+    # appear in the engine banner and missing-delivery records instead.
+    card_failures = [row for row in failed if row.get('fault', 'internal') == 'internal' and row.get('measures')]
+    card_receipt = dict(receipt, failed_steps=card_failures)
     try:
         conditions = {name: s.get('condition') for name, s in dataset.samples.items()}
-        out = module_at(lib.root / lib.manifest['cards']).cards(receipt, q, conditions, delivery_dir, dataset)
+        out = module_at(lib.root / lib.manifest['cards']).cards(card_receipt, q, conditions, delivery_dir, dataset)
         if isinstance(out, dict):
             receipt['card_details'] = {k: v for k, v in out.items() if k != 'page'}
             out = out['page']
         if out:
-            receipt['cards'] = out
+            from .plan_cost import cost_lines
+            costs = '\n'.join(cost_lines(receipt))
+            receipt['cards'] = '\n\n'.join(filter(None, (banner, costs, out)))
     except Exception as exc:  # noqa: BLE001  the run's results stand; only the card page is missing
         receipt['cards_error'] = f'{type(exc).__name__}: {exc}'
 
 
+def step_skeletons(lib, store, compiled, asked, rows):
+    """The script step beside a measure, ready to fill (step_skeleton): for a page about one measure that did not compile
+    (`compiled['step_skeleton']`), and for each not_planned part that has candidates, the first candidate's (`row['step_skeleton']`).
+    The whole script is written to <workspace>/drafts/<measure>-step.py; the page shows the first 600 characters of the flow."""
+    from .step_skeleton import build, write
+    from .catalog import _of
+    from pathlib import Path as _P
+    cat = _of(lib)
+    types = {e['name']: (e.get('spec') or {}).get('type') for e in (cat.vocab['inputs'] if cat else [])}
+    types = {k: (v if isinstance(v, str) else ' or '.join(v)) for k, v in types.items() if v}
+    ports = compiled.get('measure_ports') or {}
+
+    def one(measure, params, missing):
+        made = build(measure, params, missing, compiled.get('inputs'), store, ports, types)
+        root = _P(store.root)
+        root = root.parent if root.name.startswith('.preview-') else root      # the workspace, not its disposable preview
+        path = write(root, measure, made['script'])
+        return {'measure': measure, 'text': made['page'], 'file': str(path)}
+    if len(asked) == 1 and (compiled.get('errors') or compiled.get('needs')):
+        missing = [e['where'].removeprefix('params.') for e in compiled.get('errors') or [] if e.get('where', '').startswith('params.')]
+        missing += [n['param'] for n in compiled.get('needs') or [] if n.get('param')]
+        order = {'caller': 0, 'data': 1, 'dataset': 1}
+        resolved = sorted((r for r in (compiled.get('how') or {}).get('params') or []
+                           if isinstance(r, dict) and r.get('name') != 'measures' and r.get('from') in order
+                           and r.get('value') not in (None, [], {}, '') and r['name'] not in missing),
+                          key=lambda r: order[r['from']])
+        compiled['step_skeleton'] = one(asked[0], {r['name']: r['value'] for r in resolved}, list(dict.fromkeys(missing)))
+    for row in rows or []:
+        # the first candidate the plan does not already compute (one it computes only has to be named for the part)
+        if row.get('status') == 'not_planned' and (first := next((c for c in row.get('candidates') or [] if not c.get('in_plan')), None)):
+            row['step_skeleton'] = one(first['measure'], {}, [])
+
+
 def public_receipt(receipt):
     out = {k: receipt.get(k) for k in PUBLIC}
-    for field in ('definitions', 'measure_ports', 'comparison', 'published_measures'):
+    for field in ('step_owners', 'step_items', 'definitions', 'measure_ports', 'comparison', 'published_measures', 'count_matrix_hint', 'unread_inputs', 'step_skeleton'):
         if receipt.get(field):
             out[field] = receipt[field]
     if receipt.get('previous_run'):
         out['previous_run'] = receipt['previous_run']
     if receipt.get('replay'):
         out['replay'] = receipt['replay']
+    if not receipt.get('plan_only') and not receipt.get('plan'):
+        # a run's reply says which parts it did not give whole (the plan page and the README already do), in the caller's words
+        from .planner.coverage import short_rows
+        if short := short_rows(receipt.get('coverage')):
+            out['coverage'] = [{k: row.get(k) for k in ('part', 'status', 'result', 'reason', 'give')} for row in short]
+    if receipt.get('plan_only'):
+        out['plan_only'] = True
+        if receipt.get('will_not_produce'):
+            hint = script_step_hint(receipt.get('gap_inputs') or [])
+            out['will_not_produce'] = [
+                {**row, 'fix': ' '.join(filter(None, [row.get('fix'), hint]))}
+                for row in receipt['will_not_produce']]
+            out['text_warnings'] = [*(receipt.get('text_warnings') or []), {'hint': hint}]
+    if receipt.get('status') in ('failed', 'partial'):
+        errors = []
+        for error in receipt.get('errors') or []:
+            step = error.get('where', '').removeprefix('steps.')
+            if error.get('where', '').startswith('steps.') and not error.get('without'):
+                hint = run_gap_hint(receipt, step)
+                original = error.get('hint') or receipt.get('hint')
+                error = {**error, 'hint': '\n'.join(filter(None, [original, hint]))}
+            errors.append(error)
+        out['errors'] = errors
+    if receipt.get('status') in ('partial', 'failed') and receipt.get('failed_steps'):
+        # a failed step with a fallback (`without`) is not a gap; the others get the script-step pointer
+        out['failed_steps'] = [
+            row if row.get('without') else
+            {**row, 'error': '\n'.join(filter(None, [row.get('error'), run_gap_hint(receipt, row['step'])]))}
+            for row in receipt.get('failed_steps') or []]
     if receipt.get('plan'):
         out['plan'] = receipt['plan']
         out['plan_inputs'] = receipt.get('plan_inputs', {})
+        out['memory_plan'] = receipt.get('memory_plan')
+        if receipt.get("plan_costs"):
+            out["plan_costs"] = receipt["plan_costs"]
         # the measures left out and the same-depth checks off
         out['depth_plan'] = receipt.get('depth_plan')
         out['depth_reads'] = receipt.get('depth_reads')
         out['label_plan'] = receipt.get('label_plan')
         out['off_measures'] = receipt.get('off_measures')
+        out['coverage'] = receipt.get('coverage')
         out['used_registered'] = receipt.get('used_registered')
+        if receipt.get('method_choices'):
+            out['method_choices'] = receipt['method_choices']
     if receipt.get('literal_warnings'):
         out['literal_warnings'] = receipt.get('literal_warnings_summary', receipt['literal_warnings'])
         if receipt.get('literal_warnings_detail'):
             out['literal_warnings_detail'] = receipt['literal_warnings_detail']
     if receipt.get('external_sets'):
         out['external_sets'] = receipt['external_sets']
+    if receipt.get('inputs_matched'):
+        out['inputs_matched'] = receipt['inputs_matched']
     if receipt.get('composed'):
         out['composed'] = receipt['composed']
     grouped = {}
@@ -197,10 +299,41 @@ def previous_comparison(path, lib, name, rows):
 
 def plan_identity(compiled):
     """What the compiled plan does, independent of what the result store already holds: steps (without their
-    reuse status), selected inputs, outputs and values. The same base and overrides give the same identity."""
-    steps = [{k: v for k, v in step.items() if k != 'reuse'} for step in compiled.get('steps', [])]
+    reuse status or their memory estimate), selected inputs, outputs and values. The same base and overrides give the
+    same identity. The memory estimate (compiler, hicagent.memory) sizes a job by what the store holds when it is
+    compiled, so a plan validated before an earlier run in the same workspace would otherwise read as changed."""
+    steps = [{k: v for k, v in step.items() if k not in ('reuse', 'memory')} for step in compiled.get('steps', [])]
     return sha256_json(dict(steps=steps, inputs=compiled.get('inputs', {}), outputs=compiled.get('outputs', {}),
                             params=compiled.get('params', {})))
+
+
+def _dispatch_identity(plan, candidates):
+    identity = plan_identity(plan)
+    if candidates:
+        return sha256_json([identity, {step: item['revision'] for step, item in candidates.items()}])
+    return identity
+
+
+def _execution_matches(plan, library):
+    from .execution_identity import step_execution_identity
+
+    config = Config()
+    identities = {}
+    for step in plan['steps']:
+        if 'execution' not in step:
+            continue
+        environment = step['spec'].get('environment')
+        cuda = step['spec'].get('execution', {}).get('cuda', False)
+        key = environment, cuda
+        if key not in identities:
+            identities[key] = step_execution_identity(config, library, environment, cuda=cuda)
+        if step['execution'] != identities[key]:
+            return False
+    return True
+
+
+def _compile_record(reason, seconds):
+    return {'status': 'recompiled', 'reason': reason, 'seconds': seconds} if reason else {'status': 'reused'}
 
 
 def step_reuse(receipt):
@@ -335,7 +468,8 @@ class Workspace:
         from .library import register_operator
         with self._lifecycle_lock:
             record = register_operator(self.library(), manifest, replace=replace)
-            self.store.put_record('operators', record['name'], record)
+            if 'name' in record:
+                self.store.put_record('operators', record['name'], record)
             return record
 
     def _link_lifecycle(self, receipt, lifecycle):
@@ -405,7 +539,7 @@ class Workspace:
 
     def compose(self, measures=None, qualifiers=None, overrides=None, params=None, provide=None, plan_only=False,
                 accept=None, wait=None, question=None, name=None, external_sets=None, preset=None, base=None, add=None,
-                drop=None, comparison=None):
+                drop=None, comparison=None, parts=None):
         """The short way to write a plan by measure names: the asset set's composer generates the query in memory
         (composing.py), and it takes the one lifecycle of run: plan_only=True explains it (the measures, shared and
         reused steps, every value and its source, and a plan_id for run(plan_id=...)); without plan_only the explained
@@ -413,7 +547,9 @@ class Workspace:
         win over it. base: a scientific question whose measure list the composition starts from, with add (measure
         names) and drop (its measures left out); what it gives beyond its measures (endpoints, its defaults and
         limits) is kept, and the receipt says derived_from (composing.from_base)."""
-        from . import composing
+        from . import catalog, composing
+        from .planner import coverage
+        parts = coverage.check_parts(parts)
         lib = self.library()
         if base is not None:
             if measures:
@@ -428,12 +564,29 @@ class Workspace:
             raise ValueError('compose needs measures=[names] or base=question name')
         if comparison:
             carried = {**(carried or {}), 'comparison': comparison}
-        request = composing.request_of(measures, qualifiers, overrides, name, question, derived, carried)
+        # <measure>@<variant>: the measure with that registered variant (as preset=<variant>); an unknown one is refused
+        from .measure_schema import split_variants
+        asked = list(measures)
+        measures, chosen, refused = split_variants(lib.root, measures, preset)
+        if refused:
+            return {'status': 'needs_input', 'errors': refused, 'composed': {'measures': asked},
+                    'hint': 'name a registered variant as <measure>@<variant>, or the measure alone for its default.'}
+        preset = chosen or preset
+        # a part whose target cannot be resolved adds no measure for it (the composer reads `unresolved`; the plan says what to give)
+        from .planner import part_targets
+        cut = part_targets.unresolved_parts(parts, self.dataset, external_sets) if parts else set()
+        request = composing.request_of(measures, qualifiers, overrides, name, question, derived, carried,
+                                       [{**p, 'unresolved': True} if i in cut else p for i, p in enumerate(parts)] if parts else parts)
         out = composing.generate(lib, request)
         if out['problems']:
-            return {'status': 'needs_input', 'errors': composing.errors(out), 'composed': request,
-                    'hint': 'use measure names as registered (catalog(kind="measures") lists them all); measures not implemented cannot be composed yet.'}
-        params, notes, problems = composing.switch_values(lib, params)
+            hint = ('use measure names as registered (catalog(kind="measures") lists them all); '
+                    'measures not implemented cannot be composed yet.')
+            if any(row['what'] in ('not registered', 'registered as not implemented') for row in out['problems']):
+                from .earlier_objects import resolve_call
+                _, _, _, records, _ = resolve_call(self.store, provide, external_sets, self.dataset.external_sets)
+                hint += '\n' + script_step_hint(row['object'] for row in records if row.get('run'))
+            return {'status': 'needs_input', 'errors': composing.errors(out), 'composed': request, 'hint': hint}
+        params, notes, problems = catalog.switch_values(lib, params)
         # the switches the composer turned on for named measures, unless the caller set them
         notes = [x['note'] for x in out.get('switched_on') or [] if x['switch'] not in (params or {})] + notes
         # a shared runtime slot the named measures declare differently, unless the caller gives it (D109)
@@ -443,16 +596,17 @@ class Workspace:
             return {'status': 'needs_input', 'errors': problems, 'composed': request,
                     'hint': 'write a switch as [enabled] or []; write list parameters such as set names and conditions as a list of names.'}
         flow = {**out['flow'], 'composition': dict(request=request, notes=notes,
-                **({'preset': preset} if preset else {}), **{k: out[k] for k in ('entries', 'added', 'families', 'resolved', 'ports')})}
+                **({'preset': preset} if preset else {}), **{k: out[k] for k in ('entries', 'added', 'families', 'resolved', 'ports')},
+                **({'part_measures': out['part_measures']} if out.get('part_measures') else {}))}
         return self.run(flow=flow, params=params, provide=provide, accept=accept, question=question,
-                        external_sets=external_sets, plan_only=plan_only, wait=wait)
+                        external_sets=external_sets, plan_only=plan_only, wait=wait, parts=parts)
 
     def run(self, query=None, flow=None, params=None, provide=None, plan_only=False,
-            accept=None, wait=None, question=None, name=None, external_sets=None, like=None):
+            accept=None, wait=None, question=None, name=None, external_sets=None, like=None, parts=None):
         """Run a template or a flow through the one lifecycle: plan_only=True explains it (the receipt of the compile
         and a plan_id for run(plan_id=...)); without plan_only the explained plan runs at once."""
         return self._submit(dict(query=query, flow=flow, params=params, provide=provide, accept=accept, question=question,
-                                 name=name, external_sets=external_sets, like=like), plan_only, wait)
+                                 name=name, external_sets=external_sets, like=like, parts=parts), plan_only, wait)
 
     def _submit(self, invocation, plan_only, wait):
         """Explain the invocation; a preview returns the explained receipt with its plan_id, a direct call confirms the
@@ -464,20 +618,29 @@ class Workspace:
 
     def _run(self, query=None, flow=None, params=None, provide=None, plan_only=False,
              accept=None, wait=None, question=None, name=None, external_sets=None, like=None,
-             lifecycle=None, capture_input_freshness=None):
+             lifecycle=None, capture_input_freshness=None, parts=None):
         """Compile and dispatch a registered query or flow for RuntimeProtocol."""
+        from .planner import coverage
+        parts = coverage.check_parts(parts)
         self._preflight()
         if plan_only and not self._preview:
             with self.preview() as preview:
+                if capture_input_freshness:
+                    preview._compile_objects = sha256_json(self.store.objects())
                 result = Workspace._run(preview, query=query, flow=flow, params=params, provide=provide, plan_only=True,
                                         accept=accept, question=question, name=name, external_sets=external_sets,
-                                        like=like,
+                                        like=like, parts=parts,
                                         capture_input_freshness=capture_input_freshness)
                 receipt = preview.store.read_receipt(result['run_id'])
-                # Keep only the explanation record and its diagnostic attachments.
+                if receipt.get('kept_declarations'):
+                    # the declarations of the call that were not refused stay in the workspace, so the call that fixes the
+                    # refused one need not send them again (a plan that compiles is published only when it runs)
+                    preview.store.publish()
+                    self.dataset.external_sets.update(preview.dataset.external_sets)
+                # Retain the explanation and its private, unpublished compile artifacts.
                 original = preview.store.root / 'runs' / receipt['run_id']
                 target = self.store.root / 'runs' / receipt['run_id']
-                shutil.copytree(original, target)
+                shutil.copytree(original, target, copy_function=os.link)
                 if receipt.get('literal_warnings_detail'):
                     receipt['literal_warnings_detail']['path'] = str(target / 'literal-warnings.json')
                 self.store.write_receipt(receipt)
@@ -496,6 +659,7 @@ class Workspace:
                 written = self._flow_document(flow) if flow else None
             provide = {**(base.get('provide') or {}), **(provide or {})}
             external_sets = {**(base.get('external_sets') or {}), **(external_sets or {})} or None
+            parts = parts if parts is not None else base.get('parts')      # the parts of the call replayed, as it gave them
             accept = accept if accept is not None else base.get('accept')
         # checks the dataset's registry accepts by default (defaults.accept) join the call's own; the receipt keeps the
         # call's accept as it was and says which acceptances came from the registry (default_accept)
@@ -514,6 +678,10 @@ class Workspace:
             base_dir = delivery_dir if isinstance(flow, dict) else Path(flow).resolve().parent
             q = deepcopy(written)
             composition = q.pop('composition', None)
+            if composition and composition.get('part_measures'):
+                # the measures the call's parts added (compose select.part_measures): the lowering asks the composer again with
+                # the flow's own measures and needs this to say who put them there
+                q['part_measures'] = composition['part_measures']
             # A default written in the flow is the author's choice over the dataset's
             # same-named default; the saved query keeps that choice.
             for spec in q.get('parameters', {}).values():
@@ -522,13 +690,16 @@ class Workspace:
         else:
             base_dir = lib.query_dir(query)
             q = lib.queries[query]
-        from .measure_plan import lower_measure_plan
+        from .planner.compose.lower import lower_measure_plan
         authored = q
         approved = self.store.get_record('plans', lifecycle['plan_id']) if lifecycle else None
         if approved:
-            from .runtime_protocol import check_candidate_sources
+            from .runtime_protocol import ProtocolError, RuntimeProtocol, _plan_hash, check_candidate_sources
+        selections = set(params or {})
+        if base:
+            selections.update(p['name'] for p in base['params'] if self._caller_value(p.get('from', '')))
         try:
-            lowering = lower_measure_plan(lib, authored)
+            lowering = lower_measure_plan(lib, authored, params=selections, provide=provide)
         except (OSError, ValueError, KeyError):
             if approved:
                 check_candidate_sources(approved['fingerprints'])
@@ -545,74 +716,154 @@ class Workspace:
             params = {**chosen, **(params or {})}
         preset_errors, profile = [], None
         if composition and composition.get('preset'):
-            from .composing import preset_values
+            from .catalog import preset_values
             values, notes, preset_errors = preset_values(lib, composition['preset'], q, composition)
-            params = {**values, **(params or {})}
             composition['notes'].extend(notes)
-            # the variant's values are not the caller's: a call may not set them, the variant may (D95 rule 4)
+            # Resolve caller aliases before layering the call's values over the variant.
             profile = {'name': composition['preset'], 'values': values}
         # Confirmation compilation may import objects. Keep those writes private
         # until the exact dispatch plan and executable sources pass their guards.
         with self.preview() if lifecycle else nullcontext(self) as compilation:
             imported, import_errors = [], []
             # an earlier run's objects named in provide or external_sets (D77): object ids, used as they are
-            from .earlier_objects import inputs_taking, resolve_call
+            from .earlier_objects import bind_provided_sets, inputs_taking, resolve_call
             provided, earlier, file_sets, earlier_records, earlier_errors = resolve_call(
                 compilation.store, provide, external_sets, compilation.dataset.external_sets)
-            if file_sets:
-                from .importing import declare_sets
-                imported, import_errors = declare_sets(file_sets, compilation.dataset, compilation.store)
             params, carried = self._carry_confirmed(q, dict(params or {}))
-            compiled = compile_query(lib, compilation.dataset, compilation.store, authored, params=params, lowering=lowering,
-                                     provide=provided, accept=accept or [], base=base_dir, earlier=earlier,
-                                     profile=profile)
-            from .importing import fold_consequences
-            compiled['errors'] = (earlier_errors + preset_errors + import_errors
-                                  + fold_consequences(import_errors, compiled.get('errors', [])))
-            if flow:
-                try:
-                    self._check_local_name(name or q['name'])
-                except ValueError as exc:
-                    compiled['errors'].append({'where': 'name', 'what': str(exc)})
-            for row in compiled.get('how', {}).get('params', []):
-                if row['name'] in carried['names']:
-                    row['from'] = 'previous segment ' + carried['run_id']
-                if based and row['name'] in based['names']:
-                    row['from'] = 'previous run ' + based['run_id']
-            # selected matrices whose per-chromosome balancing did not converge somewhere: said, not refused (B6, D110)
-            from .dataset import unconverged_notes
-            chroms = (compiled.get('params') or {}).get('chroms')
-            compiled['unconverged_notes'] = unconverged_notes(
-                compilation.store, [i for ids in (compiled.get('inputs') or {}).values() for i in ids],
-                chroms if isinstance(chroms, list) else None)
+            from .plan_freshness import input_stats
+            bindings = sha256_json([authored, params, provide, external_sets, provided, earlier, accept, profile,
+                                    carried['run_id'], based and based['run_id']] + ([parts] if parts else []))
+            saved = None
+            recompile_reason = None
+            if approved:
+                snapshot = self.store.root / 'runs' / approved['explain_run_id'] / '.compilation'
+                if (snapshot / 'plan.json').is_file():
+                    saved = json.loads((snapshot / 'plan.json').read_text())
+                if saved is None or saved['engine'] != engine_commit() or 'provided' not in saved:
+                    recompile_reason = 'stored_compilation_unavailable'
+                elif saved['objects'] != sha256_json(self.store.objects()):
+                    recompile_reason = 'workspace_objects_changed'
+                elif saved['bindings'] != bindings:
+                    recompile_reason = 'workspace_bindings_changed'
+                elif saved['file_stats'] != input_stats(approved['fingerprints']['files']):
+                    recompile_reason = 'input_file_metadata_changed'
+                elif not _execution_matches(saved['plan'], lowering.library):
+                    recompile_reason = 'execution_environment_changed'
+                elif (earlier_errors or
+                      _plan_hash({**saved['plan'], 'plan_identity': _dispatch_identity(saved['plan'], lowering.candidates)})
+                      != approved['compiled_plan_hash']):
+                    recompile_reason = 'dispatch_identity_changed'
+            if approved and recompile_reason is None:
+                compiled, imported, provided = saved['plan'], saved['imported'], saved['provided']
+                compilation.dataset.external_sets.update(compilation.store.restore_imports(snapshot))
+                ids = list(dict.fromkeys(oid for group in compiled['inputs'].values() for oid in group))
+                check_runner_paths(Config(), inputs=(compilation.store, lowering.library, ids))
+                if compilation.dataset.file_errors(ids, compilation.store):
+                    raise ProtocolError('stale_plan', 'inputs', 'A plan input changed; explain again.',
+                                        recompile_reason='input_file_metadata_changed')
+                compile_seconds = 0.0
+            else:
+                draft_errors = []
+                if file_sets:
+                    # a metric_table with a count_matrix and no path asks for a draft sample sheet; the draft is the answer
+                    from .sample_sheet_draft import draft_sheets
+                    reference = (params or {}).get('reference_condition') or compilation.dataset.defaults.get('reference_condition')
+                    # a plan_only call compiles in a disposable preview store; the draft belongs to the workspace itself
+                    live = getattr(self.store, '_live', self.store)
+                    file_sets, draft_errors = draft_sheets(file_sets, compilation.dataset, live.root, reference)
+                if file_sets:
+                    from .importing import declare_sets
+                    imported, import_errors = declare_sets(file_sets, compilation.dataset, compilation.store)
+                provided, binding_errors = bind_provided_sets(
+                    compilation.dataset, compilation.store, provided, earlier, imported, external_sets or {})
+                compiled = compile_query(lib, compilation.dataset, compilation.store, authored, params=params, lowering=lowering,
+                                         provide=provided, accept=accept or [], base=base_dir, earlier=earlier,
+                                         profile=profile, parts=parts or None,
+                                         compose_resolution=bool(composition) and not lowering.candidates)
+                if parts is not None and 'coverage_ledger' in compiled:
+                    from .finding import measure_candidates
+                    compiled['coverage'] = coverage.rows_of(
+                        compiled, parts, candidates=lambda words: measure_candidates(lib, compilation.dataset, words))
+                from .importing import fold_consequences
+                if compiled.get('errors') or compiled.get('needs'):
+                    from .catalog import composes, count_matrix_hint, external_inputs
+                    if composes(lib):
+                        # a count matrix can stand in for the gene tables of changes: say how, when one of them is what is missing
+                        slots = {n for n in (compiled.get('query') or {}).get('inputs') or {}}
+                        bindings = {n: b for n, b in external_inputs(lib).items() if n in slots}
+                        missing = [e.get('where', '').split('.', 1)[-1].split('.')[0] for e in compiled.get('errors') or []
+                                   if e.get('where', '').startswith(('inputs.', 'params.'))]
+                        missing += [n.get('param') or n.get('input') for n in compiled.get('needs') or []]
+                        if hint := count_matrix_hint(bindings, [m for m in missing if m]):
+                            compiled['count_matrix_hint'] = hint
+                if compiled.get('errors'):
+                    from .input_sources import with_sources
+                    asked_measures = [m for m in (((composition or {}).get('request') or {}).get('measures')
+                                                  or (compiled.get('params') or {}).get('measures') or []) if isinstance(m, str)]
+                    hit, compiled['errors'] = with_sources(lib, compilation.dataset, compiled, asked_measures)
+                    kept = [m for m in asked_measures if m not in hit]
+                    if hit and kept:       # the request the other measures make, as the caller writes it
+                        given = {k: v for k, v in (params or {}).items() if k != 'measures'}
+                        compiled['without'] = (f"compose(measures={json.dumps(kept, ensure_ascii=False)}, "
+                                               f"params={json.dumps(given, ensure_ascii=False, default=str)})")
+                if composition and (compiled.get('errors') or compiled.get('needs') or compiled.get('coverage')):
+                    try:
+                        step_skeletons(lib, self.store, compiled,
+                                       [m for m in (composition.get('request') or {}).get('measures') or [] if isinstance(m, str)],
+                                       compiled.get('coverage'))
+                    except Exception:      # noqa: BLE001  the skeleton is a help; the plan stands without it
+                        compiled.pop('step_skeleton', None)
+                compiled['errors'] = (draft_errors + import_errors + earlier_errors + preset_errors + binding_errors
+                                      + fold_consequences(import_errors, compiled.get('errors', []), file_sets))
+                if flow:
+                    try:
+                        self._check_local_name(name or q['name'])
+                    except ValueError as exc:
+                        compiled['errors'].append({'where': 'name', 'what': str(exc)})
+                for row in compiled.get('how', {}).get('params', []):
+                    if row['name'] in carried['names']:
+                        row['from'] = 'previous segment ' + carried['run_id']
+                    if based and row['name'] in based['names']:
+                        row['from'] = 'previous run ' + based['run_id']
+                compile_seconds = time.monotonic() - compile_started
             plan = compiled
-            compile_seconds = time.monotonic() - compile_started
-            dispatch_identity = plan_identity(plan)
-            if lowering.candidates:
-                dispatch_identity = sha256_json([dispatch_identity, {step: item['revision']
-                                                    for step, item in lowering.candidates.items()}])
+            dispatch_identity = _dispatch_identity(plan, lowering.candidates)
             input_freshness = None
             if capture_input_freshness and not (compiled.get('errors') or compiled.get('needs')):
                 input_freshness = capture_input_freshness(plan, compilation, lib, provided, imported=imported)
             if lifecycle:
-                from .runtime_protocol import ProtocolError, RuntimeProtocol, _plan_hash
                 actual = {'plan_identity': dispatch_identity, 'how': compiled.get('how', {})}
                 check_candidate_sources(approved['fingerprints'])
                 if (compiled.get('errors') or compiled.get('needs') or
                         _plan_hash(actual) != approved['compiled_plan_hash']):
-                    raise ProtocolError('changed_plan', 'plan', 'The dispatch plan changed after validation; explain again.')
+                    raise ProtocolError('changed_plan', 'plan', 'The dispatch plan changed after validation; explain again.',
+                                        recompiled=_compile_record(recompile_reason, compile_seconds))
                 from .confirmed_sources import ConfirmedSourceError, freeze_sources
                 try:
                     plan, frozen_flow = freeze_sources(plan, self.store.root, asset_root=lib.root, fingerprints=approved['fingerprints'],
                                                        flow=flow, candidates=lowering.candidates)
                 except ConfirmedSourceError as exc:
-                    raise ProtocolError('stale_source', 'sources', str(exc)) from exc
-                RuntimeProtocol(self).validate_dispatch(approved, plan, compilation, lib, provide=provided, imported=imported)
+                    raise ProtocolError('stale_source', 'sources', str(exc),
+                                        recompiled=_compile_record(recompile_reason, compile_seconds)
+                                        if recompile_reason else None) from exc
+                try:
+                    RuntimeProtocol(self).validate_dispatch(approved, plan, compilation, lib, provide=provided, imported=imported)
+                except ProtocolError as exc:
+                    if recompile_reason:
+                        exc.recompiled = _compile_record(recompile_reason, compile_seconds)
+                    raise
+                if recompile_reason is None and saved['objects'] != sha256_json(self.store.objects()):
+                    raise ProtocolError('changed_plan', 'plan', 'Workspace objects changed during validation; explain again.',
+                                        recompile_reason='workspace_objects_changed')
                 compilation.store.publish()
-                self.dataset.external_sets = compilation.dataset.external_sets
+                # in place: Dataset.external_sets is the registry's raw['external_sets'] (dataset.py), and a fresh read
+                # of the registry and the overlay (runtime_protocol._registry_state) has both; rebinding left raw behind
+                # and every later explain of this workspace was refused as a changed registry (Q15, coverage wave)
+                self.dataset.external_sets.update(compilation.dataset.external_sets)
         version = (lib.query_version(authored, base=frozen_flow.parent if lifecycle and frozen_flow else base_dir, lowering=lowering)
                    if not compiled.get('errors') else None)
         lib = lowering.library
+        from .importing import not_declared_notes
         run_id, path = self.store.new_run()
         receipt = {'status': 'running', 'run_id': run_id,
                    'query': {'name': q['name'], 'status': 'composed' if composition else lib.query_status(query, version=version) if query and version else 'candidate',
@@ -628,16 +879,26 @@ class Workspace:
                    'unavailable_components': compiled.get('unavailable_components', []),
                    'preconditions': compiled.get('preconditions', []),
                    'replicate_notes': compiled.get('replicate_notes', []),
+                   'weights_recomputed': compiled.get('weights_recomputed', {}),
+                   # the name a caller reads for each step and the measures each step feeds: the cards say a step by its quantity
+                   'step_items': compiled.get('items', {}), 'step_owners': compiled.get('owners', {}),
                    'pairing_notes': compiled.get('pairing_notes', []),
                    'unmet_needs': compiled.get('unmet_needs', []), 'switched_single': compiled.get('switched_single', []), 'single_sample': compiled.get('single_sample'),
                    # the registry's note asks for groups (dataset.Dataset): said only while the call gives none
                    'dataset_notes': ([] if params.get('groups') or params.get('confirmed_groups') else getattr(self.dataset, 'notes', []))
-                                    + compiled.get('unconverged_notes', []),
+                                    + compiled.get('rebalance_notes', []) + compiled.get('conversion_notes', [])
+                                    + compiled.get('unconverged_notes', [])
+                                    + not_declared_notes(imported),
                    'skipped': compiled.get('skipped', []),
                    'skipped_outputs': compiled.get('skipped_outputs', {}),
                    # steps that got no input file of the caller's (not_produced.py), and what this call will not produce
                    'empty_inputs': compiled.get('empty_inputs', {}),
+                   **({'unread_inputs': compiled['unread_inputs']} if compiled.get('unread_inputs') else {}),
+                   **({'count_matrix_hint': compiled['count_matrix_hint']} if compiled.get('count_matrix_hint') else {}),
+                   **({'without': compiled['without']} if compiled.get('without') else {}),
+                   **({'step_skeleton': compiled['step_skeleton']} if compiled.get('step_skeleton') else {}),
                    'skipped_steps': compiled.get('skipped_steps', {}),
+                   'skipped_tables': compiled.get('skipped_tables', {}),
                    'will_not_produce': compiled.get('will_not_produce', []),
                    # the template's measures this call did not ask for (params.measures): not computed, not carded
                    'left_out_measures': compiled.get('left_out_measures', []),
@@ -650,9 +911,13 @@ class Workspace:
                    'label_plan': compiled.get('label_plan'),
                    # the measures a switch of theirs leaves off in this plan, with the value that turns each on
                    'off_measures': compiled.get('off_measures', []),
+                   # what each asked part gets (planned / partial / not_planned / not_available), summed from the plan's
+                   # ledger of what is and is not produced, which is kept beside it (planner/coverage.py)
+                   'coverage': compiled.get('coverage', []), 'coverage_ledger': compiled.get('coverage_ledger', []),
                    # the registered results the plan uses instead of computing them (compiler.used_registered)
                    'used_registered': compiled.get('used_registered', []),
                    'text_warnings': compiled.get('text_warnings', []),
+                   'vector_choices': compiled.get('vector_choices', []),
                    'unused_params': compiled.get('unused_params', {}),
                    'switched_off_outputs': compiled.get('not_produced', {}),
                    # each include's parameter values by alias path: delivers' alias.name switches (missing_delivers)
@@ -670,7 +935,8 @@ class Workspace:
                     # Parameters the template marks as its same-depth switches (depth_match: true).
                     'depth_switches': [n for n, spec in q.get('parameters', {}).items() if spec.get('depth_match')],
                     'call': dict(query=query, flow=str(frozen_flow) if lifecycle and frozen_flow else flow, provide=provide or {},
-                                 external_sets=external_sets or {}, accept=caller_accept, like=based and based['run_id']),
+                                 external_sets=external_sets or {}, accept=caller_accept, like=based and based['run_id'],
+                                 **({'parts': parts} if parts else {})),
                     'default_accept': default_accept,
                     'plan_identity': dispatch_identity}
         from .measure_evidence import plan_definitions
@@ -682,7 +948,22 @@ class Workspace:
             receipt['measure_ports'] = compiled.get('measure_ports', {})
         if input_freshness is not None:
             receipt['input_freshness'] = input_freshness
+        if approved:
+            receipt['compiled_from'] = _compile_record(recompile_reason, compile_seconds)
+            receipt['memory_plan'] = memory_plan(receipt['expanded'])
         if composition:
+            off = {row['measure'] for row in compiled.get('off_measures', [])}
+            inactive = {row['measure'] for row in compiled.get('left_out_measures', []) if not row['producing_steps']}
+            hidden = set(composition['added']) & inactive
+            hidden.update(entry['measure'] for entry in composition['entries']
+                          if entry.get('side') and entry['measure'] in off)
+            if hidden:
+                entries = [entry for entry in composition['entries'] if entry['measure'] not in hidden]
+                families = {family: [measure for measure in names if measure not in hidden]
+                            for family, names in composition['families'].items()}
+                composition = {**composition, 'entries': entries,
+                               'added': [name for name in composition['added'] if name not in hidden],
+                               'families': {family: names for family, names in families.items() if names}}
             ports = {}
             for logical, spec in lowering.ports.items():
                 if 'output' in spec:
@@ -702,8 +983,13 @@ class Workspace:
                 receipt['candidate_files'] = candidate_files
         if imported:
             receipt['external_sets'] = imported
+            if import_errors:      # a refused declaration refuses that item only: the others registered (importing.declare_sets)
+                receipt['kept_declarations'] = [row['name'] for row in imported]
         if earlier_records:
             receipt['earlier_objects'] = inputs_taking(earlier_records, compiled)
+        if receipt['will_not_produce'] and plan_only:
+            receipt['gap_inputs'] = [*(compiled.get('cached_outputs') or []),
+                                     *(row['object'] for row in earlier_records if row.get('run'))]
         if self.previous:
             receipt['previous_run'] = previous_comparison(self.previous, lib, q['name'], receipt['how'].get('params', []))
         if based:
@@ -718,13 +1004,54 @@ class Workspace:
             write_json(detail_path, receipt['literal_warnings'])
             receipt['literal_warnings_detail'] = dict(path=str(detail_path), total=len(receipt['literal_warnings']),
                                                      receipt_field='literal_warnings')
+        if not (receipt["errors"] or receipt["needs"] or blocking):
+            from .plan_loop_positions import fixed_loop_positions
+            if positions := fixed_loop_positions(lib, compilation.dataset, compiled, self.store):
+                receipt["how"] = {**receipt["how"], "fixed_loop_positions": positions}
+                if not plan_only:
+                    plan = {**plan, "how": receipt["how"]}
         if receipt['errors'] or receipt['needs'] or blocking:
             receipt['status'] = 'needs_input'
+            # how the caller's files are matched to the Hi-C maps, for the external-set parameters this reply is about
+            from .input_matching import for_errors
+            try:
+                matched = for_errors(lowering.library, q, receipt['errors'], receipt['needs'])
+            except Exception:    # noqa: BLE001  a hint on the page, never the reason a reply fails (a flow of an odd shape)
+                matched = {}
+            if matched:
+                receipt['inputs_matched'] = matched
+            for error in receipt['errors']:
+                if error.get('where') == 'params.measures' and error.get('what') == 'unknown measure':
+                    hint = script_step_hint(row['object'] for row in earlier_records if row.get('run'))
+                    error['hint'] = '\n'.join(filter(None, [error.get('hint'), hint]))
             if receipt['errors'] and not receipt['hint']:
                 receipt['hint'] = 'compile failed; fix the parameter locations and values given in errors, then run again.'
         elif plan_only:
+            # 'completed' says the explanation went through (readers: the plan page, run(plan_id), the portal, tests);
+            # plan_only says nothing ran, so a reader of the receipt does not take it for a finished run (round 2 H)
             receipt['status'] = 'completed'
-            receipt['plan'] = [plan_line(row) for row in receipt['expanded']]
+            receipt['plan_only'] = True
+            receipt['memory_plan'] = memory_plan(receipt['expanded'])
+            from .plan_cost import plan_costs
+            receipt["plan_costs"] = plan_costs(lib, compiled, self.store, receipt["memory_plan"])
+            from .compiler import asked_measures
+            from .measure_schema import registry
+            from .method_choices import method_choice_lines, site_pair_pooling_note
+            param_rows = receipt['how'].get('params', [])
+            measures = list(dict.fromkeys(asked_measures(q, {p['name']: p['value'] for p in param_rows})))
+            params_used = {row['name']: row for row in param_rows
+                           if not row.get('unused') and row.get('applies', True)}
+            measure_defs = registry(lib.root) if measures else {}
+            pooling_note = site_pair_pooling_note(lib.root, measure_defs.get('site_pair_contacts', {}), params_used)
+            receipt['plan'] = [plan_line(row, pooling_note if row.get('operator') == 'loop_pileup'
+                                        and row['params'].get('result_key') == 'site_pair_contacts'
+                                        and not row['params'].get('motif_class') else '')
+                               for row in receipt['expanded']]
+            method_choices = [f'- {measure} · {line}' for measure in measures
+                              for line in method_choice_lines(lib.root, measure_defs.get(measure, {}), params_used,
+                                                              names=measures) if line != pooling_note]
+            if method_choices:
+                receipt['method_choices'] = method_choices
             # what each input selected, by name: how.samples has None for objects that are not samples
             # (an external loop set), which three agents in a10 took for a missing input and checked with detail
             earlier = {r['object']: r.get('name') or r['object'] for r in receipt.get('earlier_objects') or []}
@@ -737,7 +1064,16 @@ class Workspace:
             receipt['plan_inputs'] = {slot: [named(i) for i in ids] for slot, ids in compiled.get('inputs', {}).items()}
             if composition:
                 from .composing import summary
-                receipt['composed'].update(summary(lib, q, composition, compiled))
+                receipt['composed'].update(summary(lib, q, composition, compiled, lowering.measure_bindings))
+            if input_freshness is not None:
+                snapshot = path / '.compilation'
+                write_json(snapshot / 'plan.json', dict(plan=compiled, imported=imported, provided=provided, engine=engine_commit(),
+                           bindings=bindings, objects=self._compile_objects, file_stats=input_stats(input_freshness['files'])))
+                self.store.save_imports(snapshot)
+        if approved and receipt['status'] == 'running':
+            preview_costs = self.store.read_receipt(approved['explain_run_id']).get('plan_costs', [])
+            if costs := [row for row in preview_costs if row.get('explicit_bin')]:
+                receipt['plan_costs'] = costs
         self._link_lifecycle(receipt, lifecycle)
         self.store.write_receipt(receipt)
         if receipt['status'] != 'running':
@@ -763,6 +1099,11 @@ class Workspace:
                                  on_failure=None if defining else self._failed_early[run_id].set)
                 if result is not receipt:
                     receipt.update(result)
+                if receipt['left_out_measures']:
+                    produced = {row['id'] for row in receipt['steps']
+                                if row['status'] == 'completed' and row['outputs']}
+                    for row in receipt['left_out_measures']:
+                        row['produced'] = any(step in produced for step in row['producing_steps'])
                 if flow:
                     from .candidate_measures import publish
                     published = publish(lib, authored, plan, receipt, candidates=lowering.candidates,
@@ -782,10 +1123,10 @@ class Workspace:
                 if receipt['status'] in DELIVERING:
                     delivery = Delivery(self.store, delivery_dir)
                     phase = 'delivery'
-                    self._deliver(receipt, delivery_dir, delivery)
+                    self._deliver(receipt, delivery_dir, delivery, q)
                     # a declared table its switches asked for but this run did not deliver is said, not skipped (the
                     # verdict cards once lost a measure silently: its rows were not in the merged table)
-                    receipt['checks'] += missing_delivers(asked_delivers(q, receipt), receipt, delivery_dir)
+                    record_declared_deliveries(q, receipt, delivery_dir, self.store)
                 receipt['finished'] = datetime.now(timezone.utc).isoformat()
                 if receipt['status'] in DELIVERING and receipt.get('delivery_info'):
                     from .delivery_summary import attach_delivery_summary
@@ -793,21 +1134,15 @@ class Workspace:
                     self._delivery_provenance(receipt, delivery_dir, delivery)
                 if receipt['status'] in DELIVERING:
                     self._result_coverage(receipt, delivery_dir)
-                    # the template's declared quantities this run delivered: its table is there and `where` picks at
-                    # least one row (a switch that is off can leave its rows out of a table the main result shares,
-                    # e.g. loop-timecourse without depth_seeds; index.json not_produced says why a table is missing)
-                    receipt['delivers'] = [dict(item, path=f"{receipt['delivery_folder']}/{item['table']}")
-                                           for item in asked_delivers(q, receipt)
-                                           if has_rows(delivery_dir / receipt['delivery_folder'] / item['table'],
-                                                       item.get('where'))]
                     # the branch each delivered measure's main number reads, for the verdict cards (depth_rule.py)
                     # (a measure defined at equal depth reads it whatever the plan: registry equal_depth_definition)
                     from .compiler import measure_registry
+                    from .delivers import delivered_measures
                     from .depth_rule import depth_reads
                     defined = {m: e['equal_depth_definition'] for m, e in measure_registry(lib).items()
                                if e.get('equal_depth_definition')}
                     reads = depth_reads(receipt.get('depth_plan'),
-                                        list(dict.fromkeys(i['measure'] for i in receipt['delivers'] if i.get('measure'))),
+                                        delivered_measures(receipt['delivers']),
                                         defined)
                     if reads is not None:
                         receipt['depth_reads'] = reads
@@ -913,9 +1248,13 @@ class Workspace:
             call = receipt.get('call', {})
             row = without_results(dict(run_id=like, query=receipt['query']['name'], flow=bool(call.get('flow')),
                                        source=call.get('flow'), params=receipt['how']['params'],
-                                       **{k: call.get(k) for k in ('provide', 'external_sets', 'accept')}),
+                                       **{k: call.get(k) for k in ('provide', 'external_sets', 'accept', 'parts')}),
                                   after_results(lib))
         return dict(row, resolved=resolved)
+
+    @staticmethod
+    def _caller_value(origin):
+        return origin == 'caller' or origin.startswith(('previous run ', 'previous segment '))
 
     @staticmethod
     def _replay_parameters(rows, target):
@@ -934,13 +1273,12 @@ class Workspace:
             actual = aliases.get(param, param)
             if actual in excluded:
                 continue
-            caller = origin == 'caller' or origin.startswith(('previous run ', 'previous segment '))
             reason = None
             if actual not in declared and '.' not in param:
                 reason = 'retired or absent from the current template'
             elif actual in planned and p['value'] and p['value'] != SEEDS:
                 reason = 'the current plan uses the fixed same-depth seeds'
-            elif not caller:
+            elif not Workspace._caller_value(origin):
                 reason = f'not a caller choice (source: {origin or "unknown"})'
             if reason:
                 if origin not in DEFAULT_SOURCES:
@@ -1000,10 +1338,13 @@ class Workspace:
             return {**chosen, **params}, carried
         return params, carried
 
-    def _deliver(self, receipt, destination, delivery):
+    def _deliver(self, receipt, destination, delivery, query):
         # Query output bundles reserve data/result/ for caller-facing files; each run's delivery
         # goes under its own folder (receipt['delivery_folder']).
         folder = receipt['delivery_folder']
+        from .delivery import result_table_base
+
+        exact_tables = nested_delivery_tables(active_delivers(query, receipt))
         planned, writers, steps, job_writers = {}, {}, {}, {}
         # This run's job for each object: a reused object's provenance names the step of the run that first made it,
         # so reading it would make the delivery depend on the store's history. Objects no step of this run made
@@ -1029,17 +1370,16 @@ class Workspace:
                     if source.is_file():
                         relative = source.relative_to(data)
                         digest = digests['data/' + relative.as_posix()]
-                        head = 2 if len(relative.parts) > 2 else 1
-                        # Subdirectories of a step's directory become long tables there.
-                        base = Path(*relative.parts[:head])
-                        name = (Path(folder) / relative.relative_to('result')).as_posix()
+                        result_path = relative.relative_to('result')
+                        base = result_table_base(result_path, exact_tables)
+                        name = (Path(folder) / result_path).as_posix()
                         planned[name] = dict(source=source, digest=digest, sample=identity['facts'].get('sample', {}).get('value'),
                                              condition=identity['facts'].get('condition', {}).get('value'),
-                                             base=(Path(folder) / base.relative_to('result')).as_posix(),
+                                             base=(Path(folder) / base).as_posix(),
                                              info=dict(object_id=row['object_id'], sha256=digest,
                                                        step=made_by['step'], operator=origin['operator'],
                                                        inputs=made_by['inputs'], source=identity['label']['origin']),
-                                             head=head)
+                                             depth=len(base.parts))
                         writers.setdefault(name, {})[made_by['step']] = digest
                         # Jobs of one step (its for_each items) writing one name with different contents: only the
                         # last would be delivered, so that is an error. Every output of a multi-output step carries the
@@ -1059,27 +1399,30 @@ class Workspace:
             del planned[name]
             for item in steps[name]:
                 parts = Path(name).relative_to(folder).parts
-                at = item['head'] - 1
+                at = item['depth']
                 moved = (Path(folder, *parts[:at], item['info']['step'], *parts[at:])).as_posix()
                 planned[moved] = item
         for item in planned.values():
-            item.pop('head', None)
+            item.pop('depth', None)
         from .foreach_delivery import plan_outputs, write_manifests
         each, groups = plan_outputs(self.store, receipt, folder)
         planned.update(each)
         copied, registered, located, tables = {}, {}, {}, {}
         # Outputs a switch left off: listed under the run folder, no empty tables written.
-        receipt['not_produced'] = {f'{folder}/{name}': f"switch off ({', '.join(off)}), not computed"
-                                   for name, off in receipt.get('switched_off_outputs', {}).items()}
-        receipt['not_produced'].update({f'{folder}/{name}': why for name, why in receipt.get('skipped_outputs', {}).items()})
+        from .planner import coverage
+        receipt['not_produced'] = coverage.delivery_not_produced(receipt, folder)
         for name, item in reshape(planned).items():
             target = destination / name
-            if name.endswith('.tsv') and ((item['text'] if 'text' in item else Path(item['source']).read_text()).count('\n') <= 1):
+            if name.endswith('.tsv') and (item['text'].count('\n') <= 1 if 'text' in item else header_only(Path(item['source']))):
                 # A table with no rows is recorded with its reason, not delivered: its step got no input file of the
                 # caller's, or the mode does not apply (not_produced.py).
-                from .not_produced import MODE, reason
-                empty = receipt.get('empty_inputs', {}).get(item.get('info', {}).get('step'))
-                receipt['not_produced'][name] = reason(empty) if empty else MODE
+                from .planner.coverage import MODE, reason
+                empty = coverage.empty_step(receipt, item.get('info', {}).get('step'))
+                # an empty summary (measure_summary found none of its declared tables) says so, naming them, not the generic mode
+                from .delivery_summary import summary_line
+                said = summary_line(self.store, item.get('info', {}).get('object_id'))
+                receipt['not_produced'][name] = said or (reason(empty) if empty else MODE)
+                receipt.setdefault('empty_delivery_tables', {})[name] = item['info']
                 continue
             if 'text' in item:
                 if not delivery.write_text(target, item['text']):
@@ -1161,6 +1504,11 @@ class Workspace:
             for directory in directories:
                 products = {name: info for name, info in copied.items()
                             if delivery_directory(name) == directory and info['source'] != 'engine_record'}
+                if not products:
+                    # A table with no rows is not delivered (above), and the summary of a measure none of whose declared tables was
+                    # delivered writes two such tables (measure_summary says so in its facts, and the reason recorded in not_produced
+                    # is its line), so its step directory has no product: nothing to describe, and not a failure.
+                    continue
                 rows = parameter_rows(receipt, upstream_jobs(receipt, directory_jobs(receipt, products), delivered), self.store)
                 readmes[str(Path(directory) / 'parameters.tsv')] = parameters_table(rows)
                 readmes[str(Path(directory) / 'README.md')] = directory_readme(receipt, destination, products, rows)
@@ -1256,6 +1604,8 @@ class Workspace:
         receipt_record = str(receipt_copy.relative_to(destination)) if copy_allowed else receipt['receipt_path']
         for directory in directories:
             index = destination / directory / 'index.json'
+            omitted = {str(Path(name).relative_to(directory)): reason
+                       for name, reason in receipt.get('not_produced', {}).items() if delivery_directory(name) == directory}
             if engine_file(index) and delivery.write_json(index, dict(run_id=receipt['run_id'], query=receipt['query'],
                 asset_set=receipt['asset_set'],
                 parameters={p['name']: p['value'] for p in receipt['how']['params']},
@@ -1266,8 +1616,7 @@ class Workspace:
                             # Tables keep their Parquet in the engine store; a long table lists the files it holds.
                             **receipt.get('delivery_tables', {}).get(name, {})) for name, info in sorted(files.items())
                        if delivery_directory(name) == directory],
-                not_produced={str(Path(name).relative_to(directory)): reason for name, reason in receipt.get('not_produced', {}).items()
-                              if delivery_directory(name) == directory},
+                not_produced=omitted, **({'script_step': run_gap_hint(receipt)} if omitted else {}),
                 provenance=pointer(directory, manifest), receipt=pointer(directory, receipt_record))):
                 receipt['delivery_info']['indexes'].append(str(index.relative_to(destination)))
         copied_receipt = copy_allowed and delivery.write_json(receipt_copy, receipt)
@@ -1420,6 +1769,7 @@ class Workspace:
                    params=[{k: r[k] for k in ('name', 'value', 'from', 'unused') if k in r}
                            for r in receipt.get('how', {}).get('params', [])],
                    **{k: receipt['call'][k] for k in ('provide', 'external_sets', 'accept')},
+                   **({'parts': receipt['call']['parts']} if receipt['call'].get('parts') else {}),
                    source=receipt['call']['flow'], dataset=self.dataset.name)
         row = without_results(row, after_results(lib, declared))
         self.store.append_history(row)
@@ -1437,9 +1787,12 @@ class Workspace:
     # the sections detail(run_id=...) answers (an unknown one is refused naming them, B8)
     RUN_SECTIONS = ('steps', 'jobs', 'values', 'checks', 'deliverables', 'methodology', 'limits', 'cards', 'table')
 
-    def detail(self, run_id=None, object_id=None, section=None, check=None, page=0, page_size=20, wait=None, step=None, path=None,
-               columns=None, where=None, measure=None):
-        identity = self.store.get(object_id) if object_id else None
+    def detail(self, run_id=None, object_id=None, section=None, check=None, page=0, page_size=None, wait=None, step=None, path=None,
+               columns=None, where=None, measure=None, order_by=None, top=None):
+        try:
+            identity = self.store.get(object_id) if object_id else None
+        except FileNotFoundError:
+            raise ValueError(f"the result store has no object {object_id}") from None
         run_id = run_id or (identity['provenance']['run'] if identity else None)
         if run_id is None:
             raise ValueError(NO_RUN)
@@ -1453,6 +1806,15 @@ class Workspace:
                 self._changes.wait_for(lambda: self.store.read_receipt(run_id).get('progress') != before or
                                        self.store.read_receipt(run_id)['status'] != 'running', timeout=wait)
             receipt = self.store.read_receipt(run_id)
+        if identity and not step and (section == 'table' or section is None and receipt['status'] in ('failed', 'partial')):
+            obj = self.store.resolve(object_id)
+            if obj.path.is_file() and obj.path.suffix in ('.parquet', '.tsv'):
+                note = f"{object_id} | parent run {run_id} | {receipt['status']}"
+                return dict(object_id=object_id, run_id=run_id, run_status=receipt['status'], identity=identity,
+                            page=note + '\n' + table_text(obj.path, columns, where, page, page_size, order_by, top, run_id))
+            if section == 'table':
+                raise ValueError(f"object {object_id} has no readable TSV or Parquet table")
+            return dict(object_id=object_id, run_id=run_id, run_status=receipt['status'], identity=identity)
         if step:
             section = 'steps'
         if section and section not in self.RUN_SECTIONS:
@@ -1488,8 +1850,12 @@ class Workspace:
             return {'run_id': run_id, 'page': f"{run_id} | {method['title']} (part {page + 1} of {len(parts)}"
                     + (f'; page={page + 1} reads the next)' if page + 1 < len(parts) else '; the last)') + '\n\n' + parts[page]}
         elif section == 'limits':
+            from .delivery_summary import run_stated_limits
+            stated = run_stated_limits(receipt)
             return {'run_id': run_id, 'page': '\n'.join(['Limits this template registers (all):']
-                                                       + [f'- {x}' for x in receipt['query'].get('limits') or []])}
+                                                       + [f'- {x}' for x in receipt['query'].get('limits') or []]
+                                                       + (['', 'Stated by this run (what it could not do on this data):']
+                                                          + [f'- {x}' for x in stated] if stated else []))}
         elif section == 'cards':
             # the full verdict cards the run's first screen points to (asset set `cards:`, verdict_cards)
             stored = receipt.get('card_details')
@@ -1507,7 +1873,7 @@ class Workspace:
             return {'run_id': run_id, 'page': '\n'.join([f"{run_id} | Full verdict cards: {', '.join(asked)}. {stored.get('legend', '')}", '']
                                                      + pack(full, asked, run_id))}
         elif section == 'table':
-            return {'run_id': run_id, 'page': table_text(self._delivered_table(run_id, receipt, path), columns, where)}
+            return {'run_id': run_id, 'page': table_text(self._delivered_table(run_id, receipt, path), columns, where, page, page_size, order_by, top, run_id, path)}
         elif section:
             rows = {'jobs': receipt['steps'], 'values': receipt['values'], 'checks': receipt['checks']}[section]
         elif check:
@@ -1526,6 +1892,7 @@ class Workspace:
             if identity:
                 result['identity'] = identity
             return result
+        page_size = page_size or 20
         return {'run_id': run_id, 'page': page, 'total': len(rows), 'items': rows[page * page_size:(page + 1) * page_size],
                 **({'delivery_directory': receipt['delivery_directory']} if section == 'deliverables' and receipt.get('delivery_directory') else {})}
 
@@ -1556,13 +1923,130 @@ TABLE_CHARACTERS = 8000
 
 
 def asked_delivers(q, receipt):
-    """The template's delivers items of the measures this call computed: the measures it left out (params.measures)
-    have no tables and no card; the plan page lists them."""
+    """Deliveries with at least one measure the call selected."""
+    from .delivers import sources
+
     left = {r['measure'] for r in receipt.get('left_out_measures') or []}
-    return [item for item in q.get('delivers', []) if item.get('measure') not in left]
+    return [item for item in q.get('delivers', []) if sources(item).keys() - left]
 
 
-def missing_delivers(items, receipt, root):
+def active_delivers(q, receipt):
+    """The asked delivery items whose switches hold; a shared item names the sharing measures that are active."""
+    from .delivers import held, sources
+
+    values = {p['name']: p['value'] for p in (receipt.get('how') or {}).get('params', [])}
+    scopes = receipt.get('switch_scopes')
+    left = {r['measure'] for r in receipt.get('left_out_measures') or []}
+    items = []
+    for item in asked_delivers(q, receipt):
+        active = {measure: when for measure, when in sources(item).items()
+                  if measure not in left and held(item, values, scopes, measures={measure})}
+        if not active:
+            continue
+        if 'shared_by' in item:
+            measure, when = next(iter(active.items()))
+            item = dict(item, measure=measure, when=when, shared_by=active)
+        items.append(item)
+    return items
+
+
+def nested_delivery_tables(items):
+    return {item['table'] for item in items if len(Path(item['table']).parts) > 2}
+
+
+SUMMARY_KINDS = {'levels': 'Summary levels: the numbers its card prints, per condition, reading, scope and region',
+                 'contrasts': 'Summary contrasts: effect, interval, test, p, q and flags of its card lines'}
+
+
+def summary_delivers(receipt, delivered, ledger, root):
+    """The summary tables of the delivered measures (`<measure>_summary_levels/levels.tsv`, `..._contrasts/contrasts.tsv`,
+    written by the measure's summary step) as delivered tables of the run, so the reply lists them and
+    detail(section="table", path=..., where=...) reads them on the summary keys. Only the files this run recorded."""
+    folder = receipt.get('delivery_folder') or ''
+    out = []
+    from .delivers import delivered_measures
+    for measure in delivered_measures(delivered):
+        for kind, quantity in SUMMARY_KINDS.items():
+            name = f'{folder}/{measure}_summary_{kind}/{kind}.tsv'
+            if name in ledger and (root / name).is_file():
+                with open(root / name) as stream:
+                    columns = stream.readline().rstrip('\n').split('\t')
+                out.append({'measure': measure, 'table': f'summary/{kind}.tsv', 'quantity': quantity, 'path': name,
+                            'columns': columns})
+    return out
+
+
+def record_declared_deliveries(q, receipt, root, store):
+    """Resolve the declarations once for checks, receipt, cards and README."""
+    from .delivery import DeliveryDeclarationError, declared_table_paths
+
+    items = active_delivers(q, receipt)
+    paths = declared_table_paths(receipt, store, nested_delivery_tables(items))
+    ledger = (receipt.get('delivery_info') or {}).get('files') or {}
+    resolved, delivered = {}, []
+    for item in items:
+        candidates = paths(item)
+        for name in candidates:
+            if name in ledger and not (root / name).is_file():
+                step = ledger[name].get('step')
+                raise DeliveryDeclarationError(f"{item['table']}: step {step} recorded {name} but the file is missing")
+        matches = [name for name in candidates if name in ledger and has_rows(root / name, item.get('where'))]
+        resolved[id(item)] = candidates, matches
+        if matches:
+            row = dict(item, path=matches[0])
+            if len(matches) > 1:
+                row['paths'] = matches
+            delivered.append(row)
+    receipt['delivers'] = delivered + summary_delivers(receipt, delivered, ledger, root)
+    missing = missing_delivers(items, receipt, root, resolved=resolved)
+    if receipt.get('composed'):
+        # Family declarations may have no measure tag. In a compose, enforce those
+        # only when the current plan has a producer or records why it was skipped.
+        missing = [row for row in missing if row['measure'] or row['in_selection']]
+    receipt['checks'] += missing
+    # A concrete table advertised by an exported, completed output is an engine contract.
+    # Mode skips and empty rows have their own reasons, and a where filter can match no rows.
+    unwritten = {row['table'] for row in missing if row['in_selection'] and not row['why']}
+    if unwritten:
+        validate_delivery_outputs(receipt, unwritten, resolved, items)
+
+
+
+def validate_delivery_outputs(receipt, unwritten, resolved, items):
+    from .delivery import DeliveryDeclarationError
+
+    absent = {item['table'] for item in items if item['table'] in unwritten and not resolved[id(item)][0]}
+    if not absent:
+        return
+    stage = receipt['delivery_folder']
+    preserved = (receipt.get('delivery_info') or {}).get('preserved_files') or []
+    absent -= {name.removeprefix(stage + '/') for name in preserved}
+    if not absent:
+        return
+    expected = {}
+    for step in receipt.get('expanded') or []:
+        outputs = (step.get('spec') or {}).get('outputs') or {}
+        advertised = {Path(name).with_suffix('.tsv').as_posix().removeprefix('result/')
+                      for port in outputs.values() for name in port.get('files') or []
+                      if name.startswith('result/') and Path(name).suffix in ('.parquet', '.tsv')}
+        if missing := sorted(absent & advertised):
+            expected[step['id']] = missing
+    if not expected:
+        return
+    exported = set()
+    for row in receipt.get('outputs') or []:
+        if 'object_id' in row:
+            exported.add(row['object_id'])
+        elif row.get('manifest'):
+            exported.update(r['object_id'] for r in json.loads(Path(row['manifest']).read_text()))
+    for job in receipt.get('steps') or []:
+        if (job['id'] in expected and job['status'] == 'completed' and
+                exported.intersection(job.get('outputs') or [])):
+            raise DeliveryDeclarationError(f"step {job['id']} completed without delivering "
+                                           + ', '.join(expected[job['id']]))
+
+
+def missing_delivers(items, receipt, root, *, resolved=None):
     """Check rows (check delivered_tables, result missing) for the template's declared quantities whose switches are
     on but whose table is not there or has no row its `where` picks. A switch is a run parameter (`name`) or an
     included template's parameter (`alias.name`, read from the receipt's switch_scopes: on in any instance of that
@@ -1574,48 +2058,93 @@ def missing_delivers(items, receipt, root):
     params = {p['name']: p['value'] for p in (receipt.get('how') or {}).get('params', [])}
     scopes = receipt.get('switch_scopes') or {}
     folder = receipt['delivery_folder']
-    is_on = lambda value: value not in (None, False, '', [], {})
-    failed_measures = {m for f in receipt.get('failed_steps') or [] for m in f.get('measures') or []}
+    from .delivers import held
+    from .planner import coverage
+    failed = receipt.get('failed_steps') or []
+    failed_measures = {m for f in failed for m in f.get('measures') or []}
+    unavailable = {row['step']: row for row in receipt.get('unavailable') or []}
+    # Each failed step records the downstream steps that its failure blocked.
+    faults = {step: row for row in failed for step in [row['step'], *(row.get('left_out') or [])]}
 
-    def holds(gate):
-        """The gate (`name`, `alias.name`, or `not ` either) holds in some instance of its scope; a name nothing
-        records (an include that did not expand) never holds."""
-        negated = gate.startswith('not ')
-        path, _, param = gate.removeprefix('not ').rpartition('.')
-        values = [params] if not path else scopes.get(path, [])
-        return any(param in v and is_on(v[param]) != negated for v in values)
+    def runtime_reason(step_id):
+        row = unavailable.get(step_id)
+        while row and row.get('because') in unavailable:
+            row = unavailable[row['because']]
+        fault = faults.get(row.get('because') if row else step_id)
+        cause = fault or row
+        if cause:
+            kind = 'failed' if fault else 'unavailable'
+            return f"{kind}: {cause['reason']} (step {cause['step']})"
+
     # the folders a kept step can deliver into: its id, its result/ file folders (else its operator's), a kept output's
     # name. A step whose spec names its result/ folders delivers only there: an operator method writing its own folder
-    # (measure_loops juicer_apa, result/juicer_apa/) does not make the other method's measure_loops/ tables expected.
+    # (loop_pileup juicer_apa, result/juicer_apa/) does not make the other method's measure_loops/ tables expected.
     written = {o['name'] for o in receipt.get('outputs') or []}
+    runtime_by_folder = {}
+    completed = {job['id'] for job in receipt.get('steps') or [] if job['status'] == 'completed'}
+    completed_tables = set()
+    ledger = (receipt.get('delivery_info') or {}).get('files') or {}
+    empty_tables = receipt.get('empty_delivery_tables') or {}
     for step in receipt.get('expanded') or []:
-        folders = {f.split('/')[1] for spec in ((step.get('spec') or {}).get('outputs') or {}).values()
-                   for f in spec.get('files') or [] if f.startswith('result/') and f.count('/')}
-        written.update(folders or {step.get('operator')})
-        written.add(step.get('id'))
+        files = {f.removeprefix('result/') for spec in ((step.get('spec') or {}).get('outputs') or {}).values()
+                 for f in spec.get('files') or [] if f.startswith('result/')}
+        folders = {name.partition('/')[0] for name in files}
+        step_id = step.get('id')
+        if step_id in completed:
+            completed_tables.update(Path(name).with_suffix('.tsv').as_posix()
+                                    for name in files if Path(name).suffix in ('.tsv', '.parquet'))
+        folders = (folders or {step.get('operator')}) | {step_id}
+        written.update(folders)
+        if cause := runtime_reason(step_id):
+            for name in folders:
+                runtime_by_folder.setdefault(name, {})[cause] = None
     rows, seen = [], set()
     for item in items:
-        gates = [g.strip() for g in str(item.get('when') or '').split(',') if g.strip()]
-        if not all(holds(g) for g in gates):
+        if not held(item, params, scopes):
             continue
-        path = root / folder / item['table']
+        declared = f"{folder}/{item['table']}"
+        if resolved is None:
+            candidates, found = [declared], has_rows(root / declared, item.get('where'))
+        else:
+            candidates, found = resolved[id(item)]
         key = (item['table'], json.dumps(item.get('where') or {}, sort_keys=True, ensure_ascii=False))
-        if key in seen or has_rows(path, item.get('where')):
+        if key in seen or found:
             continue
         seen.add(key)
+        skipped = coverage.table_skip_reason(receipt, item['table'])
+        if skipped and skipped.startswith('not applicable'):
+            continue
         where = f", where {json.dumps(item['where'], ensure_ascii=False)}" if item.get('where') else ''
-        why = (receipt.get('not_produced') or {}).get(f"{folder}/{item['table']}")
-        if not why and '/' in item['table']:
+        omitted = receipt.get('not_produced') or {}
+        has_table = any((root / name).is_file() for name in candidates)
+        producer_ran = (has_table or item['table'] in completed_tables or
+                        any(name in ledger or name in empty_tables for name in candidates))
+        if producer_ran:
+            why = ('the table has no row that where selects' if has_table else
+                   next((omitted[name] for name in candidates if name in empty_tables and name in omitted), None))
+        else:
+            why = next((omitted[name] for name in [declared, *candidates] if name in omitted), None)
+            if not why:
+                # A left-out step's operator writes result/<table> without its suffix (compiler skipped_tables).
+                why = skipped
+        if why and why.startswith('not applicable'):
+            continue    # nothing would produce it (a control comparison on one condition): not a missing table
+        table_folder, slash, _ = item['table'].partition('/')
+        if not why and slash and not producer_ran:
             # a table of a step that was not run: that step's reason (the table's folder is its step or operator)
-            why = (receipt.get('skipped_steps') or {}).get(item['table'].split('/')[0])
+            why = coverage.step_skip_reason(receipt, table_folder)
+        if not why and slash and table_folder in runtime_by_folder:
+            why = '; '.join(runtime_by_folder[table_folder])
         if not why and item.get('measure') in failed_measures:
-            why = f"{item['measure']} failed by an internal fault, see failed_steps"
-        what = 'this table was not delivered' if not path.is_file() else 'the table has no row that where selects'
+            why = f"failed: {item['measure']} depended on a failed step, see failed_steps"
+        what = 'the table has no row that where selects' if has_table else 'this table was not delivered'
         rows.append({'check': 'delivered_tables', 'key': 'delivered_tables:' + ':'.join(key), 'result': 'missing',
                      'quantity': item['quantity'], 'table': item['table'], 'measure': item.get('measure'), 'why': why,
-                     'in_selection': bool(why) or '/' not in item['table'] or item['table'].split('/')[0] in written,
+                     'in_selection': bool(why) or not slash or table_folder in written,
+                     **({'producer_ran': True} if producer_ran else {}),
                      'line': f"registered delivery \"{item['quantity']}\" ({item['table']}{where}): {what}"
-                             + (f" ({why})" if why else '') + (f"; measure {item['measure']}" if item.get('measure') else '')})
+                             + (f" ({why})" if why and why != what else '')
+                             + (f"; measure {item['measure']}" if item.get('measure') else '')})
     return rows
 
 
@@ -1635,6 +2164,13 @@ def same_cell(cell, wanted):
     return any(same(cell, v) for v in (wanted if isinstance(wanted, list) else [wanted]))
 
 
+def header_only(path):
+    """Whether a delivered TSV has at most one line (its header): read up to its second line, not the whole file (a
+    fine whole-chromosome map table is gigabytes; read as text it took a multiple of that, Q13 r1)."""
+    with path.open() as handle:
+        return not handle.readline().endswith('\n') or not handle.readline().endswith('\n')
+
+
 def has_rows(path, where=None):
     """Return whether the TSV file contains a data row matching every column filter in `where`.
 
@@ -1647,26 +2183,65 @@ def has_rows(path, where=None):
                    for row in csv.DictReader(handle, delimiter='\t'))
 
 
-def table_text(path, columns=None, where=None):
+def table_text(path, columns=None, where=None, page=0, page_size=None, order_by=None, top=None, run_id=None, given=None):
     """Some rows and columns of a delivered table as plain tab-separated text, numbers to 6 significant digits.
     The smoke rerun (S5) read summary tables with `column -t` in Bash: 112k characters, a quarter of them
-    alignment spaces, and one 30 KB print cut off and read again."""
+    alignment spaces, and one 30 KB print cut off and read again.
+    Rows are ordered by order_by (a column; a leading - is descending), cut to the first `top`, then paged: page_size
+    rows a page (without it, as many as fit TABLE_CHARACTERS), page counted from 0. A reply that leaves rows out ends
+    in the call that reads the next rows, how to order, and the file to read whole (I-full B2, code audit row 21:
+    page and page_size were accepted and ignored, and 8 of 8 Q10 sessions read 3 pairs of 253)."""
+    import math
     import pandas as pd
+    if page < 0 or (page_size is not None and page_size < 1) or (top is not None and top < 1):
+        raise ValueError('page must be nonnegative; page_size and top positive.')
     frame = pd.read_parquet(path) if path.suffix == '.parquet' else pd.read_csv(path, sep='\t')
-    unknown = [c for c in list(where or {}) + list(columns or []) if c not in frame.columns]
+    descending = isinstance(order_by, str) and order_by.startswith('-') and order_by not in frame.columns
+    order_column = order_by[1:] if descending else order_by
+    unknown = [c for c in list(where or {}) + list(columns or []) + ([order_column] if order_by else []) if c not in frame.columns]
     if unknown:
         raise ValueError(f"{path.name} has no column {', '.join(map(str, unknown))}; its columns: {', '.join(map(str, frame.columns))}")
     for name, wanted in (where or {}).items():
         frame = frame[frame[name].map(lambda cell: same_cell(cell, wanted)).astype(bool)]
+    if order_by:
+        frame = frame.sort_values(order_column, ascending=not descending, kind='stable', na_position='last')
+    if top:
+        frame = frame.head(top)
     if columns:
         frame = frame[columns]
-    text = frame.to_csv(sep='\t', index=False, float_format='%.6g')
-    head = f"{path.name}: {len(frame)} rows, columns {', '.join(map(str, frame.columns))}"
-    if len(text) > TABLE_CHARACTERS:
-        cut = text[:TABLE_CHARACTERS].rsplit('\n', 1)[0]
-        shown = cut.count('\n')
-        return head + f"\nfirst {shown} rows only (limit {TABLE_CHARACTERS} characters); narrow it with columns to choose columns and where={{column: value}} to choose rows.\n" + cut
-    return head + '\n' + text
+    total = len(frame)
+    head = f"{path.name}: {total} rows, columns {', '.join(map(str, frame.columns))}"
+    lines = frame.to_csv(sep='\t', index=False, float_format='%.6g').splitlines()
+    header, rows = lines[0], lines[1:]
+    if page_size is None:   # as many rows as fit the character limit, counted from the first row
+        size, used = 0, len(header) + 1
+        for row in rows:
+            used += len(row) + 1
+            if used > TABLE_CHARACTERS and size:
+                break
+            size += 1
+        page_size = max(size, 1)
+    start = page * page_size
+    if start >= total and total:
+        raise ValueError(f'{path.name} has {total} rows: page {page} of page_size={page_size} starts after the last one (pages 0 to {math.ceil(total / page_size) - 1}).')
+    chosen, used = [], len(header) + 1
+    for row in rows[start:start + page_size]:
+        used += len(row) + 1
+        if used > TABLE_CHARACTERS and chosen:
+            break
+        chosen.append(row)
+    shown = len(chosen)
+    if start:
+        head += f"; rows {start + 1} to {start + shown}"
+    text = '\n'.join([header] + chosen)
+    if start + shown >= total:
+        return head + '\n' + text
+    # the next rows as a page of the same size, or, if this page was cut by the characters, the largest size that divides the start
+    next_size = page_size if shown == page_size else (math.gcd(start, shown) if start else shown)
+    next_page = (start + shown) // next_size
+    whole = Path(path).resolve()
+    return (head + '\n' + text + f"\n… rows {start + 1}–{start + shown} of {total} shown. Next rows: detail(run_id={run_id!r}, section=\"table\", path={given or str(whole)!r}, "
+            f"page={next_page}, page_size={next_size}); ordered: order_by=\"<column>\" (prefix - for descending), top=<n>; the whole file: read_file(path={str(whole)!r}).")
 
 
 def unknown_template(lib, query):

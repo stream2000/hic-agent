@@ -20,6 +20,25 @@ def corner_loops(path):
     return path
 
 
+def dots_grid(path):
+    """A registry edit with a real 25 kb layer for plan tests that select pooled dots."""
+    from tests.helpers.library import write_cooler
+
+    resolution = 25_000
+    chromsizes = {'chrA': 20_000_000, 'chrB': 16_000_000}
+    write_cooler(path, {chrom: length // resolution for chrom, length in chromsizes.items()},
+                 lambda i, j, _: (i == j) * 10, resolution=resolution)
+    mcool = dict(path=str(path), sha256=sha256_file(path), size=path.stat().st_size, mtime_ns=path.stat().st_mtime_ns,
+                 resolutions={resolution: dict(chromsizes=chromsizes, weight_columns=['weight'])})
+
+    def change(raw):
+        raw['defaults']['bin_size'] = resolution
+        for sample in raw['samples'].values():
+            sample['files']['mcool'] = mcool
+
+    return change
+
+
 def synthetic_registry(tmp):
     """A registry directory with dataset toy: the synthetic fixture's four samples, loops registered per sample."""
     registry = tmp / 'registry'

@@ -93,8 +93,16 @@ def test_a_run_given_no_wait_reports_running_and_finishes_with_its_facts_recorde
         if result['status'] != 'running':
             break
     assert result['status'] == 'completed', result
+    binned_types = set()
     for step in ws.store.read_receipt(result['run_id'])['steps']:
-        assert all(ws.store.get(oid)['facts']['binning']['value']['digest'] for oid in step['outputs'])
+        for oid in step['outputs']:
+            identity = ws.store.get(oid)
+            if identity['type'] in {'insulation_track', 'boundary_set'}:
+                assert identity['facts']['binning']['value']['digest']
+                binned_types.add(identity['type'])
+            if identity['type'] == 'insulation_track':
+                assert [Path(item['path']).name for item in identity['content']['files']] == ['insulation.parquet']
+    assert binned_types == {'insulation_track', 'boundary_set'}
 
 
 def test_a_literal_in_a_script_is_warned_through_reuse_without_changing_the_plan(project, tmp_path, monkeypatch):

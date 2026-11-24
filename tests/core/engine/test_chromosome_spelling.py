@@ -40,8 +40,16 @@ def asset_module(name):
     return import_module(_LIBRARY[0].package + '.operators.' + name)
 
 
+def rules_copy():
+    """The rule file's own copy (rules/genomics.py): the module its rules were loaded from."""
+    import sys
+    if not _LIBRARY:
+        _LIBRARY.append(load(SET))
+    return sys.modules[_LIBRARY[0].rules['assembly.autosomes']['fn'].__module__]
+
+
 def copies():
-    return [('engine', chromnames), ('assets', asset_copy())]
+    return [('engine', chromnames), ('assets', asset_copy()), ('rules', rules_copy())]
 
 
 KEYS = {'chr9': '9', '9': '9', 'chrX': 'X', 'X': 'X', 'chrY': 'Y', 'Chr22': '22', 'chrM': 'M', 'M': 'M', 'MT': 'M',

@@ -15,15 +15,32 @@ from types import SimpleNamespace
 from hicagent_config import Config
 
 from . import chromnames, reference_gc
-from .dataset import MATRIX_FORMATS, UnbalancedLayer, matrix_chroms, matrix_format, registered_files, sample_resolutions, unreadable
-from .conversion import CONVERTED, insert_conversions, swaps as converted_swaps, weight_refusals
+from . import memory as job_memory
+from . import contract
+from .contract import matrix_format, sample_resolutions
+from . import readers as matrix_readers
+from .readers import MATRIX_FORMATS
+from .dataset import UnbalancedLayer, registered_files, unreadable
+from .conversion import CONVERTED, OPERATOR as HIC_CONVERTER, rebalance_targets, swaps as converted_swaps, weight_refusals
+from .delivers import _tokens as delivery_switches
 from .delivers import expand as expand_delivers
+from .delivers import sources as delivery_sources
 from .execution_identity import step_execution_identity
-from .library.load import bind_environment, operator_of, operator_version
-from .measure_plan import lower_measure_plan
+from .library.load import bind_environment, compose_version, operator_code, operator_of
+from .planner.compose.lower import lower_measure_plan
 from .runners import check_runner_paths
 from .schema import sha256_json
+from .schema.file_facts import FileRecordError, file_record
 from .value_expansion import expand_values, parameter_refs as _refs, replace_parameters, slot_kinds
+from .planner.state import Plan
+from .planner.normalise import normalise
+from .planner.bind import (DefaultRefused, _format_choices, bind,  # noqa: F401 (re-exported)
+                           parameter_default)
+from .planner.expand import _expand, expand_fragments, bind_provided  # noqa: F401 (_expand: other modules import it from here)
+from .planner.prune import prune_depth, prune_outputs
+from .planner.inputs import batch_check, check_inputs, pool_inputs, resolve_inputs
+from .planner.steps import convert, prepare, run as run_steps, skipped_readers
+from .planner.report import report
 
 
 def _enabled(value):
@@ -78,10 +95,11 @@ def _missing_references(spec, parameters, references, bin_sizes):
     for declaration in reference_gc.declarations(spec, parameters):
         track = declaration["track"]
         sizes = [declaration["bin_size"]] if "bin_size" in declaration else bin_sizes
-        if track == "gc":
+        if track in reference_gc.METHODS:
             for size in sizes:
-                if not references.get("fasta") and not reference_gc.registered(references, size):
-                    missing.append(dict(track=track, bin_size=size))
+                if not references.get("fasta") and not reference_gc.registered(references, size, track):
+                    # an operator that can do without the table names the way in its declaration (hint)
+                    missing.append(dict(track=track, bin_size=size, **({"hint": declaration["hint"]} if "hint" in declaration else {})))
         elif not references.get(track):
             missing.append(dict(track=track))
     return [dict(row) for row in {tuple(row.items()): row for row in missing}.values()]
@@ -89,6 +107,43 @@ def _missing_references(spec, parameters, references, bin_sizes):
 
 def _slot(spec):
     return {"type": spec} if isinstance(spec, str) else spec
+
+
+def _grid_fact_gaps(facts, slot, kind, references):
+    reference = facts.get("reference") or {}
+    assembly = reference.get("assembly") or facts.get("assembly")
+    registered = references.get(assembly, {})
+    missing = []
+    if not assembly:
+        missing.append("reference")
+    if slot != "intervals" and kind != "registered" and not (facts.get("binning") or {}).get("bin_size"):
+        missing.append("binning")
+    if not (reference.get("chroms") or facts.get("chrom_lengths") or registered.get("chroms")
+            or registered.get("chromsizes_lengths") or registered.get("chromsizes")):
+        missing.append("chromosomes")
+    if slot == "tracks" and not facts.get("sample"):
+        missing.append("sample")
+    return missing
+
+
+def _script_output_facts(step, incoming, known):
+    """Facts a script promises explicitly or can inherit from its known inputs."""
+    upstream = [facts for binding in incoming.values() for ref in input_refs(binding)
+                for _, facts in known.get(ref, ())]
+    source = upstream[0] if upstream else {}
+    each = step.get("for_each")
+    parents = [facts for _, facts in known.get(each, ())] if each else [source] if len(upstream) == 1 else [{}]
+    rows = {}
+    for output, decl in step["spec"]["outputs"].items():
+        identity = decl.get("identity") or {}
+        ref = f'{step["id"]}.{output}'
+        rows[ref] = [(ref, {
+            **{k: parent[k] for k in ("sample", "condition", "replicate") if k in parent},
+            **{k: (parent or source)[k] for k in ("reference", "binning")
+               if identity.get(k) == "inherit" and k in (parent or source)},
+            **{k: v for k, v in identity.items() if v != "inherit"},
+        }) for parent in parents or [{}]]
+    return rows
 
 
 def include_bindings(step, child, parent):
@@ -208,9 +263,15 @@ def bind_inputs(step, bindings, store, each=None):
                for oid in ([each] if each is not None and ref == step.get("for_each") and not whole(binding)
                            else bindings[ref])]
         if matched(binding):
-            fact = binding["match"]
-            value = store.get(each)["facts"][fact]["value"]
-            ids = [oid for oid in ids if store.get(oid)["facts"].get(fact, {}).get("value") == value]
+            match = binding["match"]
+            if isinstance(match, dict):
+                value = match.get("external_set")
+                fact = "external_set"
+                ids = [oid for oid in ids if store.get(oid).get("provenance", {}).get(fact) == value]
+            else:
+                fact = match
+                value = store.get(each)["facts"][fact]["value"]
+                ids = [oid for oid in ids if store.get(oid)["facts"].get(fact, {}).get("value") == value]
             # `optional: true`: none is allowed (the object this one is paired with may not exist, e.g. the .hic of a
             # sample registered with only a cooler); the step gets an empty slot and says so itself. Two never is.
             if len(ids) != 1 and not (len(ids) == 0 and binding.get("optional")):
@@ -265,300 +326,77 @@ def _declare_hint(dataset, spec):
     params = ", ".join(sorted(_refs(spec["select"]["external_sets"]))) or "select.external_sets"
     if registered:
         return f"the dataset registers {kind}: {registered}; put one of these names in {params}."
-    adapter = next((a for a, (t, _) in ADAPTERS.items() if t == kind), None)
+    adapter = " or ".join(a for a, (t, _) in ADAPTERS.items() if t == kind) or None
     return (f"the dataset registers no {kind} external set. Declare the file with run(external_sets={{set name: declaration}}, query=…), then put the set name in {params}; "
             f"declaration format: {{path: file path, type: {kind}, adapter: {adapter}, declare: {{assembly: as the file's source states it, optional (left out, the import checks it), "
             "coordinate_system: as in the original file, condition: original condition, cell: cell type, source: data source, role: use in this run}}; "
             "details in describe(names=[\"external_sets\"]).")
 
 
-def _shared_in_formats(dataset, formats, samples=None):
-    """The resolutions every sample has in one of the listed formats (`mcool`, `mcool,juicer_dense`), ascending."""
-    kinds = [k.strip() for k in formats.split(",") if k.strip()]
-    records = dataset.samples.values() if samples is None else (dataset.samples[name] for name in samples)
-    sizes = [{r for r in {r for rs in sample_resolutions(s).values() for r in rs}
-              if matrix_format(s, r) in kinds} for s in records]
-    return sorted(set.intersection(*sizes)) if sizes else []
+def _missing_external_hint(dataset, store, slot, spec, missing):
+    """Give copyable bindings for workspace objects that can fill the refused slot."""
+    named = ', '.join(dataset.external_sets) or 'none'
+    matches = [(oid, obj) for oid, obj in store.objects()
+               if obj.get('type') in slot_kinds(spec['type']) and obj.get('provenance', {}).get('external_set')]
+    matches.sort(key=lambda pair: pair[1]['provenance']['external_set'] != missing)
+    shown = ', '.join(f"{obj['provenance']['external_set']}: {oid}" for oid, obj in matches[:8])
+    hint = (f"The dataset has no external set {missing!r}. Registered set names: {named}. "
+            'Declare the files in external_sets in the same call (see describe(names=["external_sets"])), '
+            f'or reuse the registered object IDs from an earlier run with provide={{{slot!r}: ["<object ID>"]}}. Include all intended objects for this input.')
+    if shown:
+        hint += f' Matching registered object IDs in this workspace: {shown}'
+        hint += f' (+{len(matches) - 8} more).' if len(matches) > 8 else '.'
+    return hint
 
 
-def _logbin_resolution(dataset, spec, context, formats):
-    """The coarsest layer whose diagonal spacing fits the tightest nominal log bin."""
-    limits = []
-    asked = context.get("measures")
-    for rule in spec.get("logbin_ranges", []):
-        if asked and rule["measure"] not in asked:
+def _table_parameter_slots(operator, method):
+    if operator == 'gene_compartment_class':
+        return (('genes', 'value_column', False), ('compartments', 'interval_class_column', True))
+    if operator == 'bin_signal':
+        return (('intervals', 'interval_class_column', True),)
+    if operator == 'count_table_to_gene_table' and method == 'precomputed_values':
+        return (('counts', 'value_column', False),)
+    if operator == 'class_comparison':
+        return (('table', 'value_column', False), ('table', 'class_column', False))
+    return ()
+
+
+def route_derived_matrix_methods(library, steps, inputs, declarations, sources):
+    """Resolve a format-based default for steps whose matrix inputs are made by this plan.
+
+    Direct selections keep the shared recipe, including the declared mixed-format policy.
+    Output format comes from the producing slot, never from its registered ancestors.
+    """
+    from .planner import rules
+    formats = {}
+    for step in steps:
+        operator = library.operators.get(step.get("operator"))
+        if operator is None:
             continue
-        if any(not _enabled(context.get(gate[1:])) for gate in rule["when"]):
-            continue
-        bands = context.get(rule["range"][1:])
-        if not isinstance(bands, list) or not bands:
-            continue
-        if not isinstance(bands[0], list):
-            bands = [bands]
-        density = rule["bins_per_decade"]
-        for band in bands:
-            if not isinstance(band, list) or len(band) != 2:
-                continue
-            lo, hi = band
-            if all(isinstance(v, (float, int)) and math.isfinite(v) for v in band) and 0 <= lo < hi:
-                # Fixed logbin_expected edges are rounded to whole diagonals. Use the spacing before rounding
-                # to preserve the nominal density rather than count the wider bins the rounding leaves.
-                limits.append((lo * math.expm1(math.log(10) / density), lo, hi, density))
-    chosen = min(limits) if limits else None
-    if chosen:
-        limit, lo, hi, density = chosen
-        samples = selected_samples(dataset, context) or None
-        eligible = [r for r in _shared_in_formats(dataset, formats, samples) if r <= limit]
-        if eligible:
-            size = max(eligible)
-            return size, (f"Decay layer {_distance_label(size)} is the coarsest shared layer that fits "
-                          f"the nominal log bins at {_distance_label(lo)}–{_distance_label(hi)} "
-                          f"(cooltools logbin_expected, {density} bins per decade).")
-    shared = _shared_in_formats(dataset, formats) or dataset.options("shared_bin_sizes")
-    size = min(shared, key=lambda r: (abs(r - 1000), r))
-    why = ("no shared layer fits the nominal log-bin spacing" if chosen else "there is no active distance range")
-    return size, f"Decay layer {_distance_label(size)} uses the nearest-1 kb default because {why}."
-
-
-def _distance_label(bp):
-    for unit, factor in (("Mb", 1_000_000), ("kb", 1_000)):
-        if bp >= factor:
-            return f"{bp / factor:g} {unit}"
-    return f"{bp:g} bp"
-
-
-def parameter_default(library, dataset, name, spec, context, included=False, basis=None):
-    # An include's literal defaults belong to that module. Parent bindings
-    # override them explicitly; dataset defaults apply to public parameters.
-    if included and "default" in spec:
-        return spec["default"], "query"
-    # dataset_key: the dataset convention the parameter reads when it is named otherwise (e.g. a family's scale)
-    key = spec.get("dataset_key", name)
-    if key in dataset.defaults and spec.get("dataset_default", True):
-        return dataset.defaults[key], "dataset"
-    if "default" in spec:
-        return spec["default"], "query"
-    origin = spec.get("default_from")
-    if origin == "assembly.autosomes":
-        record = library.references[dataset.raw["assembly"]]
-        autosomes = [c for c in record["chroms"] if str(c).removeprefix("chr").isdigit()]
-        # Spelled as the dataset's matrices spell them (chr9 for a 9-spelled assembly table): chromnames.
-        return chromnames.spell(autosomes, matrix_chroms(dataset), record.get("chromsizes_lengths")), "assembly"
-    if origin and origin.startswith("dataset.matrix_chroms_except:"):
-        # dataset.matrix_chroms_except:<chrom,chrom>: the chromosomes the registered matrices cover, as the registry spells
-        # them, except those named (chromnames.key: chrY and Y are one); the lab standard of a question whose authors' products
-        # cover chrX (standard_defaults). Without registered chromosome sizes the assembly's autosomes.
-        # Unplaced and alternative contigs are left out too: "all chromosomes but chrY and chrM" means the assembly's primary
-        # chromosomes (its registered chromosome table; without one, the names that are primary by spelling).
-        left = {chromnames.key(c) for c in origin.split(":", 1)[1].split(",") if c}
-        sizes = matrix_chroms(dataset)
-        record = library.references.get(dataset.raw.get("assembly"))
-        primary = {chromnames.key(c) for c in record["chroms"]} if record else None
-        if sizes:
-            return [c for c in sizes if chromnames.key(c) not in left
-                    and (chromnames.key(c) in primary if primary else chromnames.is_primary(c))], "data"
-        return parameter_default(library, dataset, name, {**spec, "default_from": "assembly.autosomes"}, context)
-    if origin and origin.startswith("assembly.view:"):
-        # assembly.view:<recipe parameter>:<value>=<view>,...: a recipe that allows one view only takes it (CustardPy's
-        # Juicer PC1 is per whole chromosome, so compartment_method=custardpy_juicer gives chrom); any other value of
-        # the recipe parameter, the assembly's preferred view. The compile resolves the recipe parameter first (_compile_query).
-        _, recipe, mapping = origin.split(":", 2)
-        fixed = dict(pair.split("=", 1) for pair in mapping.split(",") if "=" in pair)
-        if context.get(recipe) in fixed:
-            return fixed[context[recipe]], "query"
-        return parameter_default(library, dataset, name, {**spec, "default_from": "assembly.view"}, context)
-    if origin == "assembly.view":
-        from .library import module_at
-        domains = module_at(library.root / "domains.py")
-        identity = SimpleNamespace(facts={"reference": {"value": {"assembly": dataset.raw["assembly"]}}})
-        allowed = domains.compartment_views({"matrices": [identity]}, references=library.references)
-        return domains.preferred_compartment_view(allowed), "assembly"
-    if origin == "dataset.other_conditions":
-        reference = context.get("reference_condition", dataset.defaults.get("reference_condition"))
-        order = context.get("condition_order")
-        if order and not (context.get("confirmed_groups") or context.get("groups")):
-            # A caller who orders the conditions (a time course, a dose series) is asking about those: the default
-            # takes the conditions of the order and the reference, not every condition the registry holds (a caller
-            # who wants more gives conditions). Caller's groups bring their own selection (planning._off_order names
-            # what lies off the order there).
-            return [c for c in dict.fromkeys(order) if c != reference], "condition_order"
-        return [c for c in dataset.conditions if c != reference and not dataset.derived_only(c)], "data"
-    if origin == "dataset.factor_order":
-        # treatment factors compared with the control (not a series): the control first, then the conditions this run
-        # compares; an ordered-steps reader (trajectory_steps) takes them as an order and uses only its per-condition endpoints
-        reference = context.get("reference_condition", dataset.defaults.get("reference_condition"))
-        return [reference, *[c for c in context.get("conditions") or [] if c != reference]], "data"
-    if origin == "dataset.condition_times":
-        # Groups (caller's, else conditions) with their registered times; only groups
-        # whose members share one time take part, so untimed controls stay off the axis.
-        groups = context.get("confirmed_groups") or context.get("groups") or {
-            c: dataset.members(c) for c in [context.get("reference_condition"), *context.get("conditions", [])] if c}
-        return dataset.group_times(groups), "data"
-    if origin and origin.startswith("param:"):
-        # param:<name>: the value an earlier parameter resolved to (e.g. a fraction-of-full-effect reading's 100% end
-        # defaults to the reference condition); the earlier one is declared before it
-        return context.get(origin.split(":", 1)[1]), "query"
-    if origin == "dataset.paired_controls":
-        return paired_controls(dataset, context), "data"
-    if origin and origin.startswith("dataset.registered_features:"):
-        # dataset.registered_features:<role>: on exactly when some selected sample ships annotations of that role
-        # (files.features.tad / loop): the dataset's own TAD or loop annotations are listed beside what is called here,
-        # with the source, caller and resolution the registry gives; a dataset without any leaves the item out, no
-        # error.
-        role = origin.split(":", 1)[1]
-        samples = selected_samples(dataset, context)
-        return (["enabled"] if any(role in dataset.samples[s]["files"].get("features", {}) for s in samples) else []), "data"
-    if origin == "dataset.single_samples":
-        # the samples alone in their selected condition (the control too): split into halves, the difference of the
-        # halves is their own noise ruler (split_half, pair_contrast halves)
-        return [m[0] for m in selected_groups(dataset, context).values() if len(m) == 1], "data"
-    if origin == "dataset.library_qc":
-        # on by default exactly when the registry gives some sample alignment statistics or a batch
-        return (["enabled"] if dataset.library_qc() else []), "data"
-    if origin == "dataset.time_unit":
-        return (dataset.time_axis or {}).get("unit", ""), "data"
-    if origin == "dataset.finest_shared_resolution":
-        return min(dataset.options("shared_bin_sizes")), "data"
-    if origin and origin.startswith("dataset.finest_shared_resolution:"):
-        # dataset.finest_shared_resolution:<format>[,<format>]: the finest resolution every sample has in one of the
-        # listed formats (data/registry/FIELDS.md), for a family whose operators read only those (P(s) reads cooler:
-        # a 1 kb bin that only the .hic has would bind Juicer maps the decay operators refuse). A resolution an
-        # earlier format of MATRIX_FORMATS has is read from it, so a listed format later in the order counts only
-        # where no earlier unlisted one has it. Without any, the finest shared resolution (the compile then says
-        # which operator does not read the format).
-        shared = _shared_in_formats(dataset, origin.split(":", 1)[1])
-        return (shared[0] if shared else min(dataset.options("shared_bin_sizes"))), "data"
-    if origin and origin.startswith("dataset.shared_resolution_for_log_bins:"):
-        value, why = _logbin_resolution(dataset, spec, context, origin.split(":", 1)[1])
-        if basis is not None:
-            basis[name] = why
-        return value, "data"
-    if origin and origin.startswith("dataset.shared_resolution_near:"):
-        # A conventional scale (e.g. 100 kb for compartments, 1 kb for P(s)) mapped onto what the data has; with
-        # :<format>[,<format>] only the resolutions every sample has in those formats (as finest_shared_resolution).
-        target, _, kinds = origin.split(":", 1)[1].partition(":")
-        shared = _shared_in_formats(dataset, kinds) if kinds else []
-        return min(shared or dataset.options("shared_bin_sizes"), key=lambda r: (abs(r - int(target)), r)), "data"
-    if origin == "dataset.registered_loops":
-        # Switch on when every selected sample has its own registered loop calls (files.features.loop): the
-        # dataset's loops are used as they are, and calling loops again is the caller's explicit choice ([]).
-        samples = selected_samples(dataset, context)
-        registered = bool(samples) and all("loop" in dataset.samples[s]["files"].get("features", {}) for s in samples)
-        return (["enabled"] if registered else []), "data"
-    if origin and origin.startswith("dataset.matrix_format_choice:"):
-        return matrix_format_choice(dataset, name, origin, context), "data"
-    if origin == "dataset.hic_files":
-        # Switch on when every selected sample registers a .hic (files.hic): a step that runs a Juicer tool on the
-        # .hic (HiCCUPS loop calls) is the default there; a sample without one would need another tool, so one tool
-        # for every sample of a comparison means on only when all have it.
-        samples = selected_samples(dataset, context)
-        return (["enabled"] if samples and all("hic" in dataset.samples[s]["files"] for s in samples) else []), "data"
-    if origin == "loops.sample_calls":
-        # Each sample's own loops are taken unless the positions are fixed (anchor_sets) and taking them means calling
-        # every sample and every same-depth draw (no registered sample loops): with given positions, strength, per-loop
-        # change and any readout of a later condition are read there, and calling each sample was most of a loop run.
-        # anchor_sets is declared after this switch: the caller's value, else its default (the registered loop sets)
-        anchors = context["anchor_sets"] if "anchor_sets" in context else \
-            parameter_default(library, dataset, "anchor_sets", {"default_from": "external_sets.loop_set"}, context)[0]
-        fixed = bool(anchors)
-        # a call asking for a measure read from each sample's loops (params.measures) is asking for the calls
-        asked = set(context.get("measures") or []) & sample_loop_measures(library)
-        return (["enabled"] if not fixed or context.get("registered_sample_loops") or asked else []), "data"
-    if origin and origin.startswith("dataset.registered_boundaries"):
-        # dataset.registered_boundaries[:<bin parameter>:<windows parameter>]: on when every selected sample has the lab
-        # pipeline's boundary calls registered (files.boundaries) at that bin size for every window asked; they are
-        # used as they are, and calling boundaries again is the caller's explicit choice ([]).
-        bins, windows = boundary_scales(origin, context)
-        samples = selected_samples(dataset, context)
-        def has(sample):
-            calls = dataset.samples[sample]["files"].get("boundaries") or []
-            return all(any(str(b.get("resolution")) == str(size) and str(b.get("window")) == str(w) for b in calls)
-                       for size in bins for w in windows)
-        return (["enabled"] if samples and bins and windows and None not in bins + windows and all(map(has, samples))
-                else []), "data"
-    if origin == "external_sets.loop_set":
-        from .importing import ADAPTERS
-        return [name for name, record in dataset.external_sets.items()
-                if record.get("type", ADAPTERS.get(record.get("adapter"), [None])[0]) == "loop_set"], "data"
-    if origin == "external_sets.peak_set":
-        from .importing import ADAPTERS
-        conditions = {context.get("reference_condition"), *context.get("conditions", [])}
-        return [name for name, record in dataset.external_sets.items()
-                if record.get("type", ADAPTERS.get(record.get("adapter"), [None])[0]) == "peak_set"
-                and record.get("declare", {}).get("condition") in conditions], "data"
-    return None
-
-def sample_loop_measures(library):
-    """The measures read from each sample's own loops: those whose fragment the loop family includes under the switch
-    sample_loop_calls (registry measures/*.yaml, `fragment`)."""
-    from .library.load import _memo, parse_yaml
-    family = (library.root / "fragments" / "loop-family" / "fragment.yaml")
-    if not family.exists():
-        return set()
-    steps = _memo("yaml", family, lambda p: parse_yaml(p.read_text())).get("steps") or []
-    gated = {s["include"] for s in steps if "include" in s and "$sample_loop_calls" in json.dumps(s.get("when"))}
-    return {name for name, m in measure_registry(library).items() if m.get("fragment") in gated}
-
-
-class DefaultRefused(Exception):
-    """A derived default that has no value for this selection; the compile reports it at params.<name> with the hint."""
-
-    def __init__(self, what, hint, got=None):
-        super().__init__(what)
-        self.what, self.hint, self.got = what, hint, got
-
-
-FORMAT_WORDS = {"mcool": "cooler/mcool", "juicer_dense": "Juicer dense matrices", "hic": ".hic"}
-
-
-def matrix_format_choice(dataset, name, origin, context):
-    """dataset.matrix_format_choice:<bin parameter>:<format>=<value>,...: the value the format the selected samples' matrices
-    are read from at that bin size (dataset.matrix_format: the first of MATRIX_FORMATS a sample has there) maps to, when
-    every sample maps to one value: a parameter choosing between recipes that each read one format natively (one recipe
-    per format, one id each) follows the data. Samples that map to different values take the value of the key `mixed`
-    when the mapping has one (compartment_method: mixed=cooltools, the recipe that converts the other format, DESIGN
-    10.2 route 2; the plan's how.params row carries this rule and the receipt the conversions); without it they are
-    refused at plan time: one comparison is computed by one recipe, so the caller gives the parameter (or registers the
-    missing format). A sample with no mapped format at that bin size gives no value (the compile says which matrix is
-    missing)."""
-    _, bin_name, mapping = origin.split(":", 2)
-    choice = dict(pair.split("=", 1) for pair in mapping.split(",") if "=" in pair)
-    size = context.get(bin_name)
-    by_value = {}
-    for sample in selected_samples(dataset, context):
-        record = dataset.samples[sample]
-        if size is not None:
-            kind = matrix_format(record, size)
-        else:
-            have = sample_resolutions(record)
-            kind = next((k for k in MATRIX_FORMATS if have.get(k)), None)
-        if kind in choice:
-            by_value.setdefault(choice[kind], {}).setdefault(kind, []).append(sample)
-    if len(by_value) <= 1:
-        return next(iter(by_value), None)
-    if "mixed" in choice:
-        return choice["mixed"]
-    at = f" at {bin_name}={size}" if size is not None else ""
-    found = "; ".join(f"{', '.join(samples)} as {FORMAT_WORDS.get(kind, kind)} ({name}={value})"
-                      for value, kinds in by_value.items() for kind, samples in kinds.items())
-    raise DefaultRefused(
-        "selected samples need different recipes",
-        f"The selected samples are read from different matrix formats{at}: {found}. One comparison is computed by one "
-        f"recipe, so {name} has no default here. Give {name} explicitly: {' or '.join(by_value)} for every sample (a "
-        f"recipe whose operator does not read a sample's format converts it where a conversion is registered, e.g. a "
-        f".hic to a cooler; the compile names a sample it cannot read); or register the missing format for the other "
-        f"samples, or select samples of one format.", got=sorted(by_value))
-
-
-def boundary_scales(origin, context):
-    """(bin sizes, windows) the boundary calls of a plan are made at: the parameters dataset.registered_boundaries
-    names (:<bin parameter>:<windows parameter>), else the boundary and domain families' own bin sizes when the
-    template has them, else bin_size; windows (or a single window)."""
-    _, _, rest = origin.partition(":")
-    bin_name, _, windows_name = rest.partition(":")
-    names = [bin_name] if bin_name else ([n for n in ("boundary_bin_size", "domain_bin_size") if n in context] or ["bin_size"])
-    windows = context.get(windows_name or "windows", context.get("window"))
-    return [context.get(n) for n in names], (windows if isinstance(windows, list) else [windows])
+        params = step["params"]
+        spec = operator.for_params(params).spec
+        incoming = step["in"]
+        if not isinstance(incoming, dict):
+            incoming = dict(zip(spec["inputs"], incoming))
+        ref = (step.get("param_refs", {}).get("method") or "").removeprefix("$")
+        origin = declarations.get(ref, {}).get("default_from") or ""
+        if sources.get(ref) == "data" and origin.startswith("dataset.matrix_format_choice:"):
+            bound = [r for slot, binding in incoming.items()
+                     if "matrix" in slot_kinds(_slot(spec["inputs"].get(slot, {})).get("type", ""))
+                     for r in input_refs(binding) if r not in inputs or inputs[r]]
+            kinds = {formats.get(r) for r in bound}
+            choices = _format_choices(origin)
+            choices["cooler"] = choices.get("mcool")
+            if method := rules.apply("derived_matrix_method", {}, library, kinds=kinds, choices=choices,
+                                     method=params.get("method"))["value"]:
+                params["method"] = method
+                spec = operator.for_params(params).spec
+        for slot, output in spec["outputs"].items():
+            if kind := _slot(output).get("matrix_format"):
+                formats[f"{step['id']}.{slot}"] = kind
+                if len(spec["outputs"]) == 1:
+                    formats[step["id"]] = kind
+    return formats
 
 
 def _origin(value, origins):
@@ -599,378 +437,6 @@ def _dependency_order(steps, errors):
                        'got': [name for name, parents in dependencies.items() if parents]})
         return steps
     return result
-
-
-def _expand(library, query, base, errors, bind_parameter, default_parameter=None, prefix="", bindings=None, parameters=None, stack=(), exported=None, unbound=None, origins=None,
-            scope=(), bound=None, overrides=None, notes=None, labels=None, switched_off=None, drawn=None, empty=None,
-            scopes=None, read=None, measure_checks=None, later_copies=None, unapplied=None):
-    if default_parameter is None:
-        def default_parameter(name, spec, context, included=False):
-            if "default" in spec:
-                return spec["default"], "query"
-            if "default_from" in spec:
-                return "$" + name, "data"
-            return None
-    bindings = bindings or {}
-    parameters = parameters if parameters is not None else {k: "$" + k for k in query.get("parameters", {})}
-    origins = origins if origins is not None else {k: "$" + k for k in query.get("parameters", {})}
-    steps = []
-    exported = {} if exported is None else exported
-    unbound = {} if unbound is None else unbound
-    bound = bound or {}
-    notes = {} if notes is None else notes
-    labels = {} if labels is None else labels
-    switched_off = {} if switched_off is None else switched_off
-    # Each expanded include's parameter values, by its path of include aliases (blocks left out), one entry per
-    # instance (a block repeats it): what a delivers item's `alias.name` switch read this run.
-    scopes = {} if scopes is None else scopes
-    # Inputs of this level bound to nothing: name -> the include binding that made it empty (where, how).
-    empty = {} if empty is None else empty
-    # The top parameters a switch (`when`) or a sweep (`for_values`) of this expansion read, as "$name" origins
-    # (compile_query's unused_params: a parameter read only by switched-off steps is unused this run).
-    read = set() if read is None else read
-
-    def blocks(items):
-        for item in items:
-            if "steps" in item:
-                yield item
-                yield from blocks(item["steps"])
-    read.update(origins.get(r) for block in blocks(query["steps"]) for r in _refs(block.get("for_values", {})))
-    sweeps = {}
-
-    def ref(name):
-        return bindings.get(name, prefix + name)
-
-    # later_copies / unapplied: a swept parameter that does not apply to one named measure (measure_schema
-    # measures_not_applying): its own switch is off in the sweep's later copies, and its fragment reads the value as null
-    for original in expand_values(query["steps"], parameters, bind_parameter, sweeps, None if prefix else later_copies):
-        alias = original.get("as", original.get("id", "")).rsplit(".", 1)[-1]
-        chain = (*scope, *original.get("_scope", ()), ("include" if "include" in original else "step", alias))
-        here = {**bound, **original.get("_bound", {})}
-        if overrides is not None:
-            overrides["paths"].update(_override_paths(chain))
-        if "when" in original:
-            read.update(origins.get(r) for r in _refs(original["when"]))
-        on = lambda v, k, w: bind_parameter(replace_parameters(v, parameters), k, w)
-        if "when" in original and not _when(original["when"], on, "steps.when"):
-            if measure_checks and original.get("include") in measure_checks:
-                name = original["include"]
-                for output in library.queries[name]["outputs"]:
-                    switched_off[prefix + original["as"] + "." + output] = _off(original["when"], on, "steps.when")
-            continue
-        if "include" in original:
-            name = original["include"]
-            where = "steps." + prefix + original["as"]
-            if name not in library.queries or name in stack:
-                errors.append({"where": where + ".include", "what": "unknown or recursive query", "got": name})
-                continue
-            child = library.queries[name]
-            declared = child.get("parameters", {})
-            given = include_bindings(original, child, {**{k: "$" + k for k in parameters}, **original.get("_bound", {}),
-                                                       **original.get("_later", {})})
-            supplied = {k: e for k, (e, _) in given.items()}
-            how = {k: h for k, (_, h) in given.items()}
-            for param in (unapplied or {}).get(name, {}):
-                # only where the fragment says it takes null (its type lists it); elsewhere the first value labels it
-                kinds = (declared.get(param) or {}).get("type")
-                if param in declared and isinstance(kinds, list) and "null" in kinds:
-                    supplied[param], how[param] = None, "not applied"
-                    given[param] = (None, "not applied")
-            # Where each value comes from, for the delivered parameters table.
-            refs = {k: original.get("param_refs", {}).get(k, e) if h == "explicit" else
-                       original["_bound_from"][k] if k in original.get("_bound", {}) else "$" + k
-                    for k, (e, h) in given.items()}
-            for key, value in (overrides or {}).get("values", {}).items():
-                path, _, param = key.rpartition(".")
-                if path not in _override_paths(chain):
-                    continue
-                overrides["used"].add(key)
-                if param not in declared:
-                    errors.append({"where": "params." + key, "what": "unknown included parameter",
-                                   "hint": f"{name} (include alias {alias}) has no parameter {param}; parameters that can be changed: {', '.join(declared) or 'none'}."})
-                elif how.get(param) == "explicit" and not _refs(supplied[param]):
-                    errors.append({"where": "params." + key, "what": "fixed by the template",
-                                   "got": value, "fixed": supplied[param],
-                                   "hint": f"{param} is fixed to {json.dumps(supplied[param], ensure_ascii=False)} where {name} is included; "
-                                           "this is a reviewed choice of the template and the caller cannot change it; for another value, use another template or compose a flow."})
-                else:
-                    supplied[param], how[param], refs[param] = value, "caller", "$" + key
-                    overrides.setdefault("applied", []).append((key, param, value, name))
-            defaults = {k: default_parameter(k, spec, replace_parameters(supplied, parameters), included=True)
-                        for k, spec in declared.items() if k not in supplied}
-            # Included inputs come from bind, never from the child's select, so a parameter
-            # used only by those selects needs no value here.
-            missing = sorted(k for k, value in defaults.items() if value is None and k in _refs(child["steps"]))
-            extra = sorted((original.get("params") or {}).keys() - declared.keys())
-            if missing:
-                errors.append({"where": where + ".params", "what": "include parameters not bound", "missing": missing})
-            if extra:
-                errors.append({"where": where + ".params", "what": "unknown include parameters", "got": extra})
-            # `[]` binds an input that may be empty (count min 0) to nothing, on purpose.
-            # a list binds the input to several references together (the split halves beside the samples they come
-            # from, render.py halves); a for_each walking it becomes one step per reference (below)
-            # an include input takes the same {from, when} list as a step input: each item gives its references only
-            # while its switch is on (one fixed domain set from this source or that, by a switch)
-            def chosen(k, v):
-                if not (isinstance(v, list) and any(isinstance(x, dict) for x in v)):
-                    return v
-                kept = []
-                for x in v:
-                    if isinstance(x, dict):
-                        read.update(origins.get(r) for r in _refs(x.get("when", {})))
-                        if "when" in x and not _when(x["when"], on, where + ".bind." + k):
-                            continue
-                        x = x["from"]
-                    kept += x if isinstance(x, list) else [x]
-                return kept[0] if len(kept) == 1 else kept   # one live reference binds as a plain one
-            bind = {k: chosen(k, v) for k, v in original.get("bind", {}).items()}
-            child_bind = {k: [] if v == [] else [r for x in v for r in (lambda y: y if isinstance(y, list) else [y])(ref(x))]
-                          if isinstance(v, list) else ref(v) for k, v in bind.items()}
-            alias_path = prefix + original['as']
-            child_empty = {k: {"where": where + ".bind." + k, "how": f"include {alias_path} ({name}) binds {k} to []"}
-                           if v == [] or isinstance(v, list) else empty[v] for k, v in bind.items() if child_bind[k] == []}
-            # Declared order, not set order: slot order reaches engine-written records (and their ids).
-            for slot in [s for s in child["inputs"] if s not in original.get("bind", {})]:
-                if slot in query.get("inputs", {}) and slot_kinds(query["inputs"][slot]["type"]) <= slot_kinds(child["inputs"][slot]["type"]):
-                    child_bind[slot] = ref(slot)
-                    if child_bind[slot] == []:
-                        child_empty[slot] = empty[slot]
-                    continue
-                if "replaces" in child["inputs"][slot]:
-                    continue
-                # An input the module gained after this include was written would stay empty without a word.
-                errors.append(_unbound_input(prefix + original['as'], name, slot, _optional(child["inputs"][slot])))
-                if _optional(child["inputs"][slot]):
-                    child_bind[slot] = []  # one error, not another for every step reading it
-                    child_empty[slot] = {"where": where + ".bind." + slot, "how": f"include {alias_path} ({name}) does not bind {slot}"}
-            for slot in sorted(original.get("bind", {}).keys() - child["inputs"].keys()):  # B23: sorted, errors are user-visible
-                errors.append({"where": where + ".bind." + slot, "what": "unknown include input"})
-            notes[prefix + original["as"]] = {"include": name, "params": {k: how.get(k, "default") for k in declared}}
-            child_origins = {k: _origin(refs[k], origins) if k in supplied else
-                             ("@dataset" if defaults[k] is not None and defaults[k][1] in ("data", "dataset") else None)
-                             for k in child.get("parameters", {})}
-            child_params = {k: bind_parameter(replace_parameters(supplied[k], parameters) if k in supplied else defaults[k][0],
-                                             spec["type"], where + ".params." + k)
-                            if k in supplied or defaults[k] is not None else None
-                            for k, spec in child.get("parameters", {}).items()}
-            instances = scopes.setdefault(".".join(n for kind, n in chain if kind == "include"), [])
-            if child_params not in instances:
-                instances.append(child_params)
-            steps.extend(_expand(library, child, library.query_dir(name), errors, bind_parameter, default_parameter,
-                                 where.removeprefix("steps.") + ".",
-                                 child_bind,
-                                 child_params,
-                                 (*stack, name), exported=exported, unbound=unbound, origins=child_origins,
-                                 scope=chain, bound=here, overrides=overrides, notes=notes, labels=labels,
-                                 switched_off=switched_off, empty=child_empty, scopes=scopes, read=read,
-                                 measure_checks=measure_checks, unapplied=unapplied,
-                                 # An include that binds `seed` outside a sweep over seed (a seeded depth draw,
-                                 # e.g. seed: $depth_seed): its steps are on that draw. Inside a sweep the sweep
-                                 # value already names the draw, and reading the sweep from outside pools draws.
-                                 drawn=child_params["seed"] if "seed" in supplied and "seed" not in here else drawn))
-            child_prefix = where.removeprefix("steps.") + "."
-            for output, spec in child.get("outputs", {}).items():
-                child_bind_parameter = lambda v, k, w: bind_parameter(replace_parameters(v, child_params), k, w)
-                if "when" in spec:
-                    read.update(child_origins.get(r) for r in _refs(spec["when"]))
-                if "when" in spec and not _when(spec["when"], child_bind_parameter, where + ".outputs." + output):
-                    # A parent output taken from this one is recorded as not produced, naming the switch.
-                    switched_off[child_prefix + output] = [child_prefix + name for name in
-                                                           _off(spec["when"], child_bind_parameter, where + ".outputs." + output)]
-                    continue
-                exported[child_prefix + output] = [child_bind.get(spec["from"], child_prefix + spec["from"])]
-            continue
-        step = {k: v for k, v in original.items() if k not in ("_scope", "_bound", "_bound_from", "_later")}
-        step["id"] = prefix + step["id"]
-        # Identity labels from the expansion path: enclosing include aliases and block ids, sweep values.
-        labels[step["id"]] = {"scope": [n for _, n in chain[:-1]], "bound": here,
-                              **({"drawn": drawn} if drawn is not None else {})}
-        incoming = step.get("in", [])
-
-        def switched(k, v):
-            """A {from, when} binding gives its references only while its switch is on; in a list each
-            item has its own switch."""
-            if isinstance(v, list) and any(isinstance(item, dict) for item in v):
-                picked = [switched(k, item) for item in v]
-                return [r for item in picked for r in (item if isinstance(item, list) else [item])]
-            if isinstance(v, dict) and 'when' in v:
-                kept = {key: x for key, x in v.items() if key != 'when'}
-                return (kept if len(kept) > 1 else v['from']) if _when(v['when'], lambda value, kind, where: bind_parameter(
-                    replace_parameters(value, parameters), kind, where), 'steps.' + step['id'] + '.in.' + k) else []
-            return v
-        if isinstance(incoming, dict):
-            incoming = {k: switched(k, v) for k, v in incoming.items()}
-
-        def live(v):
-            """A sweep copy whose include was switched off (a measure built in the first copy only) exports
-            nothing: its references leave a list that still has others."""
-            if isinstance(v, dict) and isinstance(v.get("from"), list):
-                return {**v, "from": live(v["from"])}
-            if isinstance(v, list) and any(isinstance(r, str) and r in switched_off for r in v):
-                return [r for r in v if not (isinstance(r, str) and r in switched_off)] or v
-            return v
-        if isinstance(incoming, dict) and switched_off:
-            incoming = {k: live(v) for k, v in incoming.items()}
-        # for_each takes the same {from, when} list as an input, so one step can walk this input or that by a switch
-        # (the PC1 step: every compared sample, or the samples the lab standard names)
-        each = step.get("for_each")
-        if isinstance(each, list) and any(isinstance(item, dict) for item in each):
-            picked = switched("for_each", each)
-            step["for_each"] = picked[0] if len(picked) == 1 else (picked or None)
-        if prefix and any(value == [] for value in bindings.values()) and step.get("operator") in library.operators:
-            slots = library.operators[step["operator"]].spec["inputs"]
-            for slot, value in incoming.items() if isinstance(incoming, dict) else zip(slots, incoming):
-                missing = [name for name in input_refs(value) if bindings.get(name) == []]
-                if missing and slot in slots:
-                    count_errors = []
-                    _count(0, _slot(slots[slot]), "", count_errors)
-                    if count_errors:
-                        unbound[step['id'], slot] = [_empty_needed(empty[name], step['id'], slot) for name in missing]
-        step["in"] = ({k: map_binding(v, ref) for k, v in incoming.items()} if isinstance(incoming, dict)
-                      else [map_binding(v, ref) for v in incoming])
-        step["for_each"] = ref(step["for_each"]) if step.get("for_each") else None
-        if "passthrough_single" in step:
-            single = ref(step.pop("passthrough_single"))
-            # An input bound to nothing passes nothing through: the step stays and its count check reports it.
-            if single != []:
-                step["passthrough_single"] = single
-        raw = step.get("params", {})
-        unknown = _refs(raw) - parameters.keys()
-        for name in sorted(unknown):
-            errors.append({"where": "steps." + step["id"] + ".params." + name,
-                           "what": "undefined query parameter"})
-        step["params"] = replace_parameters(raw, parameters)
-        # Where each value comes from, for the delivered parameters table (not part of reuse keys).
-        refs = {**step.get("param_refs", {}), **{k: v for k, v in raw.items() if isinstance(v, str) and v.startswith("$")}}
-        step["param_refs"] = {k: _origin(v, origins) for k, v in refs.items()}
-        for key, value in (overrides or {}).get("values", {}).items():
-            path, _, param = key.rpartition(".")
-            if path not in _override_paths(chain):
-                continue
-            overrides["used"].add(key)
-            operator = library.operators.get(step.get("operator"))
-            # the parameters of the method this step runs (an operator with methods), not only the default method's;
-            # a method given as a template parameter is read from the request's values
-            method = step["params"].get("method")
-            if isinstance(method, str) and method.startswith("$"):
-                method = overrides.get("query_values", {}).get(method[1:], method)
-            declared = (operator.for_params({"method": method}).spec.get("params", {}) if operator
-                        else step.get("parameters", {}))
-            if param not in declared:
-                errors.append({"where": "params." + key, "what": "unknown step parameter",
-                               "hint": f"step {step['id']} has no parameter {param}; parameters that can be changed: {', '.join(declared) or 'none'}."})
-            elif (owned := overrides.get("owned", {}).get((step.get("operator"), param))) and value != owned[2].get("default"):
-                from .measure_schema import refusal
-                errors.append({"where": "params." + key, "what": f"{owned[0].replace('_', ' ')} by the measure {owned[1]}",
-                               "got": value, "hint": refusal(f"{step.get('operator')}.{param}", owned[0], owned[1],
-                                                             owned[2], library.root)})
-            elif param in raw and not _refs(raw[param]):
-                errors.append({"where": "params." + key, "what": "fixed by the template", "got": value, "fixed": raw[param],
-                               "hint": f"{param} of step {step['id']} is fixed to {json.dumps(raw[param], ensure_ascii=False)}; "
-                                       "this is a reviewed choice of the template and the caller cannot change it; for another value, use another template or compose a flow."})
-            else:
-                step["params"][param] = value
-                step["param_refs"][param] = "$" + key
-                overrides.setdefault("applied", []).append((key, param, value, query.get("name")))
-        if "script" in step:
-            step["script"] = str((Path(base) / step["script"]).resolve())
-        steps.append(step)
-    exported.update({prefix + name: [ref(v) for v in refs] for name, refs in sweeps.items()})
-    if not prefix and overrides is not None:
-        for key in sorted(overrides["values"].keys() - overrides["used"]):
-            errors.append({"where": "params." + key, "what": "unknown include alias or step",
-                           "hint": f"{key.rpartition('.')[0]} matches no include as or step id (aliases under a switch that is off or an empty sweep are not expanded); "
-                                   f"available: {', '.join(sorted(overrides['paths']))}."})
-    if not prefix:
-        # Resolve aliases only after all includes and sweeps have been expanded.
-        # Explicit internal output paths retain their original meaning.
-        step_names = {step["id"] for step in steps}
-
-        def off(name, visiting=()):
-            if name in switched_off:
-                return switched_off[name]
-            if name in visiting or name not in exported or not exported[name]:
-                return []
-            reasons = [off(ref, (*visiting, name)) for ref in exported[name] if isinstance(ref, str)]
-            return list(dict.fromkeys(reason for rs in reasons for reason in rs)) if reasons and all(reasons) else []
-
-        if measure_checks:
-            for name in exported:
-                reasons = off(name)
-                if reasons:
-                    switched_off[name] = reasons
-
-        def resolve(name, visiting=()):
-            if isinstance(name, list):
-                return [ref for item in name for ref in resolve(item, visiting)]
-            if name not in exported or exported[name] == [name] or name.rpartition(".")[0] in step_names:
-                return [name]
-            if name in visiting:
-                errors.append({'where': 'steps', 'what': 'cyclic output aliases', 'got': [*visiting, name]})
-                return []
-            return [ref for item in exported[name] for ref in resolve(item, (*visiting, name))]
-
-        # A step whose for_each walks several references (an output gathered from a sweep, e.g. the two split
-        # halves of halves_draw) is one step per reference, `<id>.e<i>`; a reference to it reads every copy.
-        copies = {}
-
-        def respell(ref):
-            head, _, tail = ref.rpartition(".")
-            if ref in copies:
-                return copies[ref]
-            return [f"{c}.{tail}" for c in copies[head]] if head in copies else [ref]
-
-        def binding(value):
-            if isinstance(value, dict):
-                return {**value, "from": binding(value["from"])}
-            refs = [r for ref in resolve(value) for r in respell(ref)]
-            return refs if isinstance(value, list) or len(refs) != 1 else refs[0]
-
-        # Resolve include/sweep aliases before ordering, then expand foreach copies
-        # in dependency order so consumers can resolve every producer's copies.
-        for step in steps:
-            incoming = step['in']
-            step['in'] = ({k: binding(v) for k, v in incoming.items()} if isinstance(incoming, dict)
-                          else [binding(v) for v in incoming])
-        steps[:] = _dependency_order(steps, errors)
-        walked = []
-        for step in steps:
-            incoming = step["in"]
-            step["in"] = ({k: binding(v) for k, v in incoming.items()} if isinstance(incoming, dict)
-                          else [binding(v) for v in incoming])
-            for key in ("for_each", "passthrough_single"):
-                if step.get(key):
-                    step[key] = binding(step[key])
-            each = step.get("for_each")
-            if not (isinstance(each, list) and len(each) > 1):
-                walked.append(step)
-                continue
-            copies[step["id"]] = []
-            for i, item in enumerate(each):
-                copy = deepcopy(step)
-                copy["id"] = f"{step['id']}.e{i}"
-                copy["for_each"] = item
-                if isinstance(copy["in"], dict):
-                    copy["in"] = {k: item if v == each else v for k, v in copy["in"].items()}
-                labels[copy["id"]] = labels[step["id"]]
-                copies[step["id"]].append(copy["id"])
-                walked.append(copy)
-        steps[:] = walked
-        step_names = {step["id"] for step in steps}
-        exported.update({name: [r for ref in resolve(name) for r in respell(ref)] for name in exported})
-        # A step outside a seeded draw that reads what one made (directly or through earlier steps) is on that
-        # draw too. Reading the output of a sweep over seed from outside the sweep is not: that pools the draws.
-        for step in steps:
-            own = labels[step["id"]]
-            if "seed" in own["bound"] or "drawn" in own:
-                continue
-            for name in (r for v in (step["in"].values() if isinstance(step["in"], dict) else step["in"])
-                         for r in input_refs(v)):
-                seed = labels.get(name if name in step_names else name.rpartition(".")[0], {}).get("drawn")
-                if seed is not None:
-                    labels[step["id"]] = {**own, "drawn": seed}
-                    break
-    return steps
 
 
 def _reuse_inputs(steps):
@@ -1022,6 +488,110 @@ def _by_content(value):
     return value
 
 
+def pooled_maps(dataset, store, ids):
+    """(the maps a reference pool merges, {merged map: [the maps it stands for]}). A registered merged map
+    (map_kind: merged) already holds the reads of the maps it was merged from; pooling it with them counts those reads
+    twice. So the pool takes the merged map in place of its sources: the samples its merged_from names, or, when the
+    registry does not say, the other maps of its condition in the selection that are not merged maps themselves. The
+    merged map is the condition's map the data's producers pooled (Nakato 2023 called its fixed reference on the merged
+    control, as the registered TAD sets on it record), and the DRF standard takes the same map as its reference
+    (standard_from_grouping). A caller who wants the replicates pooled instead leaves the merged map out
+    (exclude_samples). Without a merged map, or when it stands for none of the others, nothing changes."""
+    # the contract's lineage: the six fields for every format (an object carries map_kind and merged_from as facts on
+    # the .hic path only, so the registry's record completes it)
+    ones = {i: contract.of(store, i, dataset) for i in ids}
+    condition = lambda i: (dataset.samples.get(ones[i].sample) or {}).get("condition")
+    merged = [i for i in ids if ones[i].is_merged()]
+    left, apart = set(), {}
+    for m in merged:
+        sources = ones[m].merged_from()
+        for i in ids:
+            if i in merged or i in left:
+                continue
+            if (ones[i].sample in sources) if sources else (condition(i) == condition(m)):
+                left.add(i)
+                apart.setdefault(ones[m].sample, []).append(ones[i].sample)
+    return [i for i in ids if i not in left], apart
+
+
+def pool_lines(rows):
+    """The plan-page lines for how.pools: which maps a reference pool merges and which it leaves to a merged map."""
+    lines = []
+    for row in rows or []:
+        for merged, sources in row["merged_maps"].items():
+            lines.append(f"Reference pool ({row['input']}): {', '.join(row['pooled'])}. The registered merged map "
+                         f"{merged} stands for the maps it was merged from ({', '.join(sources)}), which are not pooled "
+                         f"again (that would count the same reads twice). To pool those maps instead, give "
+                         f"exclude_samples=[\"{merged}\"] (that leaves it out of the whole analysis).")
+    return lines
+
+
+MAP_UNITS = ("merged", "replicates")
+
+
+def map_units(dataset, store, slot, select, values, ids, named=None):
+    """(the maps an input measures, how.map_units row or None). A selection for one measurement never holds both a
+    registered merged map (map_kind: merged) and the maps it was merged from (merged_from, else the other single maps of
+    its condition in the selection, as pooled_maps finds them): holding both counts the same reads twice. The input
+    declares which one its measure needs with `maps` in its select: `merged` (one map per condition or factor: the
+    merged map is taken in place of its sources) or `replicates` (replicate statistics: the sources are taken, the merged
+    map is left out), or a mapping {by: $param, <value>: merged | replicates} when a parameter of the measure decides
+    (classification_mode: paper -> merged, replicate_vote -> replicates). A caller who names the samples (samples,
+    groups, confirmed_groups: `named`, from the parameters' sources; without it, any of them given) is honoured as
+    given, and so is an input that declares nothing; the row says the selection holds both, for the plan page (fix
+    lead 2026-11-21, coverage wave Q07 and Q04)."""
+    _, apart = pooled_maps(dataset, store, ids)
+    if not apart:
+        return ids, None
+    unit = replace_parameters(select.get("maps"), values)
+    if isinstance(unit, dict):
+        unit = unit.get(str(unit.get("by")))
+    if unit is not None and unit not in MAP_UNITS:
+        raise ValueError(f"maps must be one of {', '.join(MAP_UNITS)} (or a mapping by a parameter to them); got {unit!r}")
+    explicit = named if named is not None else (
+        "samples" in select or bool(values.get("confirmed_groups") or values.get("groups")))
+    sample = lambda i: (store.get(i).get("facts", {}).get("sample") or {}).get("value")
+    sources = {s for names in apart.values() for s in names}
+    row = {"input": slot, "unit": None if explicit else unit, "merged_maps": apart, **({"named": True} if explicit else {})}
+    if explicit or unit is None:
+        return ids, row
+    drop = sources if unit == "merged" else set(apart)
+    return [i for i in ids if sample(i) not in drop], dict(row, left_out=sorted(drop))
+
+
+def unit_lines(rows):
+    """The plan-page lines for how.map_units: which maps an input measures when a merged map and its sources are both
+    registered; inputs with the same choice share one line."""
+    said = {}
+    for row in rows or []:
+        for merged, sources in row["merged_maps"].items():
+            said.setdefault((row.get("unit"), bool(row.get("named")), merged, tuple(sources)), []).append(row["input"])
+    lines = []
+    for (unit, named, merged, sources), slots in said.items():
+        where, maps = ", ".join(slots), ", ".join(sources)
+        if unit == "merged":
+            lines.append(f"Maps measured ({where}): the registered merged map {merged} in place of the maps it was merged "
+                         f"from ({maps}): this measure reads one map per condition, and holding both would count the same "
+                         f"reads twice.")
+        elif unit == "replicates":
+            lines.append(f"Maps measured ({where}): the replicates {maps}, without their registered merged map {merged}: "
+                         f"this measure reads replicate statistics, and holding both would count the same reads twice.")
+        else:
+            lines.append(f"Maps measured ({where}) hold the registered merged map {merged} together with the maps it was "
+                         f"merged from ({maps}), as {'the call named them' if named else 'the template selects them'}; a "
+                         f"measure that pools or compares them counts the same reads twice. To keep one side, give "
+                         f"exclude_samples.")
+    return lines
+
+
+def _unused_name(name, taken):
+    out, n = name, 1
+    while out in taken:
+        n += 1
+        out = f"{name}{n}"
+    return out
+
+
 def _key_params(library, step):
     """A step's parameters as its reuse key takes them. The parameter `method` of an operator with methods is left
     out at its default, so an operator that gains methods keeps the keys of its default path (its version already
@@ -1032,21 +602,52 @@ def _key_params(library, step):
     return step["params"]
 
 
+def _job_spelled(library, store, step, inputs):
+    """The step with its params as this job's inputs spell the chromosomes (executor.job_params): the job computes with
+    those names, so its key holds them too. A step's chroms follow the spelling of the plan's first matrix, which
+    changes with the selection when the maps spell chr1 and 1 differently (Q07: a pool of Control_merged alone spelled
+    the step's chroms 1..22, and the 26 insulation jobs on chr-spelled maps, the same computations, missed reuse)."""
+    if "spec" not in step:
+        return step
+    from .executor import job_params
+    params = job_params(library, store, step, inputs)
+    return step if params is step["params"] else dict(step, params=params)
+
+
+def short_digest(value):
+    """Twelve hex digits of the content hash of a value (what a `key_parts` entry holds); a digest string is cut as it is."""
+    text = value if isinstance(value, str) and value.startswith("sha256:") else sha256_json(value)
+    return text.removeprefix("sha256:")[:12]
+
+
 def reuse_key(library, store, step, inputs):
-    """The executor can use this same key once its input objects are registered."""
+    """The key alone (`reuse_key_parts` returns it with the digests of its components)."""
+    return reuse_key_parts(library, store, step, inputs)[0]
+
+
+def reuse_key_parts(library, store, step, inputs):
+    """The executor can use this same key once its input objects are registered. A fact a step lists in `reads_facts` is hashed by
+    content; `external_set` and `quality` are not facts of the object but what the executor hands the step (the name the object
+    was declared under; what the step's quality requirements say of its units, hicagent.quality.object_record)."""
+    from .quality import object_record as quality_record
     content, assemblies, axes = {}, set(), set()
+    file_records = step.get("input_file_records", {})
     for slot, ids in inputs.items():
         content[slot] = []
         for object_id in ids:
             identity = store.get(object_id)
             facts = identity.get("facts", {})
+            records = file_records.get(object_id, {})
             reference = facts.get("reference", {}).get("value", {})
             if reference.get("assembly"):
                 assemblies.add(reference["assembly"])
                 axes.add((reference["assembly"], facts.get("binning", {}).get("value", {}).get("bin_size")))
             entry = {"hash": identity["content"]["hash"],
                      "internal": store.resolve(object_id).internal,
-                     "facts": {name: _by_content(facts.get(name, {}).get("value"))
+                     "facts": {name: (identity.get("provenance", {}).get("external_set") if name == "external_set"
+                                      else quality_record(library, store, object_id, step["params"].get("requirements") or [])
+                                      if name == "quality"
+                                      else _by_content(records.get(name, facts.get(name, {}).get("value"))))
                                for name in step["spec"].get("reads_facts", {}).get(slot, [])}}
             files = identity["content"].get("files", [])
             if len(files) > 1:
@@ -1055,16 +656,19 @@ def reuse_key(library, store, step, inputs):
                 # same key and a step run on the second reuses its run on the first. Single-file keys are unchanged.
                 entry["primary"] = files[0]["path"]
             content[slot].append(entry)
-    key = {"operator": step.get("operator", "script"), "version": step["version"],
+    key = {"operator": step.get("operator", "script"), "code": step["code"], "runtime": step["runtime"],
            "execution": step["execution"] if "execution" in step else
-           step_execution_identity(Config(), library, step["spec"].get("environment")),
-           "inputs": content, "params": _key_params(library, step),
+           step_execution_identity(Config(), library, step["spec"].get("environment"),
+                                   cuda=step["spec"].get("execution", {}).get("cuda", False)),
+           "inputs": content, "params": _key_params(library, _job_spelled(library, store, step, inputs)),
            "references": {a: sha256_json(library.references[a]["content"]) for a in sorted(assemblies)
                           if a in library.references}}
-    calculated = reference_gc.requested(step["spec"], step["params"], library.references, axes)
-    if calculated:
-        key["computed_gc"] = {assembly: [reference_gc.track_identity(library.references[assembly], size) for size in sizes]
-                              for assembly, sizes in calculated.items()}
+    for track, assembly, size in reference_gc.requested(step["spec"], step["params"], library.references, axes):
+        identities = key.setdefault(f"computed_{track}", {}).setdefault(assembly, [])
+        identities.append(reference_gc.track_identity(library.references[assembly], size, track))
+    if files := step.get("reference_files", {}):
+        key["reference_files"] = {assembly: [r["sha256"] for r in files[assembly]]
+                                  for assembly in sorted(assemblies & files.keys())}
     if "operator" not in step:
         # A script's output identity (e.g. reference: inherit) is declared in the query, not the file.
         key["outputs"] = step["spec"].get("outputs")
@@ -1072,7 +676,12 @@ def reuse_key(library, store, step, inputs):
             # Multi-output scripts preserve the reserved result/ delivery tree.
             # Recompute old flattened bundles while retaining scientific inputs.
             key["script_bundle_layout"] = 2
-    return sha256_json(key)
+    # one short digest per component: a diff of two keys names the component that moved (the plan step and the receipt row
+    # of a job carry them as `key_parts`). Whatever the key hashes besides the five named ones is the reference part.
+    named = ("code", "runtime", "execution", "params", "inputs")
+    parts = {name: short_digest(key[name]) for name in named}
+    parts["references"] = short_digest({k: v for k, v in key.items() if k not in (*named, "operator")})
+    return sha256_json(key), parts
 
 
 def _step_outputs(library, step):
@@ -1082,6 +691,54 @@ def _step_outputs(library, step):
             return {}
         return dict(operator_of(library, step).spec.get("outputs") or {})
     return {k: _slot(v) for k, v in (step.get("outputs") or {}).items()}
+
+
+def _typed_step_bindings(library, steps, values):
+    """Resolve a bare reference to a unique compatible port when the whole bundle cannot bind."""
+    specs = {}
+    for step in steps:
+        operator = library.operators.get(step.get("operator"))
+        if operator:
+            spec = operator.for_params(replace_parameters(step["params"], values)).spec
+        elif "operator" in step:
+            continue
+        else:
+            spec = step
+        specs[step["id"]] = spec
+    bundles = {sid: {port: slot_kinds(_slot(out)["type"]) for port, out in spec["outputs"].items()}
+               for sid, spec in specs.items() if len(spec.get("outputs", {})) > 1}
+
+    def resolve(ref, kind):
+        ports = bundles.get(ref)
+        if ports:
+            accepted = slot_kinds(kind)
+            if set().union(*ports.values()) <= accepted:
+                return ref
+            compatible = [port for port, kinds in ports.items() if kinds <= accepted]
+            if len(compatible) == 1:
+                return f"{ref}.{compatible[0]}"
+        return ref
+
+    for step in steps:
+        slots = specs.get(step["id"], {}).get("inputs", {})
+        incoming = step["in"]
+        items = incoming.items() if isinstance(incoming, dict) else zip(slots, incoming)
+        each = step["for_each"]
+        walking = set()
+        for index, (slot, binding) in enumerate(items):
+            if slot not in slots:
+                continue
+            kind = _slot(slots[slot])["type"]
+            resolved = map_binding(binding, lambda ref: resolve(ref, kind))
+            if each in input_refs(binding) and not matched(binding):
+                walking.add(resolve(each, kind))
+            if isinstance(incoming, dict):
+                incoming[slot] = resolved
+            else:
+                incoming[index] = resolved
+        if len(walking) == 1:
+            step["for_each"] = walking.pop()
+    return resolve
 
 
 def replaced_output(library, steps, exported, name):
@@ -1126,10 +783,21 @@ def select_with_earlier(dataset, store, spec, values, earlier):
     return list(dict.fromkeys(earlier[n] if n in earlier else chosen[n] for n in flat))
 
 
+def reference_of(params):
+    """The plan's reference condition: `reference_condition`, else the one value every family's renamed
+    `<family>_reference_condition` holds (a composed plan carries it under the family's name, and the plain name
+    alone read None: the controls were then left out of the selected groups and every registered paired control
+    was called "not selected"); None when there is none or the families disagree."""
+    if params.get("reference_condition"):
+        return params["reference_condition"]
+    named = {v for k, v in params.items() if k.endswith("_reference_condition") and isinstance(v, str) and v}
+    return next(iter(named)) if len(named) == 1 else None
+
+
 def selected_groups(dataset, params):
     """{condition: samples} this compile selects: the caller's groups for the reference and compared conditions,
     else the registered members of those conditions (all conditions when none is named), minus exclude_samples."""
-    conditions = list(dict.fromkeys([params.get("reference_condition"), *(params.get("conditions") or [])]))
+    conditions = list(dict.fromkeys([reference_of(params), *(params.get("conditions") or [])]))
     declared = params.get("confirmed_groups") or params.get("groups")
     excluded = set(params.get("exclude_samples") or [])
     if declared and all(c in declared for c in conditions if c):
@@ -1165,18 +833,19 @@ def precondition_fix(kind, need, dataset, values):
     return PRECONDITION_FIX[kind].format(n=need, which="this dataset: " + ", ".join(enough))
 
 
-def unused_parameters(declarations, values, sources, steps, read):
+def unused_parameters(declarations, values, sources, steps, read, library=None):
     """{parameter: why} for the template parameters this plan does not read: no live step takes its value
     (param_refs), and no used input select, evaluated switch or sweep reads it (read: "$name" origins). Every
     declared parameter is read somewhere in the template (tests/core/engine/test_parameter_checks.py), so one unused here sits
     under a switch or branch this run left off, or feeds a step a provided object replaced."""
-    from .param_use import ENGINE_READ, default_reads
+    from .param_use import ENGINE_READ
+    from .planner import rules
     origins = set(read) | {o for step in steps for o in step.get("param_refs", {}).values()}
     used = {o[1:] for o in origins if isinstance(o, str) and o.startswith("$")} | ENGINE_READ
     for name in list(used & declarations.keys()):
         spec = declarations[name]
         if sources.get(name) not in ("caller", "confirmed_groups"):
-            used |= default_reads(spec)
+            used |= rules.all_reads_for(spec, library)
         if spec.get("requires") and values.get(name):
             used |= _refs(spec["requires"])
     return {name: "no step under the switches and branches of this run reads it" for name in declarations if name in values and name not in used}
@@ -1236,7 +905,34 @@ def unresolved_position_sets(steps, inputs, store):
     return errors
 
 
-def caller_errors(errors, steps, declarations, supplied, conditions=()):
+def step_owners(steps, query):
+    """{step id: [the measures whose outputs it feeds]} from the template's measure_outputs and its declared outputs."""
+    by_id = {step["id"]: step for step in steps}
+    declared = query.get("outputs") or {}
+    out = {}
+    for measure, names in (query.get("measure_outputs") or {}).items():
+        refs = []
+        for name in names:
+            source = declared.get(name, {}).get("from") if isinstance(declared.get(name), dict) else None
+            refs += source if isinstance(source, list) else [source] if source else []
+        for sid in sorted(closure(by_id, refs)):
+            out.setdefault(sid, []).append(measure)
+    return out
+
+
+_STEP_PATH = re.compile(r"steps\.[\w.\-\[\]]*[\w\]]")
+
+
+def _owner_of(path, owners, fallback):
+    """The measure(s) that own the step a `steps.<id>[.<port path>]` location names, said as one name."""
+    parts = path.removeprefix("steps.").split(".")
+    for n in range(len(parts), 0, -1):
+        if found := owners.get(".".join(parts[:n])):
+            return " / ".join(found)
+    return fallback
+
+
+def caller_errors(errors, steps, declarations, supplied, conditions=(), owners=None, asked=()):
     """Errors named by the parameter the caller can give, not by the internal step path it reached.
 
     A step parameter whose value comes from a top query parameter (its param_refs origin "$name") is reported
@@ -1245,15 +941,32 @@ def caller_errors(errors, steps, declarations, supplied, conditions=()):
     several steps (the full and the same-depth branch) is reported once. A value left unset reads "required
     parameter not given" and says what to give. Errors that follow from another one are dropped then: an
     "undefined query parameter" for a name the template binds itself (a sweep variable such as seed) after an
-    error on a caller parameter, and a step input's object count after an error on the caller's inputs."""
+    error on a caller parameter, and a step input's object count after an error on the caller's inputs.
+
+    No page names an internal step path (`steps.<…>`): a value no call parameter binds that is missing reads as a library
+    defect of the measure that owns the step (`owners`: {step id: [measures]}; `asked`: the call's measures, the fallback
+    owner), and any other error at a step is said at its measure, the step path taken out of its text."""
     by_id = {step["id"]: step for step in steps}
+    owners = owners or {}
+    fallback = asked[0] if len(asked) == 1 else "this plan"
     out, seen = [], {}
     for error in errors:
         where = error.get("where", "")
         head, _, param = where.rpartition(".params.")
         step = by_id.get(head.removeprefix("steps.")) if head.startswith("steps.") else None
         origin = (step or {}).get("param_refs", {}).get(param)
-        if step and isinstance(origin, str) and origin.startswith("$") and origin[1:] in declarations:
+        if not step and not origin and head.startswith("steps.") and param:
+            # an include of a template inside another (not a compiled step): the caller's parameter that carries this value is
+            # the declared one of that name or, renamed beside another family (integration_reference_condition), the one that
+            # reads the same dataset key (dataset_key) under the prefix of the include's family
+            first = head.removeprefix("steps.").split(".")[0]
+            named = [d for d, spec in declarations.items() if d == param or (isinstance(spec, dict) and spec.get("dataset_key") == param)]
+            named = [d for d in named if d == param or (d.endswith("_" + param) and first.startswith(d[:-len(param) - 1]))] or (
+                [d for d in named if d == param] or (named if len(named) == 1 else []))
+            if len(named) == 1 and error.get("what") in ("wrong parameter type", "required parameter not given") \
+                    and error.get("got", 0) is None:
+                origin = "$" + named[0]
+        if (step or origin) and isinstance(origin, str) and origin.startswith("$") and origin[1:] in declarations:
             name = origin[1:]
             kind = declarations[name].get("type") if isinstance(declarations[name], dict) else None
             error = dict(error, where="params." + name, **({"expected": kind} if "expected" in error and kind else {}))
@@ -1265,6 +978,12 @@ def caller_errors(errors, steps, declarations, supplied, conditions=()):
                         else next((k for k in kinds if k and k != "null"), "a value"))
                 error.update(what="required parameter not given",
                              hint=f"give params.{name}: {what}; the switches given need it.")
+                if name == CONTROL:
+                    # the one form for a missing control (silent_measures says the same for a skipped measure)
+                    error.update(options=list(conditions), hint=(
+                        f"{CONTROL} is needed (this dataset has no default): a step of this plan compares each condition "
+                        f"with the control. Choose one of {list(conditions)!r} (not guessed from the names)."))
+                    error.pop("expected", None)
                 error.pop("got_type", None)
         key = (error["where"], error.get("what"), json.dumps(error.get("got"), sort_keys=True, default=str))
         if key not in seen:
@@ -1278,7 +997,61 @@ def caller_errors(errors, steps, declarations, supplied, conditions=()):
     if any(e["where"].startswith("inputs.") for e in out):
         out = [e for e in out if not (e["where"].startswith("steps.") and ".in." in e["where"]
                                       and e.get("what") == "wrong object count")]
-    return out
+    named = {e["where"] for e in out if e["where"].startswith("measures.")}
+    final, said = [], set()
+    for error in out:
+        internal = bool(asked or owners)      # a hand-written flow's own step ids are the caller's, said as they are
+        folds = [f"measures.{m}" for m in _owner_of(error["where"], owners, fallback).split(" / ")
+                 if f"measures.{m}" in named] if internal and error["where"].startswith("steps.") else []
+        if folds:
+            # the measure's own line says it: this one stays on the receipt and off the page, and the receipt says it at the
+            # measure too (F1 item 5: no internal step path in a where, folded or not)
+            error = {**_at_measure(error, owners, fallback), "folded_into": folds[0]}
+        elif internal and error["where"].startswith("steps."):
+            error = _at_measure(error, owners, fallback)
+        elif internal and "steps." in json.dumps(error, default=str):
+            error = _scrub_paths(error, by_id, declarations, owners, fallback)      # a hint that names a step path
+        key = json.dumps(error, sort_keys=True, default=str)
+        if key not in said:
+            said.add(key)
+            final.append(error)
+    return final
+
+
+def _scrub_paths(error, by_id, declarations, owners, fallback):
+    """An error at a caller parameter or an input whose text names an internal step path: a `steps.<id>.params.<p>` is said as
+    the call parameter that binds it (the step's param_refs), any other path as the measure that owns the step."""
+    def one(match):
+        path = match.group(0)
+        head, _, param = path.rpartition(".params.")
+        origin = (by_id.get(head.removeprefix("steps.")) or {}).get("param_refs", {}).get(param)
+        if isinstance(origin, str) and origin.startswith("$") and origin[1:] in declarations:
+            return "params." + origin[1:]
+        return _owner_of(path, owners, fallback)
+
+    def scrub(value):
+        return (_STEP_PATH.sub(one, value) if isinstance(value, str) else
+                [scrub(v) for v in value] if isinstance(value, list) else
+                {k: scrub(v) for k, v in value.items()} if isinstance(value, dict) else value)
+    return {k: scrub(v) for k, v in error.items()}
+
+
+def _at_measure(error, owners, fallback):
+    """An error at a step, said at the measure that owns the step (no internal step path). A missing value of a step parameter
+    that no call parameter binds is a defect of the library, said so with the way out; any other error keeps its fields with the
+    step path replaced by the measure's name."""
+    where = error["where"]
+    measure = _owner_of(where, owners, fallback)
+    _, _, param = where.rpartition(".params.")
+    if param and error.get("got", 0) is None:
+        return {"where": measure,
+                "what": (f"an internal value ({param}) that no call parameter sets is missing; this is a library defect, "
+                         "not something the call can give. Leave this measure out (see the last line).")}
+    def scrub(value):
+        return (_STEP_PATH.sub(measure, value) if isinstance(value, str) else
+                [scrub(v) for v in value] if isinstance(value, list) else
+                {k: scrub(v) for k, v in value.items()} if isinstance(value, dict) else value)
+    return {**{k: scrub(v) for k, v in error.items()}, "where": measure}
 
 
 def fragment_measures(library):
@@ -1288,20 +1061,6 @@ def fragment_measures(library):
         if m.get("fragment"):
             out.setdefault(m["fragment"], []).append(name)
     return out
-
-
-def unavailable_names(row, by_measure, kept_outputs):
-    """What a skipped step leaves unavailable, named at the level it is lost. An item (the measure) is named whole when
-    none of its outputs (measure_outputs) is still produced, or when the template names no outputs per measure; a
-    measure whose other outputs are delivered is named by the output it lost and the step that would have made it
-    ("chromosome_pair_enrichment: output change (step chrom.change)"), so the line does not read as the measure gone."""
-    names = []
-    for item in row["items"]:
-        outputs = by_measure.get(item) or []
-        lost = [o for o in outputs if o in row["lost"]]
-        names.append(f"{item}: output {', '.join(lost)} (step {', '.join(row['steps'])})"
-                     if lost and kept_outputs & set(outputs) else item)
-    return names
 
 
 def _item_name(step, includes, measures, by_fragment=None):
@@ -1332,8 +1091,9 @@ def delivered_measures_of(query):
     """{measure: {the verb folders of its delivered tables}} of a template's delivers."""
     out = {}
     for item in query.get("delivers") or []:
-        if item.get("measure"):
-            out.setdefault(item["measure"], set()).add(str(item.get("table", "")).split("/")[0])
+        for measure in delivery_sources(item):
+            if measure:
+                out.setdefault(measure, set()).add(str(item.get("table", "")).split("/")[0])
     return out
 
 
@@ -1456,7 +1216,12 @@ def unmet_needs(library, dataset, query, values, supplied):
     return rows
 
 
-FILES_FIX = "correct the paths in the registry, or put the files back"
+NO_NEW_FILES = ("No one will supply new or replacement files during this session; work with the files given (a damaged file can be read in part, or the part reported as not done with the reason).")
+# A step failed on a file it was given (an operator raised an exception marked `input_file`, or a file of its inputs is gone): the
+# routes the caller has, said after NO_NEW_FILES, on the run reply and the run page (executor.finish).
+INPUT_FILE_ROUTES = ("What you can do: read the readable part with your own step (the script page shows how), run without this "
+                     "sample and say so in the answer, or report the part as not done with this reason.")
+FILES_FIX = "correct the paths in the registry, or put the files back. " + NO_NEW_FILES
 
 
 def stops(row):
@@ -1485,44 +1250,6 @@ def unreadable_row(dataset, chosen, measure, need):
     return dict(item=measure, kind="files", total=total, field=field, needs=f"its {field} files",
                 has=has, samples=list(missing), unreadable=lost, fix=FILES_FIX,
                 why=need.get("why") or f"reads the {field} files the registry gives")
-
-
-def single_sample_switches(library, dataset, query, declarations, values, supplied, main=()):
-    """Switches turned off because the selection holds one sample, as rows {param, was, why}; values changed in place.
-    A same-depth switch (parameter marked depth_match) downsamples every sample to the shallowest one: with one
-    sample nothing is thinned and the branch repeats the full map. A switch whose measures (the template's
-    `measures:` entries under it) all need more samples than selected computes nothing meaningful. Only switches
-    the caller did not give, and the same-depth ones only when no target depth is given (depth_reference,
-    target_contacts); never a switch holding one of the quantities asked for (main: main_measures), which instead
-    stops the plan or reads not evaluable (unmet_needs)."""
-    chosen = selected_samples(dataset, values)
-    if len(chosen) >= 2:
-        return []
-    needs = measure_needs(library)
-    under = {}
-    for entry in query.get("measures") or []:
-        for when in str(entry.get("when") or "").split(","):
-            if when.strip():
-                under.setdefault(when.strip(), []).append(entry["measure"])
-    rows = []
-    from .label_rule import PARAM as LABEL_CHECK
-    for name, spec in declarations.items():
-        if name in supplied or not isinstance(values.get(name), list) or not values[name]:
-            continue
-        if name == LABEL_CHECK:
-            continue   # the plan's label rule turns it off with one sample and says so on its own line
-        if spec.get("depth_match") and not values.get("depth_reference") and not values.get("target_contacts"):
-            why = (f"only {len(chosen)} sample selected ({', '.join(chosen) or 'none'}): no other sample to bring to "
-                   "the same depth, the branch would repeat the full map")
-        elif under.get(name) and not set(under[name]) & set(main) and all(
-                int((needs.get(m) or {}).get("samples", 1)) > len(chosen) for m in under[name]):
-            why = (f"its quantities ({', '.join(under[name])}) compare samples and only {len(chosen)} sample is "
-                   f"selected ({', '.join(chosen) or 'none'})")
-        else:
-            continue
-        rows.append(dict(param=name, was=values[name], why=why))
-        values[name] = []
-    return rows
 
 
 def _short_conditions(pre, params, values, groups, dataset):
@@ -1573,6 +1300,79 @@ def skip_reason(spec, step, slot_count, params, values, groups, dataset):
                 return dict(needs=f"at least {need} samples of " + ", ".join(c for c, _ in short),
                             has=", ".join(f"{c} has {len(m)}" for c, m in short),
                             fix=pre.get("fix", precondition_fix("reference_condition", need, dataset, values)))
+    return None
+
+
+def fixed_tad_reference_refusal(step, inputs, ancestry):
+    """Why a fixed TAD set cannot take the reference maps a tad_endpoints step reads, or None. The set records the samples
+    its domains were called on (reference_members) and the step takes their coordinates only if the plan's reference is
+    those same samples (a merged map and its replicates are different references: the reads would not be the ones the
+    domains came from). Both lists are registry facts, so it is said at compile time instead of 40 minutes in. Reads
+    only identities bound directly to the step; the operator still checks what it receives (a pooled map made by an
+    earlier step carries its own members)."""
+    def facts_of(slot):
+        objects = []
+        for ref in input_refs(step["in"].get(slot, [])):
+            if ref not in inputs:
+                return None
+            objects.extend(ancestry.get(ref, []))
+        return objects
+    tads, maps = facts_of("tads"), facts_of("reference_matrix")
+    if not tads or not maps:
+        return None
+    fact = lambda obj, name: (obj.get("facts", {}).get(name) or {}).get("value")
+    members = [m for obj in maps for m in (fact(obj, "members") or [fact(obj, "sample")]) if m]
+    for obj in tads:
+        declared = list(fact(obj, "reference_members") or [])
+        if set(declared) != set(members):
+            name = (obj.get("provenance") or {}).get("external_set") or obj["object_id"]
+            return (f"TAD set {name} declares reference_members {sorted(declared) or 'none'}, but the reference maps this "
+                    f"plan reads are {sorted(set(members))}; the domains' coordinates are used only with the maps they "
+                    f"were called on. Select those maps (for a merged control and its replicates, exclude_samples or "
+                    f"reference_condition decide which one the plan holds), or register the TAD set with the reference_members "
+                    f"it was called on.")
+    return None
+
+
+def gene_namespace_refusal(preconditions, step, inputs, ancestry):
+    """Check a given namespace against known inputs of slots marked `all` or `first`.
+
+    A step output may carry a different namespace than its own inputs, so read only identities bound directly here.
+    The operator still checks what it receives at runtime, including outputs whose facts are not yet known.
+    """
+    given = step["params"].get("gene_id_namespace")
+    if not isinstance(given, str) or not given:
+        return None
+    for pre in preconditions:
+        slots = pre.get("gene_id_namespace")
+        if not slots or not _applies(pre, step["params"]):
+            continue
+        objects = {}
+        for slot, take in slots.items():
+            binding = step["in"].get(slot, [])
+            if matched(binding):
+                continue  # which object is read depends on the match
+            for ref in input_refs(binding):
+                if ref not in inputs:
+                    if take == "first":
+                        break
+                    continue
+                candidates = ancestry[ref]
+                if take == "first" and (ref != step["for_each"] or whole(binding)):
+                    candidates = candidates[:1]
+                objects.update((obj["object_id"], obj["facts"]) for obj in candidates)
+                if take == "first" and candidates:
+                    break
+        declared = [(facts.get("source", {}).get("value") or object_id,
+                     facts.get("gene_id_namespace", {}).get("value")) for object_id, facts in objects.items()]
+        values = {value for _, value in declared}
+        if not values or values == {given}:
+            continue
+        if len(values) == 1 and (value := next(iter(values))):
+            return (f"gene_id_namespace={given} was given; the registry declares {value} on every gene set: "
+                    f"give gene_id_namespace={value} or leave it empty")
+        return (f"gene_id_namespace={given} was given; gene sets must declare one shared namespace: "
+                + ", ".join(f"{name}={value}" for name, value in declared))
     return None
 
 
@@ -1641,14 +1441,57 @@ def paired_controls(dataset, context):
     return out
 
 
-def pairing_notes(dataset, steps, values, sources):
+def held_out_callers(dataset, context):
+    """{reference sample: [samples that call its held-out boundaries]} for the selected reference condition: the boundaries
+    a reference sample is measured at must not be called in that sample (measured where they were selected, the depth is
+    biased high). The calling samples are the other samples of the reference condition (its replicates) and, when the
+    registry declares a `series` fact, the samples of the other series at the same registered time (a series' reference
+    is its time-0 state; another series' time-0 sample is another sample of it). A reference sample with neither maps to
+    [] and keeps its self-called boundaries, flagged. Excluded samples never call, and a sample without a matrix at the
+    plan's bin size cannot (nothing is read for it). Only facts the registry gives; nothing is guessed from names."""
+    reference = context.get("reference_condition")
+    excluded = set(context.get("exclude_samples") or [])
+    mine = selected_groups(dataset, context).get(reference, [])
+    bin_size = context.get("bin_size")
+    samples = dataset.samples
+
+    def reads(name):
+        return bin_size is None or contract.matrix_format(samples.get(name) or {}, bin_size) is not None
+    out = {}
+    for sample in mine:
+        callers = [s for s in mine if s != sample]
+        place = dataset.series_position(sample)
+        if place:
+            callers += [s for s in samples if s not in excluded and s not in callers and s != sample
+                        and (other := dataset.series_position(s)) and other[0] != place[0] and other[1] == place[1]
+                        and reads(s)]
+        out[sample] = callers
+    return out
+
+
+def held_out_samples(dataset, context):
+    """The samples that call held-out boundaries (held_out_callers) without being among the selected samples: they are read
+    only to call boundaries on and are measured nowhere, so their maps are added to the plan beside the selected ones."""
+    chosen = set(selected_samples(dataset, context))
+    called = {s for callers in held_out_callers(dataset, context).values() for s in callers}
+    return [s for s in dataset.samples if s in called and s not in chosen]
+
+
+def _composition(library):
+    """The library's composition.yaml (what the composing set declares of its verdict operator and split-half switch), {} without one."""
+    from .planner.compose.assets import composition_of
+    return composition_of(library) or {}
+
+
+def pairing_notes(library, dataset, steps, values, sources):
     """Compared samples whose registered paired_control is not among the selected reference samples, so they are
     compared on every control pair: one row {sample, controls, why}. The reference group is the caller's choice, so
     the plan page names it. Only when a step pairs by the registry's default (paired_controls not given).
     With pair_by=replicate: one row per compared sample, kind `replicate` (paired by replicate number, assumed) or
     `replicate_unpaired` (left without a pair, and why)."""
-    if sources.get("paired_controls") != "data" or not any(
-            (s.get("params") or {}).get("pairs") is not None for s in steps if s.get("operator") == "pair_contrast"):
+    verdict = (_composition(library).get("verdicts") or {}).get("by")
+    if sources.get("paired_controls") != "data" or not verdict or not any(
+            (s.get("params") or {}).get("pairs") is not None for s in steps if s.get("operator") == verdict):
         return []
     if values.get("pair_by") == "replicate":
         pairs, left = replicate_pairs(dataset, values)
@@ -1657,7 +1500,9 @@ def pairing_notes(dataset, steps, values, sources):
                  for s, c in pairs.items()]
                 + [dict(kind="replicate_unpaired", sample=r["sample"], controls=[], why=r["why"]) for r in left])
     groups = selected_groups(dataset, values)
-    reference = values.get("reference_condition")
+    reference = reference_of(values)
+    if reference is None:
+        return []
     controls = groups.get(reference, [])
     samples = dataset.samples
     rows = []
@@ -1765,6 +1610,7 @@ def precondition_rows(library, dataset, steps, values, includes=None, measures=(
     if not any((library.operators[s["operator"]].spec.get("preconditions") if s.get("operator") in library.operators
                 else None) for s in steps):
         return []
+    halves_switch = (_composition(library).get("split_halves") or {}).get("switch")
     groups = selected_groups(dataset, values)
     reference = values.get("reference_condition")
     by_fragment = fragment_measures(library)
@@ -1788,10 +1634,10 @@ def precondition_rows(library, dataset, steps, values, includes=None, measures=(
                 seen.add((item, condition))
                 parameter = "reference_condition" if condition == own and name != "compared" else "compared"
                 # weak_evidence: nothing to meet (the verdict is given, said to be weak), so no parameter and no fix
-                # judged against the two split halves of its sample (split_half_samples, pair_contrast halves)
+                # judged against the two split halves of its sample (the set's split-half switch, its verdict operator's halves)
                 halves = step["in"].get("halves") if isinstance(step["in"], dict) else None
                 split = weak and bool(input_refs(halves) if halves else []) and set(members) <= {
-                    s for k, v in values.items() if k.endswith("split_half_samples") for s in (v or [])}
+                    s for k, v in values.items() if halves_switch and k.endswith(halves_switch) for s in (v or [])}
                 rows.append(dict(item=item, step=step["id"], operator=step["operator"], condition=condition,
                                  samples=list(members), needs=f"at least {need} samples of {condition}",
                                  effect=pre.get("otherwise", "no_variation"), split_half=split,
@@ -1862,6 +1708,16 @@ def absent_control(query, values, steps, outputs, pending):
     return ({CONTROL}, emptied) if available else (set(), set())
 
 
+def compared_conditions(dataset, values, pending):
+    """The conditions a comparison with the control could draw on in this call: those it selects and those the
+    dataset offers as the control (the pending reference_condition's options), in order. Fewer than two: no control
+    comparison applies, whatever the call gives."""
+    selected = values.get("conditions") or []
+    selected = [selected] if isinstance(selected, str) else list(selected)
+    options = list((pending or {}).get("options") or [])
+    return list(dict.fromkeys([*selected, *options]))
+
+
 def readers_of(steps, roots):
     """The step ids that read any of roots, directly or through other steps."""
     found, frontier = set(), set(roots)
@@ -1878,6 +1734,190 @@ def readers_of(steps, roots):
     return found
 
 
+def hic_route_errors(dataset, values, spec, step, input_specs):
+    """A step in the plan that reads the samples' .hic (an operator slot of type hic_file bound to a template input,
+    not as an optional per-sample match) on a selection where some samples register no .hic: the step would run for
+    the others only, or for none (a native-.hic route switched on for an mcool-only dataset compiled to downstream jobs
+    with an empty hics input). The plan refuses and names the samples; a slot bound with `optional: true` is the
+    operator's own business (it reports the sample unavailable)."""
+    incoming = step["in"] if isinstance(step["in"], dict) else dict(zip(spec["inputs"], step["in"]))
+    out = []
+    for slot, binding in incoming.items():
+        if slot not in spec["inputs"] or "hic_file" not in slot_kinds(_slot(spec["inputs"][slot])["type"]):
+            continue
+        if isinstance(binding, dict) and binding.get("optional"):
+            continue
+        for ref in input_refs(binding):
+            if (input_specs.get(ref) or {}).get("type") != "hic_file":
+                continue
+            samples = selected_samples(dataset, values)
+            missing = [s for s in samples if s in dataset.samples and "hic" not in dataset.samples[s].get("files", {})]
+            if missing:
+                out.append({"where": "inputs." + ref, "what": "samples without a registered .hic", "got": missing,
+                            "hint": f"this plan reads each selected sample's .hic (step {step['id']}, {step.get('operator')}), "
+                                    f"but {len(missing)} of {len(samples)} register none ({', '.join(missing[:8])}"
+                                    f"{' ...' if len(missing) > 8 else ''}). Leave the .hic route off (e.g. hic_maps=[]) to "
+                                    "read their cooler/mcool, select samples that have a .hic, or register one; nothing "
+                                    "was computed."})
+    return out
+
+
+def _vector_fix(where, name, raw, step_id, common, switches=()):
+    """How the caller changes the vector, from where the step's value came (`raw`: its param_refs origin, else the template's literal): a parameter
+    (`$name`; caller_errors names it params.<name>), a literal the template fixes (no call changes it), or nothing,
+    the operator's default (the step parameter `<step id>.<param>`, a dotted override)."""
+    held = f"one the files hold ({', '.join(common)})" if common else "a vector every file holds"
+    # a switch the step runs under is a way out that keeps the rest of the call: its other route
+    off = "".join(f" Or give params.{s}=[] to leave this step out (its switch); the call then takes the other route."
+                  for s in switches)
+    return _vector_way(where, name, raw, step_id, held) + off
+
+
+def _vector_way(where, name, raw, step_id, held):
+    if isinstance(raw, str) and raw.startswith("$"):
+        return f"Give {where}.params.{name} {held}, or NONE for raw counts."
+    if raw is not None:
+        return (f"The template fixes {name}={raw!r} for this step, so no call changes it: leave out the measures that "
+                f"need this step, or use samples whose .hic holds {raw}.")
+    return f"Give {step_id}.{name} {held}, or NONE for raw counts (run(params={{'{step_id}.{name}': ...}}))."
+
+
+def caller_set(step, sources):
+    """The step parameters whose value the call gave: through a template parameter the caller set, or a dotted
+    override (its param_refs origin is the dotted key)."""
+    out = set()
+    for name, ref in (step.get("param_refs") or {}).items():
+        if isinstance(ref, str) and ref.startswith("$") and ("." in ref[1:] or sources.get(ref[1:]) == "caller"):
+            out.add(name)
+    return out
+
+
+def caller_scope(step, sources):
+    """The step parameters whose value the call itself gave: caller_set, and the values the caller's typed part targets
+    bound (origin part_target). A value a default filled (the assembly's autosomes, the dataset's convention, a template
+    literal) is not here."""
+    out = caller_set(step, sources)
+    for name, ref in (step.get("param_refs") or {}).items():
+        if isinstance(ref, str) and ref.startswith("$") and sources.get(ref[1:]) == "part_target":
+            out.add(name)
+    return out
+
+
+def when_switches(when):
+    """The parameters a step's `when` turns it on with: a bare "$name" (or one in a list of conditions), not a negation."""
+    items = when if isinstance(when, list) else [when]
+    return [w[1:] for w in items if isinstance(w, str) and w.startswith("$")]
+
+
+# The order a native .hic read falls back through when the files lack the value a template or operator fixes (A1) is
+# matrix_readers.VECTOR_ORDER: SCALE, the juicer_tools 1.22.01 default and the lab pipeline's -k; KR, the default of
+# juicer_tools 1.9.9 and the Juicer pipelines of the Rao 2014/2017 era. The assets' default_from
+# dataset.hic_vector:SCALE,KR lists the same order.
+
+
+def vector_fallback_basis(value, preferred, lacking, scope="every sample"):
+    """The reason for one common native normalization and the options before running."""
+    subject = ", ".join(lacking)
+    verb = "holds" if len(lacking) == 1 else "hold"
+    return (f"{value} for {scope} because {subject} {verb} no {preferred}. "
+            f"Exclude with exclude_samples={json.dumps(lacking, ensure_ascii=False)} "
+            f"to reconsider {preferred}, or accept {value} for all.")
+
+
+def read_resolutions(params, held):
+    """The bin size(s) a step reads a .hic at: its `resolutions` list, else its `resolution`, else its `bin_size` (the
+    step's bound bin size), else the object's own binning; None when none is known (the file-level list then stands)."""
+    for name in ("resolutions", "resolution", "bin_size"):
+        value = params.get(name)
+        if isinstance(value, (list, tuple)) and value and all(isinstance(v, int) for v in value):
+            return list(value)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return [value]
+    return None if held.bin_size is None else [held.bin_size]
+
+
+def unlisted_words(vector, samples):
+    """The sentence for a chosen normalization vector that the registry's list of a file does not name, though the file's own
+    footer holds it (the plan page and the run receipt carry it)."""
+    return (f" {vector} is not in the registry's list of normalizations for {', '.join(samples)}; the .hic footer holds it "
+            f"at the resolution read, so it is used.")
+
+
+def stored_vector_refusals(where, spec, params, incoming, ancestry, inputs, step_id, raw_params, param_refs, switches=(),
+                           given=frozenset(), chosen=None):
+    """[(param, what, extra)] for a step parameter naming a Juicer normalization vector (operator param `stored_in:
+    [<input slot>, ...]`) that a registered .hic bound to one of those slots does not hold (its fact normalizations,
+    the registered inventory). The step would fail when it reads the file (juicer_tools dump, _juicer.normalization_of);
+    the plan refuses now and names the samples, the vector asked for and the vectors each file has. NONE (raw counts)
+    is always there; a null value is the vector the operator reads then (`null_reads`), or unchecked. Only the caller's own .hic objects are read (a slot that
+    waits for a conversion reads the converted cooler instead, which has no Juicer vectors).
+    A value the caller did not give (`given`: the names a call set, directly or by a dotted override) that some file
+    lacks is not refused when another vector serves: the value stays first when every file holds it, else the first of
+    matrix_readers.VECTOR_ORDER every file holds replaces it in `params`, and a row for the plan page goes to `chosen`. Only a
+    call's own value, or files with no vector of the order in common, are refused. A parameter declared `exact_vector:
+    true` names the vector the method is defined by (the manuscript's VC_SQRT): a file without it is refused whoever
+    gave the value, never served by another vector."""
+    out = []
+    for name, declaration in (spec.get("params") or {}).items():
+        slots = declaration.get("stored_in") if isinstance(declaration, dict) else None
+        value = params.get(name)
+        if value is None and slots:
+            value = declaration.get("null_reads")   # what the operator reads from a .hic when the step leaves it null
+        if not slots or not isinstance(value, str) or value == "NONE":
+            continue
+        lacking, every, tables = {}, {}, {}
+        for slot in slots:
+            binding = incoming.get(slot)
+            if binding is None:
+                continue
+            for ref in input_refs(binding):
+                for obj in ancestry.get(ref, []) if ref in inputs else []:
+                    facts = obj.get("facts", {})
+                    if (facts.get("normalizations") or {}).get("value") is None or (
+                            CONVERTED in incoming and obj.get("type") == "matrix"):
+                        continue
+                    # the vectors the file holds at the resolution(s) this step reads it at (the registry's file-level
+                    # list when the file cannot be read here or the step names no resolution the file lists)
+                    held = contract.of_identity(obj)
+                    table = held.vector_table(read_resolutions(params, held))
+                    stored = table["held"]
+                    sample = (facts.get("sample") or {}).get("value") or obj["object_id"]
+                    tables[sample] = table
+                    every[sample] = list(stored)
+                    if value not in stored:
+                        lacking[sample] = list(stored)
+        if lacking and name not in given and not declaration.get("exact_vector"):
+            served = next((v for v in matrix_readers.VECTOR_ORDER if v != value and all(v in s for s in every.values())), None)
+            if served is not None:
+                params[name] = served
+                if chosen is not None:
+                    samples = sorted(map(str, lacking))
+                    basis = vector_fallback_basis(served, value, samples, "every sample in this step")
+                    rows = contract.vector_rows(tables, served)
+                    unlisted = sorted({row["sample"] for row in contract.unlisted_vectors(rows)})
+                    chosen.append(dict(step=step_id, param=name, value=served, instead_of=value,
+                                       samples=samples, basis=basis,
+                                       hint=f"{step_id}: {basis}" + (unlisted_words(served, unlisted) if unlisted else ""),
+                                       origin="rule:stored_vector_fallback",
+                                       inputs=dict(params={name: value}, facts=["hic.footer_vectors", "registry.normalizations"],
+                                                   vectors=rows),
+                                       **({"not_in_registry": unlisted} if unlisted else {})))
+                continue
+        if lacking:
+            held = {}
+            for sample, stored in lacking.items():
+                held.setdefault(", ".join(stored) or "none", []).append(str(sample))
+            have = "; ".join(f"{', '.join(samples)}: {vectors}" for vectors, samples in held.items())
+            common = sorted(set.intersection(*(set(v) for v in lacking.values())))
+            out.append((name, "normalization not stored in the .hic", dict(
+                got=value, samples=sorted(map(str, lacking)), stored={str(k): v for k, v in lacking.items()},
+                hint=f"{value} is not a normalization vector of the .hic of {len(lacking)} sample"
+                     f"{'s' if len(lacking) != 1 else ''} this step reads (registered vectors: {have}); the step would "
+                     f"stop when it reads the file. " + _vector_fix(where, name, (param_refs or {}).get(name, (raw_params or {}).get(name)), step_id,
+                                                                     common, switches) + " Nothing was computed.")))
+    return out
+
+
 def requirement_errors(dataset, requirements, params):
     errors = []
     groups = selected_groups(dataset, params)
@@ -1888,7 +1928,7 @@ def requirement_errors(dataset, requirements, params):
                        "requires.replicates." + condition, errors)
         if "resolutions" in requirement:
             for name in dict.fromkeys(s for samples in groups.values() for s in samples):
-                available = {r for rs in sample_resolutions(dataset.samples[name]).values() for r in rs}
+                available = set(contract.shared_resolutions([dataset.samples[name]]))
                 missing = set(requirement["resolutions"]) - available
                 if missing:
                     errors.append({"where": "requires.resolutions." + name,
@@ -1896,6 +1936,8 @@ def requirement_errors(dataset, requirements, params):
     return errors
 
 
+# a caller parameter that only a native .hic read uses, and the switch that turns that route on (H1)
+NATIVE_ROUTE = {"hic_normalization": "hic_maps"}
 ASKED = "measures"   # the template parameter naming the measures a call asks for (asked_outputs)
 # checks the engine makes itself at compile time (not registered in the asset set's checks/), accepted by name too
 ENGINE_CHECKS = {"assembly"}
@@ -1952,7 +1994,9 @@ def assembly_mismatch(store, dataset, inputs, known_ids, values, accept):
 def asked_outputs(query, values):
     """(kept, left_out, errors) for a template that generates `measure_outputs` ({measure: the outputs it is read
     from}) and declares the parameter `measures`: kept = the outputs of the measures given there (None when it is
-    empty or absent: every output, as before), left_out = the template's other measures in table order."""
+    empty or absent: every output, as before), left_out = the template's other measures in table order. An output that
+    declares `summary_of: <measure>` (the measure's `measure_summary` tables, stage 3) is kept with its measure; it is
+    in no entry of `measure_outputs`."""
     table = query.get("measure_outputs") or {}
     asked = values.get(ASKED) if ASKED in query.get("parameters", {}) else None
     if not asked:
@@ -1960,43 +2004,53 @@ def asked_outputs(query, values):
     errors = [{"where": "params." + ASKED, "what": "unknown measure", "got": name,
                "hint": f"{name} is not a measure of this template; the measures it can compute: {', '.join(table)}."}
               for name in asked if name not in table]
-    return {o for name in asked for o in table.get(name, [])}, [m for m in table if m not in asked], errors
+    # a measure's summary outputs (`summary_of: <measure>`) are no entry of `measure_outputs`; they follow their measure
+    summaries = {o for o, spec in (query.get("outputs") or {}).items() if spec.get("summary_of") in asked}
+    return {o for name in asked for o in table.get(name, [])} | summaries, [m for m in table if m not in asked], errors
 
 
-SWITCH_ON = re.compile(r"Switch: given (\[[^\]]+\])")
+def param_story(library, dataset, concepts, name):
+    """What a parameter is, for the line that says it is required: {means: the first sentence of its vocabulary concept (None
+    when the concept has none), set_type: the registered set type(s) it takes (None when it takes no sets), options: the
+    dataset's registered sets of that type (None for a parameter that takes no sets)}."""
+    concept = concepts.get(name) or next((c for c in concepts.values() if c.get("list") == name), None) or {}
+    means = " ".join(str(concept.get("means") or "").split())
+    from .input_sources import first_sentence
+    first = first_sentence(means) if means else None
+    story = {"means": first or None, "set_type": None, "options": None}
+    from .catalog import composes, external_inputs
+    if getattr(library, "manifest", None) is not None and composes(library):
+        types = [t for b in external_inputs(library).values() if b.get("parameter") == name
+                 for t in (b["type"] if isinstance(b["type"], list) else [b["type"]])]
+        if types:
+            from .planner.part_targets import set_types
+            types = list(dict.fromkeys(types))
+            story["set_type"] = " or ".join(types)
+            story["options"] = [n for n, r in getattr(dataset, "external_sets", {}).items() if set(set_types(r)) & set(types)]
+    return story
 
 
-def off_measures(query, values):
-    """[{measure, switches: [{parameter, on}]}]: the template's measures (asked ones, when params.measures names some)
-    that this plan does not compute because a switch of theirs (the measure entry's `when`) is off; `on` is the value
-    that turns it on when the parameter's basis names one ("Switch: given [enabled]"), else None (the caller supplies
-    the data the parameter names)."""
-    asked = set(values.get(ASKED) or [])
-    out = []
-    for entry in query.get("measures") or []:
-        if not isinstance(entry, dict) or not entry.get("when") or (asked and entry["measure"] not in asked):
-            continue
-        names = [n for n in re.split(r"[,\s]+", str(entry["when"])) if n]
-        off = [n for n in names if not values.get(n)]
-        if not off:
-            continue
-        specs = query.get("parameters") or {}
-        switches = []
-        for n in off:
-            hit = SWITCH_ON.search(str((specs.get(n) or {}).get("basis") or ""))
-            switches.append({"parameter": n, "on": hit.group(1) if hit else None,
-                             "type": (specs.get(n) or {}).get("type")})
-        out.append({"measure": entry["measure"], "switches": switches})
+def required_text(name, story):
+    """The line for a parameter that is needed and not given: what it is, then the options the dataset has or the way to get
+    one (`story`: param_story, plus `options` as the plan found them for a parameter that takes no sets)."""
+    out = f"{name}: " + (f"{story['means']}; " if story.get("means") else "") + "not given, and this dataset has no rule for it."
+    options = story.get("options")
+    if options:
+        out += (f" Options here: {', '.join(str(o) for o in options)}; ask the user where one is present; otherwise choose and "
+                "say which and why.")
+    elif story.get("set_type"):
+        out += (f" This dataset registers no {story['set_type']}; declare one with external_sets "
+                "(describe(names=[\"external_sets\"])) or leave this measure out.")
     return out
 
 
-def silent_measures(query, values, outputs, not_produced, skip_hits, said):
+def silent_measures(query, values, outputs, not_produced, skip_hits, said, story=None):
     """Errors for the measures the call names (params.measures; a composition names its measures there) none of
     whose registered outputs (measure_outputs) this plan produces: a switch of theirs is off, inside the family too
     (qc-similarity reads P(s) only at ps_distances), or the step is skipped (no registered TAD set). Without the stop
     the run completes and the delivery lists the tables as "mode does not apply". One error per measure, naming the
     switch to turn on, or the need the selection does not meet. `said`: measures another error or unmet need already
-    stops at."""
+    stops at. `story`: parameter name -> param_story, for the switches that are lists of registered sets."""
     table = query.get("measure_outputs") or {}
     asked = values.get(ASKED) if ASKED in query.get("parameters", {}) else None
     if not table or not asked:
@@ -2006,7 +2060,7 @@ def silent_measures(query, values, outputs, not_produced, skip_hits, said):
     # `optional`: listed by default for data the caller may not have (the peak fraction without a peak set); its switch
     # off is the page's `off_measures` line, not an error
     unnamed = {e["measure"] for e in query.get("measures") or [] if isinstance(e, dict)
-               and (e.get("alongside") or e.get("auto") or e.get("optional"))}
+               and (e.get("alongside") or e.get("auto") or e.get("optional") or e.get("side"))}
     errors = []
     for m in [m for m in asked if m in table and m not in said | unnamed]:
         # read on its own outputs (no other measure's) when it has any, as left_out_rows does: the loop measures share
@@ -2016,11 +2070,36 @@ def silent_measures(query, values, outputs, not_produced, skip_hits, said):
             continue
         offs = sorted(([s.rpartition(".")[2] for s in not_produced[o]] for o in own if o in not_produced), key=len)
         skips = [skip_hits[o] for o in own if o in skip_hits]
+        # an output whose step is skipped is not produced by turning a switch on: the skip is the reason to say first
+        # (compartment_switching without a control: plots off is true, but plots would not bring it back)
+        blocked = [skip_hits[o] for o in own if o in skip_hits and o not in not_produced]
         head = f"{m} is named but none of its outputs ({', '.join(own)}) is produced in this plan"
+        control = next((h for h in blocked or skips if h.get("control")), None)
+        if control and control.get("not_applicable") and (blocked or not offs):
+            errors.append({"where": "params.measures", "what": "measure does not apply", "got": m, "measure": m,
+                           "hint": f"{m} compares each condition with the control, and this call and dataset hold "
+                                   f"{control['has']}: there is no control to give and nothing to compare. Leave {m} "
+                                   "out, or register a second condition."})
+            continue
+        elif control and (blocked or not offs):
+            options = control.get("options") or []
+            hint = (f"{control['control']} is needed (this dataset has no default): {m} compares each condition with "
+                    f"the control. Choose one of {options!r}"
+                    + f" (not guessed from the names), or leave {m} out.")
+            errors.append({"where": "params." + control["control"], "what": "required parameter not given", "got": None,
+                           "measure": m, "options": options, "hint": hint})
+            continue
+        if blocked:
+            offs = []
         if offs:
             switches = list(dict.fromkeys(offs[0]))
-            now = "; ".join(f"{s} is {json.dumps(values.get(s), ensure_ascii=False)}" for s in switches)
-            hint = f"{head}: {now}. To get it, give {', '.join(switches)} a value (describe the template for what each takes), or leave {m} out."
+            stories = {sw: story(sw) for sw in switches} if story else {}
+            sets = [sw for sw in switches if stories.get(sw, {}).get("set_type")]
+            if sets:        # a list of registered sets the dataset has none of (or none given): what it is, what to do
+                hint = f"{head}: " + " ".join(required_text(sw, stories[sw]) for sw in sets)
+            else:
+                now = "; ".join(f"{s} is {json.dumps(values.get(s), ensure_ascii=False)}" for s in switches)
+                hint = f"{head}: {now}. To get it, give {', '.join(switches)} a value (describe the template for what each takes), or leave {m} out."
         elif skips:
             hit = skips[0]
             hint = (f"{head}: its step is skipped, it needs {hit['needs']} and this selection has {hit['has']}. "
@@ -2141,7 +2220,78 @@ def closure(steps, refs, stop=()):
             live.add(name)
             incoming = steps[name]["in"]
             todo.extend(r for b in (incoming.values() if isinstance(incoming, dict) else incoming) for r in input_refs(b))
+            todo.extend(input_refs(steps[name].get("for_each") or []))
     return live
+
+
+def prune_default_depth(steps, exported, labels, depth_scopes, depth):
+    """Keep the draw dependencies of measures whose primary reading uses automatic seeds.
+
+    A family exports its readings and verdicts by measure. Use those bindings
+    to remove unused draw steps and unlink their depth inputs from full-depth
+    verdicts, even when another measure still needs the same draw output.
+    """
+    by_id = {step["id"]: step for step in steps}
+
+    def producer(ref):
+        return ref if ref in by_id else ref.rpartition(".")[0]
+
+    def without_draw(binding, drawn):
+        remove = {ref for ref in input_refs(binding) if producer(ref) in drawn}
+        return _without_refs(binding, remove) if remove else binding
+
+    dropped, dropped_outputs, omitted = set(), set(), {}
+    for source, scopes in depth_scopes.items():
+        # A handwritten query can declare a depth rule without assigning outputs to measures.
+        if not scopes:
+            continue
+        drawn = {sid for sid in by_id if labels[sid].get("seed_source") == source}
+        if not drawn:
+            continue
+        plan = depth[source[1:]]
+        keep_refs, omit_refs = set(), set()
+        other_outputs, primary_outputs = set(), set()
+        for prefix, query, measures in scopes:
+            for measure in measures:
+                reading = plan["measures"].get(measure)
+                if reading is None:
+                    continue
+                primary = reading["branch"] == "depth"
+                for name in query["measure_outputs"].get(measure, ()):
+                    spec = query["outputs"][name]
+                    alias = prefix + name if prefix else spec["from"]
+                    refs = exported.get(alias, [alias])
+                    if spec["type"] != "depth_draw_table":
+                        (keep_refs if primary else omit_refs).update(refs)
+                    if not prefix and DEPTH_READING.search(name):
+                        (primary_outputs if primary else other_outputs).add(name)
+        needed = closure(by_id, keep_refs)
+        dropped.update(drawn - needed)
+        dropped_outputs.update(other_outputs - primary_outputs)
+
+        # Other readings keep their full-depth inputs. An explicitly planned
+        # draw in another family is outside this seed sweep.
+        for sid in closure(by_id, omit_refs) - needed - drawn:
+            step = by_id[sid]
+            incoming = step["in"]
+            step["in"] = ({key: without_draw(binding, drawn) for key, binding in incoming.items()}
+                          if isinstance(incoming, dict) else [without_draw(binding, drawn) for binding in incoming])
+
+        omitted[source[1:]] = [m for m, row in plan["measures"].items()
+                                if row["asked"] and row["branch"] == "main"]
+    if dropped:
+        for name, refs in exported.items():
+            exported[name] = [ref for ref in refs if producer(ref) not in dropped]
+        # A step that lists the draw's outputs among several (the summary step of a measure reads every depth block of its tables:
+        # `measure_summary` tables) must not keep a reference to a step that is gone: the closure above reaches only what the measures'
+        # outputs read. A single required input is left as it is (that is an error of its own).
+        for step in steps:
+            if step["id"] in dropped or not isinstance(step["in"], dict):
+                continue
+            step["in"] = {key: ([item for item in binding if not {producer(ref) for ref in input_refs(item)} & dropped]
+                                if isinstance(binding, list) else binding)
+                          for key, binding in step["in"].items()}
+    return dropped, dropped_outputs, omitted
 
 
 def asked_tables(query, values, scopes):
@@ -2150,7 +2300,7 @@ def asked_tables(query, values, scopes):
     from .delivers import held
     asked = set(values.get(ASKED) or [])
     return {tuple(item["table"].split("/", 1)) for item in query.get("delivers") or []
-            if item.get("measure") in asked and held(item, values, scopes) and "/" in item["table"]}
+            if held(item, values, scopes, measures=asked) and "/" in item["table"]}
 
 
 TABLE_NAME = re.compile(r"\{(\w+)(?:\|([^}]*))?\}")
@@ -2169,8 +2319,10 @@ def step_tables(library, step):
 
 
 def writes(library, step, table):
-    """Whether a step writes the delivered table (operator, file)."""
-    if step.get("operator") != table[0]:
+    """Whether a step writes the delivered table (operator, file). The first part is the operator's name, or the
+    `delivery_folder` its spec declares (an operator split out of one that delivered under the old name)."""
+    operator = library.operators.get(step.get("operator"))
+    if step.get("operator") != table[0] and (operator is None or operator.spec.get("delivery_folder") != table[0]):
         return False
     files = step_tables(library, step)
     return files is None or table[1] in files
@@ -2182,7 +2334,9 @@ def table_writers(library, query, values, scopes, all_steps, live):
     when the insulation's random baseline, the same operator, is in the plan): kept with what they read, so every
     table the asked measures declare is computed (table_outputs then delivers it). Matched table by table where the
     operator names its files, else by operator."""
-    missing = [t for t in asked_tables(query, values, scopes) if not any(writes(library, all_steps[s], t) for s in live)]
+    passive = {tuple(o["deliver_if_kept"].split("/", 1)) for o in query["outputs"].values() if "deliver_if_kept" in o}
+    missing = [t for t in asked_tables(query, values, scopes) - passive
+               if not any(writes(library, all_steps[s], t) for s in live)]
     return [sid for sid, step in all_steps.items() if sid not in live and any(writes(library, step, t) for t in missing)]
 
 
@@ -2198,25 +2352,44 @@ def table_outputs(library, query, values, scopes, all_steps, live, skipped):
             if all(step(r) in live and any(writes(library, all_steps[step(r)], t) for t in tables) for r in refs)]
 
 
-def left_out_rows(query, all_steps, kept_steps, refs, left_out, stop=()):
-    """One row per measure the call did not ask for: the steps only it needs (not in the plan), its outputs, and
-    what it is, from the template's delivers (its first quantity)."""
-    rows = []
-    for name in left_out:
-        outputs = query["measure_outputs"][name]
-        steps = sorted(closure(all_steps, [r for o in outputs for r in refs.get(o, [])], stop) - kept_steps)
-        quantity = next((d["quantity"] for d in query.get("delivers") or [] if d.get("measure") == name), None)
-        # produced: on in this call. Read on its own outputs (no other measure's), when it has any: a measure under a
-        # switch that is off shares its tables with others (a measure derived from another reads the other's tables), not its own steps
-        own = [o for o in outputs if not any(o in v for m, v in query["measure_outputs"].items() if m != name)]
-        rows.append({"measure": name, "quantity": quantity, "outputs": outputs, "steps": steps,
-                     "operators": {sid: all_steps[sid].get("operator") for sid in steps},
-                     "produced": any(o in refs for o in own or outputs)})
-    return rows
+INTERVAL_SET_TYPES = {"boundary_set", "domain_set", "tad_set", "gene_set", "peak_set", "loop_set", "motif_set"}
+
+
+def only_condition_plan(first, dataset, store, query, params, provide, accept, base, lowering, delivery_errors, earlier, profile,
+                        compose_resolution, parts):
+    """A dataset with exactly one condition and no declared control (S1): a control parameter (reference_condition, or a family's
+    renamed form of it: the dataset convention it reads is reference_condition) that the plan asks for is that one condition. The
+    plan is compiled once more with it given; its row says `dataset:only_condition`, not the caller's. The contrasts are then
+    empty, with the single-condition reason the summary writes. Where the plan did not ask for it (the comparison steps were left
+    out as not applicable), or the second plan has errors, the first plan stands."""
+    if len(dataset.conditions) != 1 or CONTROL in dataset.defaults:
+        return first
+    declared = query.get("parameters") or {}
+
+    def control(name):
+        return (declared.get(name, {}).get("dataset_key", name) == CONTROL
+                and declared.get(name, {}).get("dataset_default", True))
+    asked = [n["param"] for n in first.get("needs") or [] if "param" in n]
+    asked += [e["where"].removeprefix("params.") for e in first.get("errors") or []
+              if e.get("where", "").startswith("params.") and e.get("what") == "required parameter not given"]
+    names = list(dict.fromkeys(n for n in asked if control(n)))
+    if not names:
+        return first
+    only = next(iter(dataset.conditions))
+    plan = _compile_query(dataset, store, dict(params or {}, **{n: only for n in names}), provide, accept, base, lowering,
+                          delivery_errors, earlier, profile, compose_resolution=compose_resolution, parts=parts)
+    if any(n["param"] in names for n in plan.get("needs") or [] if "param" in n) or any(
+            e.get("where") in {f"params.{n}" for n in names} for e in plan["errors"]):
+        return first        # still asked for: the one condition did not settle it. Any other error is the plan's own: said as it is
+    for row in plan["how"].get("params") or []:
+        if row["name"] in names:
+            row.update(origin="dataset:only_condition", **{"from": "dataset"})
+            plan["param_sources"][row["name"]] = "dataset"
+    return plan
 
 
 def compile_query(library, dataset, store, query, params=None, provide=None, accept=None, base=None,
-                  *, lowering=None, earlier=None, profile=None):
+                  *, lowering=None, earlier=None, profile=None, compose_resolution=False, parts=None):
     """The plan of a query (_compile_query). The split halves (split_half_samples, by default every single sample of
     the selection) are narrowed to the samples a comparison of this plan reads (halves_read): a single sample whose
     condition no verdict step reads the halves of is not split, and the plan is compiled once more with the narrowed
@@ -2237,7 +2410,7 @@ def compile_query(library, dataset, store, query, params=None, provide=None, acc
         base = base or library.query_dir(name)
     if lowering is None:
         try:
-            lowering = lower_measure_plan(library, query)
+            lowering = lower_measure_plan(library, query, params=params, provide=provide)
         except ValueError as exc:
             return _refused(query.get("name"), [{"where": "steps", "what": str(exc)}])
     library, query = lowering.library, lowering.query
@@ -2250,21 +2423,32 @@ def compile_query(library, dataset, store, query, params=None, provide=None, acc
         if merged or "delivers" in query:
             query["delivers"] = merged
     base = Path(base or ".")
-    first = _compile_query(dataset, store, params, provide, accept, base, lowering, delivery_errors, earlier, profile)
-    narrowed = dict(x for x in [halves_read(first, dataset)] if x)
-    narrowed.update(sets_unread(first, library, query))
+    first = _compile_query(dataset, store, params, provide, accept, base, lowering, delivery_errors, earlier, profile,
+                           compose_resolution=compose_resolution, parts=parts)
+    first = only_condition_plan(first, dataset, store, query, params, provide, accept, base, lowering, delivery_errors, earlier,
+                                profile, compose_resolution, parts)
+    narrowed = dict(x for x in [halves_read(first, dataset, query, library)] if x)
+    narrowing = {name: "rule:halves_read" for name in narrowed}
+    unread = sets_unread(first, library, query)
+    narrowed.update(unread)
+    narrowing.update({name: "rule:sets_unread" for name in unread})
     if not narrowed:
         return first
     plan = _compile_query(dataset, store, dict(params or {}, **narrowed), provide, accept, base, lowering,
-                          delivery_errors, earlier, profile)
+                          delivery_errors, earlier, profile, compose_resolution=compose_resolution, parts=parts)
     if plan["errors"]:
         return first
     # still the data's default, narrowed by the plan: said as such, not as the caller's
     for name in narrowed:
         plan["param_sources"][name] = first["param_sources"][name]
+        was = next(row for row in first["how"]["params"] if row["name"] == name)
         for row in plan["how"].get("params") or []:
             if row["name"] == name:
                 row["from"] = first["param_sources"][name]
+                # the second compile read the narrowed list as the caller's; the record says which rule narrowed what the first gave
+                row.pop("inputs", None)
+                row.update(origin=narrowing[name], changed_from={
+                    "value": was["value"], "origin": was.get("origin", "caller"), "by": narrowing[name]})
     return plan
 
 
@@ -2293,15 +2477,20 @@ def sets_unread(plan, library, query):
     return out
 
 
-def halves_read(plan, dataset):
+def halves_read(plan, dataset, query, library):
     """(parameter, samples) when the plan splits single samples no comparison reads the halves of, else None. A
-    verdict step that reads halves (pair_contrast in.halves) reads those of its reference condition, and with
-    within=both those of every condition it compares (every selected condition: pair_contrast compares each with the
-    reference). Only a default (not the caller's list) is narrowed; the result is the same, the unread halves are
-    not made."""
-    if plan.get("errors"):
+    verdict step (the operator the library's composition.yaml names under verdicts.by) that reads halves (its `slot`) reads
+    those of its reference condition, and, with the declared both_sides value, those of every condition it compares (every
+    selected condition: it compares each with the reference). Only a default (not the caller's list) is narrowed; the result
+    is the same, the unread halves are not made. A library whose composition declares no such reading is not narrowed."""
+    from .planner.compose.assets import composition_of
+    composition = composition_of(library) or {}
+    reads = (composition.get("verdicts") or {}).get("reads_halves")
+    if plan.get("errors") or not reads:
         return None
-    names = [n for n in plan["params"] if n.endswith("split_half_samples")
+    verdict, slot, reference = composition["verdicts"]["by"], reads["slot"], reads["reference"]
+    both = reads["both_sides"]
+    names = [n for n in plan["params"] if n.endswith(composition["split_halves"]["switch"])
              and plan["param_sources"].get(n) not in ("caller", "query") and plan["params"][n]]
     if len(names) != 1:
         return None
@@ -2309,12 +2498,20 @@ def halves_read(plan, dataset):
     groups = selected_groups(dataset, plan["params"])
     read = set()
     for step in plan["steps"]:
-        halves = (step.get("in") or {}).get("halves") if isinstance(step.get("in"), dict) else None
-        if step.get("operator") != "pair_contrast" or not input_refs(halves or []):
+        halves = (step.get("in") or {}).get(slot) if isinstance(step.get("in"), dict) else None
+        if step.get("operator") != verdict or not input_refs(halves or []):
             continue
-        read.add(step["params"].get("reference_condition"))
-        if step["params"].get("within") == "both":
+        read.add(step["params"].get(reference))
+        if step["params"].get(both["param"]) == both["value"]:
             read |= set(groups)
+    # A side family can share this selector with an asked family. Keep the same
+    # ordered half inputs and reuse keys for the asked comparisons across its switch.
+    side = {entry["measure"] for entry in query.get("measures") or []
+            if isinstance(entry, dict) and entry.get("side")}
+    if read and any(step.get("id") in side and step.get("operator") == verdict
+                    and step["params"].get(both["param"]) == both["value"] and step.get("in", {}).get(slot)
+                    for step in query["steps"]):
+        return None
     condition = {s: c for c, members in groups.items() for s in members}
     kept = [s for s in plan["params"][name] if condition.get(s) in read]
     return None if kept == list(plan["params"][name]) else (name, kept)
@@ -2343,8 +2540,7 @@ def lab_standard(library, query):
             for term in [c["name"], *(c.get("terms") or [])]:
                 classes[_class_key(term)] = _class_key(c["name"])
         known = targets.vocabulary(v.get("group_classes"), _class_key)
-    return {"spec": spec, "classes": classes, "targets": known,
-            "segment_calling": ((query.get("parameters") or {}).get("segment_calling") or {}).get("default")}
+    return {"spec": spec, "classes": classes, "targets": known}
 
 
 def standard_from_grouping(dataset, held, standard, derived=False):
@@ -2383,7 +2579,7 @@ def standard_from_grouping(dataset, held, standard, derived=False):
             "neither_classes": named,
             "units": [m for side in (treated, comparison) for ms in side.values() for m in ms],
             "reference": maps if len(maps) == 1 else [], "reference_condition": reference_condition,
-            "segment_calling": spec.get("segment_calling"), "similarity": similarity, "similarity_why": why,
+            "similarity": similarity, "similarity_why": why,
             "pc1": pc1, "pc1_why": pc1_why, "pc1_rule": spec.get("pc1"),
             "similarity_vs_authors": _against_authors(dataset, similarity, authors),
             "similarity_authors": ({"source": authors.get("source"), "samples": list(authors.get("samples") or [])}
@@ -2421,25 +2617,21 @@ def _role_changes(dataset, supplied, generated, std):
         differ("treated side", [m for ms in std["treated"].values() for m in ms],
                [m for g, ms in groups.items() if g != reference and (not asked or g in asked) for m in ms])
         differ("comparison side", [m for ms in std["comparison"].values() for m in ms], list(groups.get(reference) or []))
-    declared = [*(supplied.get("interval_samples") or []), *(supplied.get("independent_units") or {})] \
-        if "interval_samples" not in generated else []
-    if declared:
-        differ("interval units", std["units"], dict.fromkeys(declared))
     if "reference_samples" in supplied and "reference_samples" not in generated and std["reference"]:
         differ("DRF reference map", std["reference"], supplied["reference_samples"])
     if "pc1_samples" in supplied and "pc1_samples" not in generated and std.get("pc1"):
         differ("PC1 maps (besides the reference)", std["pc1"], supplied["pc1_samples"])
-    call = supplied.get("segment_calling")
-    if call and std.get("segment_calling") and call != std["segment_calling"]:
-        out.append({"role": "segment calling", "standard": std["segment_calling"], "call": call})
     return out
 
 
-def registered_sides(dataset, supplied, errors, needs, generated, standard=None, provided_tracks=False):
+OTHERS_SIDE = "@others"   # comparison_groups=[@others]: every group of the column the treated side does not name
+
+
+def registered_sides(dataset, supplied, errors, needs, generated, standard=None, provided_tracks=False, select_pc1=True):
     """The two sides of a two-sided comparison (the DRF script's treated group and its control group), taken from the
     registry's own grouping: a column of the sample table (samples.<name>.table.<column>, Dataset.grouping) named by
     group_column (default: the only such column), its values named by treated_groups and comparison_groups. Fills
-    supplied groups, reference_condition (the comparison side) and interval_samples (every registered sample on a side
+    supplied groups and reference_condition (the comparison side; every registered sample on a side
     is one unit as registered, a merged map registered as its own sample included) as the call's own values, and returns
     the record `how.sides` (what the plan page and the run's first screen say: which samples are on which side, where
     that came from, and where the call replaces the registered grouping). None when the registry has no grouping.
@@ -2474,30 +2666,54 @@ def registered_sides(dataset, supplied, errors, needs, generated, standard=None,
     treated, comparison = supplied.get("treated_groups"), supplied.get("comparison_groups")
     given = supplied.get("confirmed_groups") or supplied.get("groups")
     if not registered:
+        errors.extend(sides_name_the_reference(supplied, list(supplied.get("reference_samples") or []), given))
         if treated or comparison:
             errors.append({"where": "params.treated_groups", "what": "the registry has no grouping",
                            "hint": "the registry's sample table (samples.<name>.table.<column>) has no column that splits the "
                                    "samples into groups; give groups={group name: [samples]} instead."})
         return None
-    counts = {value: len(members) for value, members in held.items()}
     std = None if unresolved else standard_from_grouping(dataset, held, standard, derived)
+    if std and std["reference"] and "reference_samples" not in supplied:
+        supplied["reference_samples"] = list(std["reference"])
+        generated.add("reference_samples")
+    # The DRF reference map is a role, not a unit of either side: a reading against itself is zero by construction and the
+    # script refuses a map given twice. Where the registered grouping puts it in a group it is set apart (said in the
+    # record, `reference_apart`); a call that puts it on a side by name is refused (sides_name_the_reference).
+    reference = list(supplied.get("reference_samples") or [])
+    apart = {m: v for v, members in held.items() for m in members if m in reference and not (derived and v == "reference")}
+    if apart:
+        held = {v: [m for m in members if m not in apart] for v, members in held.items()}
+        std = None if unresolved else standard_from_grouping(dataset, held, standard, derived)
+    errors.extend(sides_name_the_reference(supplied, reference, given))
+    counts = {value: len(members) for value, members in held.items()}
     applied = bool(std and not (treated or comparison) and not given
                    and not any(k in supplied for k in ("conditions", "reference_condition", "selection_conditions")))
     if std:
-        if std["reference"] and "reference_samples" not in supplied:
-            supplied["reference_samples"] = list(std["reference"])
-            generated.add("reference_samples")
         if std["similarity"] and "similarity_samples" not in supplied and "similarity_labels" not in supplied and applied:
             supplied["similarity_samples"] = list(std["similarity"].values())
             supplied["similarity_labels"] = {c: m for c, m in std["similarity"].items()}
             generated.update(("similarity_samples", "similarity_labels"))
-        if std["pc1"] and "pc1_samples" not in supplied and applied and not provided_tracks:
+        if select_pc1 and std["pc1"] and "pc1_samples" not in supplied and applied and not provided_tracks:
             supplied["pc1_samples"] = list(std["pc1"])
             generated.add("pc1_samples")
     if applied:
-        treated, comparison = list(std["treated"]), list(std["comparison"])
+        # NL-3c: with a registered group column the lab standard's comparison side is every group the treated side does not name,
+        # controls included (Nakato 2023 Methods: "others (including control)"). A grouping derived from perturbation targets has
+        # no such column (the classes are the vocabulary's): it keeps the one comparison class, as before.
+        treated, comparison = list(std["treated"]), ([OTHERS_SIDE] if not derived else list(std["comparison"]))
         supplied["treated_groups"], supplied["comparison_groups"] = treated, comparison
         generated.update(("treated_groups", "comparison_groups"))
+    # The side option "one group against all the others, controls included" (NL-3c): comparison_groups=[OTHERS] is every value of the
+    # grouping column the treated side does not name and that holds at least one sample once the reference map is set apart.
+    if treated and list(comparison or []) == [OTHERS_SIDE]:
+        comparison = [v for v, members in held.items() if v not in treated and members]
+        supplied["comparison_groups"] = comparison
+        others_side = True
+        if applied:     # the standard's own comparison side is then this one: the record and the role changes say it so
+            std = dict(std, comparison={v: held[v] for v in comparison}, neither={},
+                       units=[m for v in [*treated, *comparison] for m in held[v]])
+    else:
+        others_side = False
 
     def standard_note():
         if not std:
@@ -2539,24 +2755,20 @@ def registered_sides(dataset, supplied, errors, needs, generated, standard=None,
         supplied["reference_condition"] = side_comparison
         generated.add("reference_condition")
         on_sides = [m for members in sides.values() for m in members]
-        if "interval_samples" not in supplied and not supplied.get("independent_units"):
-            supplied["interval_samples"] = on_sides
-            generated.add("interval_samples")
-        # units the call declares itself replace the registered ones; the samples it leaves out are named in the notes
-        declared = set(supplied.get("interval_samples") or []) | set(supplied.get("independent_units") or {})
-        not_units = [m for m in on_sides if m not in declared] if "interval_samples" not in generated else []
         merged = [m for members in sides.values() for m in members
                   if str(dataset.samples[m].get("map_kind") or "") == "merged"]
         named = set(treated) | set(comparison)
         return {"column": column, "source": "registry", "registered": counts, **({"derived": True} if derived else {}),
+                **({"reference_apart": apart} if apart else {}), **({"others_side": True} if others_side else {}),
                 "treated": {v: held[v] for v in treated}, "comparison": {side_comparison: sides[side_comparison]},
                 "merged_maps": merged, "neither": {v: n for v, n in counts.items() if v not in named},
-                **({"not_units": not_units} if not_units else {}), **standard_note()}
+                **standard_note()}
     if given:
         chosen = {m for members in given.values() for m in members}
         values = {g: [v for v, members in held.items() if any(m in members for m in group)] for g, group in given.items()}
         used = {v for vs in values.values() for v in vs}
         return {"column": column, "source": "caller", "registered": counts, **({"derived": True} if derived else {}), "members": held,
+                **({"reference_apart": apart} if apart else {}),
                 "caller_groups": {g: list(m) for g, m in given.items()}, "registered_values": values,
                 "left_out": {v: [m for m in held[v] if m not in chosen] for v in held
                              if v in used and any(m not in chosen for m in held[v])}, **standard_note()}
@@ -2578,6 +2790,41 @@ def registered_sides(dataset, supplied, errors, needs, generated, standard=None,
                           + unmatched})
     return {"column": column, "source": None, "registered": counts, **({"derived": True} if derived else {}),
             **({"unresolved": unresolved} if unresolved else {}), **standard_note()}
+
+
+def reference_apart_of_conditions(dataset, supplied, generated, aliases):
+    """A selection by condition (no groups) that holds the DRF reference map (reference_samples), as in a call that gives
+    reference_condition and conditions: the groups of those conditions as registered, the reference map left out, set as
+    the call's groups (generated); returns {sample: condition} of what was set apart, {} when nothing was. The matrices,
+    the sides and the interval units then hold every other registered member; the record says what was left out."""
+    reference = set(supplied.get("reference_samples") or [])
+    if not reference or supplied.get("confirmed_groups") or supplied.get("groups"):
+        return {}
+    named = lambda c: aliases.get(c, c)
+    control = named(supplied.get("reference_condition", dataset.defaults.get("reference_condition")))
+    compared = [named(c) for c in supplied.get("conditions") or []] or [
+        c for c in dataset.conditions if c != control and not dataset.derived_only(c)]
+    held = selected_groups(dataset, {"reference_condition": control, "conditions": compared,
+                                     "exclude_samples": supplied.get("exclude_samples")})
+    apart = {m: c for c, members in held.items() for m in members if m in reference}
+    if apart:
+        supplied["groups"] = {c: [m for m in members if m not in reference] for c, members in held.items()}
+        generated.add("groups")
+    return apart
+
+
+def sides_name_the_reference(supplied, reference, given):
+    """Errors for a call that names the DRF reference map as a member of a side (groups) or as an interval unit
+    (the script's treated and control groups): the reference is not compared with itself, and a sample the call named is
+    never dropped without saying so, so the call is asked to take it out."""
+    out = []
+    for group, members in (given or {}).items():
+        for m in members:
+            if m in reference:
+                out.append({"where": f"params.groups.{group}", "what": "the reference map is on a side", "got": m,
+                            "hint": f"{m} is the DRF reference map (reference_samples); every other map is read against it, "
+                                    f"so it is on neither side. Take it out of groups.{group}, or name another reference map."})
+    return out
 
 
 def _refused(name, errors):
@@ -2611,1368 +2858,40 @@ def _kept_elsewhere(stores, store, step, group, key):
         return False
 
 
-def _compile_query(dataset, store, params, provide, accept, base, lowering, delivery_errors, earlier=None, profile=None):
-    library, query = lowering.library, lowering.query
-    errors, needs, checks = list(delivery_errors), [], []
-    # the checks the dataset's registry lets through by default (defaults.accept), with the call's own accept: said as
-    # such where they matter (receipt default_accept, the top of the answer, the plan page)
-    supplied, provide, accept = params or {}, provide or {}, set(accept or []) | set(dataset.defaults.get("accept") or [])
-    declarations = query.get("parameters", {})
-    values, sources, pending = {}, {}, {}
-    parameter_basis = {}
-    aliases = {alias: name for name, spec in dataset.conditions.items() for alias in spec.get("aliases", [])}
-    # The user's wording and the registered name are the same condition: a group keyed by a
-    # registered alias is renamed to the registered name (Control) once, here.
-    supplied = dict(supplied)
-    # <family>_<name>: the name a parameter of that family takes when another family of the template uses the same
-    # name (the layered set's combine); a template that does not rename it accepts the long form too, so a name a plan
-    # page of another composition showed still compiles.
-    given_as = {}   # {name: the long form the caller wrote}, said on the plan's parameter row
-    for alias, name in (query.get("parameter_aliases") or {}).items():
-        if alias in supplied and alias not in declarations:
-            value = supplied.pop(alias)
-            if name not in supplied:
-                given_as[name] = alias
-            if name in supplied and supplied[name] != value:
-                errors.append({"where": "params." + alias, "what": "parameter given twice", "got": value,
-                               "hint": f"{alias} is {name} in this template, and {name} is given too with another "
-                                       f"value; give one of them."})
-            supplied.setdefault(name, value)
-    fixed = lowering.fixed_params
-    # D95: a call sets only runtime slots of the measures this template computes (measure_schema.check_call)
-    from .measure_schema import check_call
-    errors.extend(check_call(library, query, supplied, profile))
-    for name in [n for n in supplied if n in fixed]:  # B23: request (supplied) order
-        if supplied[name] != fixed[name]:
-            errors.append({"where": "params." + name, "what": "fixed by the flow", "fixed": fixed[name],
-                           "got": supplied[name]})
-        del supplied[name]
-    for key in ("confirmed_groups", "groups"):
-        if isinstance(supplied.get(key), dict):
-            supplied[key] = {aliases.get(k, k): [s for s in v if s not in supplied.get("exclude_samples", [])]
-                             for k, v in supplied[key].items()}
-    # Group members are sample names; anything else would fail deep in grouping (agents wrote condition names).
-    unknown = [{"where": f"params.{key}.{group}", "what": "unknown sample", "got": member,
-                "hint": "members of groups {group name: [sample names]} must be sample names; " + (f"the samples of condition {member} are {dataset.members(member)}."
-                        if member in dataset.conditions else f"samples to choose from: {dataset.options('sample')}.")}
-               for key in ("confirmed_groups", "groups") if isinstance(supplied.get(key), dict)
-               for group, members in supplied[key].items() for member in members if member not in dataset.samples]
-    unknown += [{"where": f"params.{key}", "what": "wrong parameter type", "got": supplied[key],
-                 "hint": f"write {key} as {{group name: [sample names]}}, e.g. {json.dumps({c: dataset.members(c) for c in list(dataset.conditions)[:2]}, ensure_ascii=False)}."}
-                for key in ("confirmed_groups", "groups") if key in supplied and not isinstance(supplied[key], dict)]
-    if unknown:
-        return _refused(query.get("name"), unknown)
-    derived, generated, narrowed = set(), set(), set()
-    # a template with two sides (treated_groups) takes them from the registry's own grouping
-    sides = registered_sides(dataset, supplied, errors, needs, generated, lab_standard(library, query),
-                             provided_tracks=bool(provide.get("drf_tracks"))) if "treated_groups" in declarations else None
-    # A registered time axis with several times inside one condition: the default grouping is
-    # condition x time (group names generated from the facts); the caller's groups win.
-    if "groups" in declarations and not (supplied.get("confirmed_groups") or supplied.get("groups")):
-        timed = dataset.time_groups(supplied.get("exclude_samples", []))
-        if timed:
-            supplied["groups"] = timed
-            generated.add("groups")
-            order = supplied.get("condition_order")
-            if order and not supplied.get("conditions"):
-                # the order is the question's scope (see parameter_default): the generated groups are the reference's and
-                # those on the order, not every timed group the registry holds
-                reference = aliases.get(supplied.get("reference_condition", dataset.defaults.get("reference_condition")),
-                                        supplied.get("reference_condition", dataset.defaults.get("reference_condition")))
-                supplied["groups"] = timed = {g: m for g, m in timed.items() if g == reference or g in order
-                                              or dataset.samples[m[0]]["condition"] == reference}
-                narrowed.update(("groups", "conditions"))
-            # A split condition named by the caller stands for all of its groups.
-            parts = {}
-            for group, members in timed.items():
-                parts.setdefault(dataset.samples[members[0]]["condition"], []).append(group)
-            if isinstance(supplied.get("conditions"), list):
-                supplied["conditions"] = list(dict.fromkeys(
-                    g for c in supplied["conditions"] for g in parts.get(aliases.get(c, c)) or [c]))
-    groups = supplied.get("confirmed_groups") or supplied.get("groups") or {}
-    # The confirmed grouping is the single source: treated conditions follow from it.
-    reference = supplied.get("reference_condition", dataset.defaults.get("reference_condition"))
-    if groups and "conditions" in declarations and "conditions" not in supplied and reference:
-        reference = aliases.get(reference, reference)
-        supplied["conditions"] = [c for c in groups if c != reference]
-        (generated or derived).add("conditions")
-
-    def issue(where, what, **extra):
-        if "options" in extra:
-            extra["hint"] = f"{where}={extra.get('got')!r} matches nothing; values allowed: {extra['options']!r}."
-            if what == "unknown condition":
-                extra["hint"] += sample_as_condition(where, extra.get("got"))
-        errors.append({"where": where, "what": what, **extra})
-
-    def sample_as_condition(where, value):
-        """A sample name given for a condition: which condition it belongs to, and the call with that condition written instead. Not
-        replaced here: the caller decides."""
-        given = supplied.get("groups") or {}
-        owner = next((g for g, ms in given.items() if value in ms), None) if given else \
-            (dataset.samples.get(value) or {}).get("condition")
-        name = where.removeprefix("params.")
-        if not owner or name == where or name not in supplied:
-            return ""
-        old = supplied[name]
-        new = dict(supplied, **{name: [owner if v == value else v for v in old] if isinstance(old, list) else owner})
-        if str(query.get("name", "")).startswith("composed-"):
-            named = (query.get("parameters", {}).get(ASKED) or {}).get("default") or [
-                e["measure"] for e in query.get("measures") or [] if isinstance(e, dict)]
-            call = (f"compose(measures={json.dumps(named, ensure_ascii=False)}, params="
-                    + json.dumps({k: v for k, v in new.items() if k != ASKED}, ensure_ascii=False) + ")")
-        else:
-            call = f"run(query={json.dumps(query.get('name'))}, params={json.dumps(new, ensure_ascii=False)})"
-        return (f" {value!r} is a sample, of condition {owner!r} (its samples: "
-                f"{', '.join(given[owner] if given else dataset.members(owner))}); a condition parameter takes the "
-                f"condition, all its samples together. With the condition: {call}.")
-
-    def normalize(value, kind, where):
-        valid = _typed(value, kind)
-        if valid is None:
-            issue(where, "unknown parameter type", got=kind)
-            return value
-        if not valid:
-            form = REGION_FORMS.get(kind) if isinstance(kind, str) else None
-            issue(where, "wrong parameter type", got=value, expected=kind,
-                  got_type=type(value).__name__,
-                  hint=(f"{where} should be {kind!r}: {form}; got {type(value).__name__} {value!r}." if form else
-                        f"{where} should be {kind!r}; it is {type(value).__name__}: {value!r}. Change this parameter."))
-            return value
-        if isinstance(kind, str) and kind.startswith("list["):
-            return [normalize(v, kind[5:-1], where) for v in value]
-        if kind == "condition":
-            if value in groups:
-                return value
-            canonical = aliases.get(value, value)
-            if groups:
-                if canonical in groups:
-                    return canonical
-                issue(where, "unknown condition", got=value, options=list(groups))
-            else:
-                value = canonical
-                if value not in dataset.conditions:
-                    issue(where, "unknown condition", got=value, options=dataset.options("condition"))
-        if kind == "sample" and value not in dataset.samples:
-            issue(where, "unknown sample", got=value, options=dataset.options("sample"))
-        return value
-
-    assembly = dataset.raw.get("assembly")
-
-    contexts = lowering.contexts
-
-    def scoped_values(name, values):
-        return {**values, **{key: values[target] for key, target in contexts.get(name, {}).items() if target in values}}
-
-    refused = set()
-
-    def default_parameter(name, spec, context, included=False, report=True):
-        context = replace_parameters(context, values)
-        try:
-            return parameter_default(library, dataset, name, spec, context if included else scoped_values(name, context),
-                                     included, basis=parameter_basis if report else None)
-        except DefaultRefused as refusal:
-            # only a default the plan takes refuses (the receipt's look at a given parameter's rule does not)
-            if report and name not in refused:
-                refused.add(name)
-                issue("params." + name, refusal.what, got=refusal.got, hint=refusal.hint)
-            return None, "refused"
-
-    # "alias.param": a parameter of an included template or of a step, set by the caller (applied in _expand).
-    dotted = {k: v for k, v in supplied.items() if "." in k and k not in declarations}
-    measure_names = measure_registry(library)
-    from .depth_rule import SEEDS, retired_hint
-    rule_params = list(query.get("depth_rule") or {})
-    for name in [n for n in supplied if n not in declarations and n not in dotted]:  # B23: request (supplied) order
-        if name in measure_names:
-            # a measure name given as a parameter (library_qc=[] to leave the quantity out of a composition)
-            composed = str(query.get("name", "")).startswith("composed-")
-            issue("params." + name, "a measure, not a parameter",
-                  hint=f"{name} is a measure, not a parameter: measures are named in "
-                       + ("params.measures=[...] of this template" if ASKED in declarations and not composed
-                          else "compose(measures=[...])")
-                       + f". To leave it out, drop {name} from params (and from measures if it is there); to compute "
-                       f"it, name it in measures.")
-            continue
-        defined = [m for m in (query.get("measure_outputs") or {}) if (measure_names.get(m) or {}).get("equal_depth_definition")]
-        if defined and (name.endswith("depth_seeds") or name.endswith("same_depth")):
-            # the quality checks' equal depth is part of what their measures are (one draw), not seeds of a check
-            issue("params." + name, "unknown query parameter", got=supplied[name],
-                  hint=f"{name} is not a parameter of this pipeline: {', '.join(defined)} are computed at equal depth as "
-                       "the measures are defined (registry equal_depth_definition: one draw whenever asked, the "
-                       "original depth beside it); no call turns it on or off or sets its seeds. Drop " + name + ".")
-            continue
-        # the long forms the template accepts (parameter_aliases) are names the caller can give too
-        close = difflib.get_close_matches(name, [*declarations, *(a for a in query.get("parameter_aliases") or {} if "." not in a)], 3, 0.5)
-        issue("params." + name, "unknown query parameter",
-              hint=f"{name} is not a parameter of this pipeline; " + (f"did you mean {', '.join(close)}? " if close else '')
-                   + f"parameters you can give: {', '.join(declarations)}. Leave out values you do not need.")
-    for name in sorted(accept - library.checks.keys() - ENGINE_CHECKS):  # B23: sorted
-        issue("accept", "unknown check", got=name)
-    invalid = set()
-    # The generated log-bin rule can read range and switch defaults declared after the scale; a recipe-dependent view
-    # (assembly.view:<recipe>:...) resolves right after its recipe parameter, which may be declared after it.
-    from .param_use import default_reads
-    resolution_order = dict(declarations)
-    for name, spec in declarations.items():
-        if str(spec.get("default_from") or "").startswith("dataset.shared_resolution_for_log_bins:"):
-            reads = default_reads(spec)
-            scope = contexts.get(name, {})
-            reads |= {scope.get(key, key) for key in reads}
-            before = {key: item for key, item in resolution_order.items() if key in reads}
-            resolution_order = {**before, **resolution_order}
-    for name, spec in declarations.items():
-        origin = str(spec.get("default_from") or "")
-        if origin.startswith("assembly.view:"):
-            recipe = contexts.get(name, {}).get(origin.split(":")[1], origin.split(":")[1])
-            if recipe in resolution_order:
-                keys = [k for k in resolution_order if k != name]
-                keys.insert(keys.index(recipe) + 1, name)
-                resolution_order = {k: resolution_order[k] for k in keys}
-    for name, spec in resolution_order.items():
-        if name in supplied:
-            value, source = supplied[name], ("confirmed_groups" if name in derived else
-                                             "condition_order" if name in narrowed else
-                                             "data" if name in generated else "caller")
-        elif spec.get("suggest") == "condition_groups":
-            pending[name] = {"param": name, "options": []}
-            continue
-        elif (default := default_parameter(name, spec, {**supplied, **values})) is not None:
-            value, source = default
-            if source == "refused":
-                invalid.add(name)
-                continue
-            origin = str(spec.get("default_from") or "")
-            if value is None and origin.startswith("param:") and origin[6:] in pending:
-                # its default is a parameter still to be given (asked for above): not an error of its own
-                invalid.add(name)
-                continue
-        else:
-            kind = spec["type"]
-            options = dataset.options(spec.get("suggest", kind[5:-1] if kind.startswith("list[") else kind))
-            if spec.get("suggest") and len(options) == 1:
-                value, source = options[0], "data"
-            else:
-                pending[name] = {"param": name, "options": options}
-                continue
-        origin = str(spec.get("default_from") or "")
-        if source != "caller" and origin.startswith("param:") and origin[6:] in invalid:
-            # a default read from a parameter that is already wrong: that one error, not a second here
-            invalid.add(name)
-            values[name], sources[name] = value, source
-            continue
-        before = len(errors)
-        values[name] = normalize(value, spec["type"], "params." + name)
-        if len(errors) == before and "choices" in spec and values[name] not in spec["choices"]:
-            issue("params." + name, "unsupported parameter value", got=values[name], options=spec["choices"])
-        if len(errors) != before:
-            invalid.add(name)
-        sources[name] = source
-
-    # pair_by: registry or replicate; replicate makes the pairs, so pairs given too would be two answers to one question
-    by = values.get("pair_by")
-    if by is not None and by not in PAIR_BY:
-        issue("params.pair_by", "unknown pairing", got=by, options=list(PAIR_BY),
-              hint=f"pair_by is one of {', '.join(PAIR_BY)}: registry (the registry's paired_control or batch, the "
-                   "default) or replicate (by replicate number, an assumption the registry does not state).")
-    elif by == "replicate" and sources.get("paired_controls") == "caller":
-        issue("params.pair_by", "pairs given twice",
-              hint="pair_by=replicate makes the pairs from the replicate numbers; give either pair_by=replicate or "
-                   "paired_controls, not both.")
-
-    for name, value in dotted.items():
-        values[name], sources[name] = value, "caller"
-
-    # a length that must be whole bins (measure entry `multiple_of`): refused here, not left to fail in the operator
-    from .measure_schema import multiple_errors
-    errors.extend(multiple_errors(library, query, {k: v for k, v in values.items() if k not in invalid}))
-
-    # A grouping is determined by the selected conditions, never guessed from SCC.
-    for name, spec in declarations.items():
-        if name in pending and spec.get("suggest") == "condition_groups" and not invalid:
-            dependencies = {"conditions", "reference_condition"}
-            if dependencies <= values.keys():
-                values[name], sources[name] = dataset.groups(values), "data"
-                del pending[name]
-
-    # Component switches consult the declared dependencies of their verbs.
-    unavailable_components = []
-    for name, declaration in declarations.items():
-        requirement = declaration.get("requires")
-        if requirement and values.get(name):
-            size = replace_parameters(requirement["bin_size"], values)
-            for operator in requirement["operators"]:
-                # the method the values choose (an operator with methods; its default when they name none)
-                spec = library.operators[operator].for_params(values).spec
-                parameters = {**{k: v["default"] for k, v in spec.get("params", {}).items() if "default" in v},
-                              **values}
-                for missing in _missing_references(spec, parameters, library.references.get(assembly, {}), [size]):
-                    unavailable_components.append(dict(component=name, assembly=assembly, operator=operator,
-                        **missing, requested=values[name], reason="reference track not registered"))
-            if any(row["component"] == name for row in unavailable_components):
-                values[name] = []
-                sources[name] = "unavailable_reference"
-
-    # One selected sample: the same-depth branch and switches whose quantities all compare samples are off, and said.
-    # The delivered quantities' declared needs (measures/*.yaml `needs:`) this selection does not meet. When every
-    # quantity asked for falls short the plan stops below, so nothing is switched off first (switching the
-    # same-depth branch off would leave the stopped quantity's steps an empty input to fail on instead).
-    main = main_measures(library, query, values) if not invalid else []
-    unmet = unmet_needs(library, dataset, query, values, supplied) if not invalid else []
-    stopping = bool(main) and set(main) <= {r["item"] for r in unmet if stops(r)}
-    switched_single = (single_sample_switches(library, dataset, query, declarations, values, supplied, main)
-                       if not invalid and not stopping else [])
-    for row in switched_single:
-        sources[row["param"]] = "single_sample"
-    if switched_single:
-        unmet = unmet_needs(library, dataset, query, values, supplied)
-
-    def bind_parameter(value, kind, where):
-        if _refs(value) - values.keys() or _refs(value) & invalid:
-            return value
-        return normalize(replace_parameters(value, values), kind, where)
-
-    # For the optional draw, [] and the fixed seeds are the only switch values.
-    # The depth-sensitivity query has no depth rule and takes seeds as its main input.
-    for name in rule_params + (["depth_seeds"] if rule_params and "depth_seeds" in declarations
-                               and "depth_seeds" not in rule_params else []):
-        if sources.get(name) == "caller" and name not in invalid and values.get(name) not in ([], SEEDS):
-            issue("params." + name, "use [] or the fixed seeds", got=values[name], hint=retired_hint(name, rule_params))
-    # a parameter that only works beside another (`only_with: <name>` in its entry; the second site set beside the first)
-    # is refused when given alone: it would be read by nothing
-    for name, spec in declarations.items():
-        partner = spec.get("only_with")
-        if partner and sources.get(name) == "caller" and values.get(name) and partner in declarations and not values.get(partner) \
-                and name not in invalid and partner not in invalid:
-            issue("params." + name, "given without " + partner, got=values[name],
-                  hint=f"{name} is read only together with {partner}; give {partner} too, or drop {name}.")
-    # whether the sample labels are checked before a change is read (label_rule.py): sets label_check before
-    # expansion, and before the depth rule, which then sees the check's measures as asked (as a composition naming
-    # them does)
-    from .label_rule import label_plan, MEASURES as LABEL_MEASURES, PARAM as LABEL_CHECK
-    # a call waiting only for the control may still go without it (absent_control): its label and depth rules read
-    # the samples the call selects, as they do when the control is given (loop-call planned 2 steps without it, 17
-    # with it, when the depth rule waited)
-    waiting = set(pending) - {CONTROL}
-    labelled = label_plan(query, values, sources, selected_groups(dataset, values)) \
-        if LABEL_CHECK in (query.get("parameters") or {}) and not errors and not invalid and not waiting else None
-    # the batch check is computed beside the measures a call names, as the label check is (label_rule.batch_plan); the
-    # measures it added are not what the call named, so no call to copy carries them (`checks_added` below)
-    batched = []
-    if not errors and not invalid and not waiting:
-        from .label_rule import batch_plan
-        batched = batch_plan(query, values)
-    # which depth branch runs, per family seeds parameter (depth_rule.py): sets those parameters before expansion
-    from .depth_rule import depth_plan
-    depth = None
-    if query.get("depth_rule") and not errors and not invalid and not waiting:
-        # An off-by-default seeds parameter cannot say whether the optional output
-        # could be produced. Resolve its other switches with the draw enabled.
-        draw_values = dict.fromkeys((*rule_params, "depth_seeds"), SEEDS)
-
-        def bind_with_draw(value, kind, where):
-            return bind_parameter(replace_parameters(value, draw_values), kind, where)
-
-        readable = depth_readings(query, lambda w, k: _when(w, bind_with_draw, "outputs." + k + ".when"))
-        if contexts:
-            depth = {}
-            for key, rule in query["depth_rule"].items():
-                context = scoped_values(key, values)
-                depth.update(depth_plan({"depth_rule": {key: rule}}, dataset, store, context, sources,
-                                        selected_groups(dataset, context), readable))
-                if key in context:
-                    values[key] = context[key]
-        else:
-            depth = depth_plan(query, dataset, store, values, sources, selected_groups(dataset, values), readable)
-    # a swept qualifier that applies to none of the named measures (measure `applies_with`, read from the id parts of
-    # the same resolved values, after the depth plan) runs on one value: the steps are built once, not per value
-    not_applied = {}
-    if not errors and not invalid and not waiting:
-        from .measure_schema import sweeps_not_applying
-        not_applied = sweeps_not_applying(library, query, values)
-        for name in not_applied:
-            if isinstance(values.get(name), list) and len(values[name]) > 1:
-                values[name] = values[name][:1]
-    later_copies, unapplied = {}, {}
-    if not errors and not invalid and not waiting:
-        from .measure_schema import measures_not_applying
-        later_copies, unapplied = measures_not_applying(library, query, values)
-    exported, unbound, notes, labels, switched_off, scopes, read = {}, {}, {}, {}, {}, {}, set()
-    overrides = {"values": dotted, "used": set(), "paths": set(), "query_values": values} if dotted else None
-    if overrides:
-        from .measure_schema import locked_operator_params
-        overrides["owned"] = locked_operator_params(library, query)
-    steps = _expand(library, query, base, errors, bind_parameter, default_parameter, stack=(query.get("name"),),
-                    exported=exported, unbound=unbound, overrides=overrides, notes=notes, labels=labels,
-                    switched_off=switched_off, scopes=scopes, read=read, measure_checks=lowering.checks,
-                    later_copies=later_copies, unapplied=unapplied)
-    if overrides and overrides.get("applied"):
-        # a dotted override of a length that must be whole bins (the same rule as above, `multiple_of`)
-        from .measure_schema import override_multiple_errors
-        errors.extend(override_multiple_errors(library, query, {k: v for k, v in values.items() if k not in invalid},
-                                               overrides["applied"]))
-    # Each sample's cis contacts (the depth rule's read) go to every verdict step as `sample_depths`, so a verdict row says the
-    # depth ratio of the pairs in its ruler and in its step: a reading, the verdict rule does not use it (pair_contrast)
-    read_depths = {k: v for plan in (depth or {}).values() for k, v in (plan.get("depths") or {}).items() if v}
-    if read_depths:
-        for step in steps:
-            if step.get("operator") == "pair_contrast" and not (step.get("params") or {}).get("sample_depths"):
-                step["params"] = dict(step.get("params") or {}, sample_depths=dict(read_depths))
-    replacements, step_inputs = {}, {}
-    for slot in provide:
-        if slot not in query["inputs"]:
-            # a step's output given instead of computed (an earlier run's object, D77): an input of that output's type
-            # that replaces it, as a declared input with `replaces` does
-            stands_for = exported.get(slot, [slot])
-            if len(stands_for) > 1:
-                # one object would stand for every step of a for_values export (one per value): name the step meant
-                issue("provide." + slot, "one object for several steps", got=stands_for[:20],
-                      hint="give the object for one step: provide={\"<step id or step.output>\": ...}, one entry per step.")
-                continue
-            refs, kind = replaced_output(library, steps, exported, slot)
-            if kind is None:
-                issue("provide." + slot, "unknown input",
-                      hint="provide takes an input the flow declares, or a step's output as the plan lists it (step id, "
-                           "step.output or an include's alias.output), which the given object then replaces.")
-                continue
-            # named apart from the step references it replaces (an input and a step output share one namespace at
-            # execution); the receipt shows it as given:<name>
-            step_inputs["given:" + slot] = {"type": kind, "given_as": slot}
-            replacements.update((ref, "given:" + slot) for ref in refs)
-        elif query["inputs"][slot].get("replaces"):
-            source = query["inputs"][slot]["replaces"]
-            replacements.update((ref, slot) for ref in exported.get(source, [source]))
-    step_names = {s["id"] for s in steps}
-    # A provided object may replace one named output of a step (step.output), e.g. the expected
-    # table of contact_decay; the step itself is then dropped if nothing else uses it.
-    for name in sorted(replacements.keys() - step_names):  # B23: sorted
-        if name.rpartition(".")[0] in step_names:
-            continue
-        issue("inputs." + replacements[name] + ".replaces", "unknown replaced step", got=name)
-    # An output whose `when` list is empty is dropped together with its switched-off steps.
-    # An output taken from a for_values export becomes one output per value (name, name.1, ...).
-    # Outputs a switch turned off (here or in the included template they come from) are listed for the
-    # delivery's not_produced, with the switches that are off.
-    outputs, not_produced = {}, {}
-    kept, left_out_measures, asked_errors = asked_outputs(query, values)
-    errors += asked_errors
-    asked_refs = {}   # the references of every produced output (kept or not), for the left-out measures' steps
-    skipped = {}      # produced outputs not kept: kept after all when they carry an asked measure's table (table_outputs)
-    for k, v in query["outputs"].items():
-        if {"summary", "answer"} & v.keys():
-            issue("outputs." + k, "summary/answer output attributes are no longer supported", got=sorted({"summary", "answer"} & v.keys()),
-                  hint="remove them; the run delivers every file of the output object and its tables are read with detail(run_id, section=\"table\").")
-        read.update("$" + r for r in _refs(v.get("when")))
-        if "when" in v and not _when(v["when"], bind_parameter, "outputs." + k + ".when"):
-            not_produced[k] = _off(v["when"], bind_parameter, "outputs." + k + ".when")
-            continue
-        if v["from"] in switched_off:
-            not_produced[k] = switched_off[v["from"]]
-            continue
-        refs = exported.get(v["from"], [v["from"]])
-        # a sweep copy whose include was switched off (a measure built in the first copy only) exports nothing
-        if any(r in switched_off for r in refs):
-            live_refs = [r for r in refs if r not in switched_off]
-            if not live_refs:
-                not_produced[k] = switched_off[refs[0]]
-                continue
-            refs = live_refs
-        asked_refs[k] = [replacements.get(ref, ref) for ref in refs]
-        if kept is not None and k not in kept:
-            skipped[k] = asked_refs[k]
-            continue
-        for i, ref in enumerate(refs):
-            outputs[k if i == 0 else f"{k}.{i}"] = {**{f: x for f, x in v.items() if f != "when"},
-                                                    "from": replacements.get(ref, ref)}
-    for step in steps:
-        incoming = step["in"]
-        step["in"] = ({k: map_binding(v, lambda ref: replacements.get(ref, ref)) for k, v in incoming.items()} if isinstance(incoming, dict)
-                      else [map_binding(v, lambda ref: replacements.get(ref, ref)) for v in incoming])
-        step["for_each"] = replacements.get(step["for_each"], step["for_each"])
-    all_steps = {s["id"]: s for s in steps}
-    live = set()
-
-    def visit(name):
-        if name not in all_steps:
-            name = name.rpartition(".")[0]
-        if name in all_steps and name not in live and name not in replacements:
-            live.add(name)
-            incoming = all_steps[name]["in"]
-            for binding in incoming.values() if isinstance(incoming, dict) else incoming:
-                for upstream in input_refs(binding):
-                    visit(upstream)
-            for upstream in input_refs(all_steps[name].get("for_each") or []):
-                visit(upstream)
-
-    measure_flow = bool(lowering.checks)
-    if replacements or kept is not None or measure_flow:
-        for spec in outputs.values():
-            visit(spec["from"])
-        if measure_flow:
-            for alias, note in notes.items():
-                required = lowering.checks.get(note["include"], {})
-                if not required or not any(s.startswith(alias + ".") for s in live):
-                    continue
-                for name, kind in required.items():
-                    source = alias + "." + name
-                    for i, ref in enumerate(exported.get(source, ())):
-                        ref = replacements.get(ref, ref)
-                        visit(ref)
-                        outputs[source if i == 0 else f"{source}.{i}"] = {"type": kind, "from": ref}
-        if kept is not None:
-            for sid in table_writers(library, query, values, scopes, all_steps, live):
-                visit(sid)
-            extra = set(table_outputs(library, query, values, scopes, all_steps, live, skipped))
-            if extra:
-                order = list(query["outputs"])
-                for k in extra:
-                    for i, ref in enumerate(skipped[k]):
-                        outputs[k if i == 0 else f"{k}.{i}"] = {**{f: x for f, x in query["outputs"][k].items() if f != "when"},
-                                                                "from": ref}
-                outputs = dict(sorted(outputs.items(), key=lambda kv: order.index(kv[0].split(".")[0])))
-        steps = [s for s in steps if s["id"] in live]
-    left_out_measures = left_out_rows(query, all_steps, live, asked_refs, left_out_measures, set(replacements)) if kept is not None else []
-    # steps a provided input made unnecessary, and those left out because no asked measure reads them (a left-out
-    # measure's, or a table no measure is registered on)
-    provided = (len(all_steps) - len(closure(all_steps, [r for refs in asked_refs.values() for r in refs], set(replacements)))
-                if replacements else 0) if kept is not None else len(all_steps) - len(steps)
-    by_measures = len(all_steps) - len(steps) - provided
-    skipped = provided
-    used = {spec["from"] for spec in outputs.values()}
-    for step in steps:
-        used.update(ref for binding in (step["in"].values() if isinstance(step["in"], dict) else step["in"])
-                    for ref in input_refs(binding))
-        used.update(input_refs(step.get("for_each") or []))
-    required = set().union(*(_refs(s["params"]) for s in steps), set())
-    no_control, emptied = absent_control(query, values, steps, outputs, pending)
-    inputs, types, counts, unknown_ids = {}, {}, {}, set()
-    input_specs = {**query["inputs"], **step_inputs}
-    for slot, spec in input_specs.items():
-        types[slot] = slot_kinds(spec["type"])
-        counts[slot] = None
-        if slot_kinds(spec["type"]) - library.types.keys():
-            issue("inputs." + slot + ".type", "unknown type", got=spec["type"])
-        if slot not in used:
-            continue
-        required.update(_refs(spec.get("select", {})))
-        if no_control and slot not in emptied and "select" in spec:
-            spec = dict(spec, select=_without(spec["select"], CONTROL))
-        if spec.get("given_as", slot) in provide:
-            ids = provide[spec.get("given_as", slot)]
-            inputs[slot] = [ids] if isinstance(ids, str) else list(ids)
-        elif "select" in spec and not (_refs(spec["select"]) - values.keys()) and not (_refs(spec["select"]) & invalid):
-            try:
-                inputs[slot] = select_with_earlier(dataset, store, spec, values, earlier)
-            except (KeyError, ValueError, OSError) as exc:
-                size = spec['select'].get('bin_size')
-                available = dataset.options('shared_bin_sizes')
-                hint = (f"set {size} to one of the registered resolutions all samples have: {available}."
-                        if isinstance(size, str) and size.startswith('$') and 'resolution' in str(exc)
-                        and not isinstance(exc, UnbalancedLayer) else
-                        f"the dataset has no external set {exc.args[0]!r}; registered: {', '.join(dataset.external_sets) or 'none'}. "
-                        "Declare unregistered files in run's external_sets (how: describe(names=[\"external_sets\"]))."
-                        if isinstance(exc, KeyError) and 'external_sets' in spec['select'] else '')
-                missing_set = exc.args[0] if isinstance(exc, KeyError) and 'external_sets' in spec['select'] else None
-                if isinstance(exc, UnbalancedLayer) and isinstance(size, str) and size.startswith('$'):
-                    exc = exc.naming(size[1:])   # the parameter this request has (B10: decay_bin_size, not bin_size)
-                issue("inputs." + slot + ".select", str(exc), **({'hint': hint} if hint else {}),
-                      **({'external_set': missing_set} if missing_set else {}))
-        elif "replaces" in spec:
-            continue
-        elif "select" not in spec:
-            needs.append({"input": slot, "type": spec["type"], "count": spec.get("count", {})})
-        if slot in inputs:
-            counts[slot] = len(inputs[slot])
-            before = len(errors)
-            _count(counts[slot], spec, "inputs." + slot, errors)
-            if len(errors) > before and not counts[slot] and "external_sets" in spec.get("select", {}):
-                errors[-1]["hint"] = _declare_hint(dataset, spec)
-            for object_id in inputs[slot]:
-                try:
-                    identity = store.get(object_id)
-                except (KeyError, FileNotFoundError):
-                    unknown_ids.add(object_id)
-                    issue("inputs." + slot, "unknown object", got=object_id)
-                    continue
-                if identity["type"] not in slot_kinds(spec["type"]):
-                    issue("inputs." + slot, "wrong object type", got=identity["type"], expected=spec["type"])
-            # A slot taking several types carries the types actually selected on to the steps reading it.
-            if isinstance(spec["type"], list) and inputs[slot]:
-                types[slot] = {store.get(i)["type"] for i in inputs[slot] if i not in unknown_ids} or types[slot]
-    for name in sorted(required - declarations.keys()):
-        issue("params." + name, "undefined query parameter")
-    needs.extend(pending[n] for n in declarations if n in required and n in pending and n not in no_control)
-    # Stat only the bindings that survived replacement pruning; never hash raw files.
-    known_ids = list(dict.fromkeys(i for ids in inputs.values() for i in ids if i not in unknown_ids))
-    errors.extend(dataset.file_errors(known_ids, store))
-    check_runner_paths(Config(), inputs=(store, library, known_ids))
-    for requirement in query.get("requires", []):
-        if "conditions" in requirement:
-            selected_conditions = {values["reference_condition"], *values["conditions"]} if not invalid and "reference_condition" in values and "conditions" in values else set(dataset.conditions)
-            _count(len(selected_conditions), {"count": requirement["conditions"]}, "requires.conditions", errors)
-        if "declared" in requirement:
-            ids = [i for i in inputs.get(requirement["of"], []) if i in known_ids]
-            missing = [fact for fact in requirement["declared"]
-                       if any(fact not in store.get(i).get("facts", {}) for i in ids)]
-            if missing:
-                checks.append({"check": "declared", "result": "unchecked", "line": "missing facts: " + ", ".join(missing),
-                               "accepted": False, "verdicts": [],
-                               "key": sha256_json(["declared", requirement["of"], ids, requirement["declared"]])})
-
-    if not errors and any("replicates" in r or "resolutions" in r for r in query.get("requires", [])):
-        errors.extend(requirement_errors(dataset, replace_parameters(query["requires"], values), values))
-
-    # A reference pool with one declared matrix uses that identity directly.
-    passthrough = {}
-    for step in steps:
-        ref = step.get("passthrough_single")
-        if ref in inputs and len(inputs[ref]) == 1:
-            passthrough[step['id']] = ref
-    for name, ref in passthrough.items():
-        inputs[name], types[name], counts[name] = inputs[ref], types[ref], 1
-    steps = [step for step in steps if step['id'] not in passthrough]
-    bindings = dict(inputs)
-    ancestry = {slot: [store.get(oid) for oid in ids if oid not in unknown_ids]
-                for slot, ids in inputs.items()}
-    # Which query inputs (and so which parameters) each reference's objects come from.
-    lineage = {slot: {passthrough.get(slot, slot)} for slot in inputs}
-
-    def sample_of(object_id):
-        return None if object_id in unknown_ids else store.get(object_id).get("facts", {}).get("sample", {}).get("value")
-
-    def origin(refs):
-        parts = []
-        for name in sorted(set().union(*(lineage.get(ref, set()) for ref in refs))):
-            select = input_specs[name].get("select", {})
-            used = sorted(_refs(select))
-            if "samples" not in select and "external_sets" not in select:
-                used += [key for key in ("confirmed_groups", "groups") if key in values][:1]
-            if values.get("exclude_samples") and "exclude_samples" not in used:
-                used.append("exclude_samples")
-            setting = ", ".join(f"{key}={str(values.get(key))[:200]}" for key in used)
-            parts.append(f"inputs.{name} selected {len(inputs.get(name, []))} (samples "
-                         f"{[sample_of(i) for i in inputs.get(name, [])]})" + (f", set by parameters {setting}" if setting else ""))
-        return "; ".join(parts)
-    seen_checks, total, reused, restored = set(), 0, 0, 0
-    left_out, delivered_measures = {}, delivered_measures_of(query)
-    from .not_produced import caller_inputs, caller_slots, optional_list
-    given_sets = caller_inputs(query)   # query inputs the caller fills by naming sets: {input: its list parameters}
-    config = Config()
-    stores = _content_stores(config)
-
-    @cache
-    def execution(environment):
-        return step_execution_identity(config, library, environment)
-
-    skip_groups, skip_fragments = cache(lambda: selected_groups(dataset, values)), cache(lambda: fragment_measures(library))
-    # A sample registered with only a .hic, read by an operator that reads coolers: one hic_to_cooler step converts every
-    # such matrix first, each once (hicagent.conversion), and the consumers read the converted coolers.
-    steps, hic_inputs = insert_conversions(library, steps, inputs, store, set(types) | {s["id"] for s in steps})
-    for name, (ids, named_by) in hic_inputs.items():
-        inputs[name], bindings[name], types[name], counts[name] = ids, ids, {"matrix"}, len(ids)
-        ancestry[name], input_specs[name] = [store.get(oid) for oid in ids], input_specs.get(named_by[0], {})
-        lineage[name] = set().union(*(lineage.get(ref, {ref}) for ref in named_by))
-    for step in steps:
-        incoming = step["in"]
-        redirect = lambda ref: passthrough.get(ref, ref)
-        step["in"] = ({k: map_binding(v, redirect) for k, v in incoming.items()}
-                      if isinstance(incoming, dict) else [map_binding(v, redirect) for v in incoming])
-        step["for_each"] = redirect(step["for_each"])
-        where = "steps." + step["id"]
-        if step["id"] in types:
-            issue(where + ".id", "duplicate input or step name")
-        if "operator" in step:
-            if step["operator"] not in library.operators:
-                issue(where + ".operator", "unknown operator", got=step["operator"])
-                types[step["id"]], counts[step["id"]] = set(), None
-                continue
-            operator = library.operators[step["operator"]]
-            if operator.methods:
-                # the method decides the wiring (implementation, image, formats, outputs), so it must be known here
-                chosen = replace_parameters(step.get("params") or {}, values).get("method", operator.default_method)
-                if chosen not in operator.methods:
-                    issue(where + ".params.method", "unknown method", got=chosen, expected=sorted(operator.methods),
-                          hint=f"{step['operator']} has the methods {', '.join(sorted(operator.methods))}; "
-                               "the method must be a literal or a parameter with a value at this point.")
-                    types[step["id"]], counts[step["id"]] = set(), None
-                    continue
-                operator = operator.methods[chosen]
-            spec, step["version"] = operator.spec, operator.version
-        else:
-            method = step.get("method", {})
-            example = 'method: {does: "definition", reference: {source: "source"}, limits: "limits"}'
-            if not isinstance(method, dict):
-                issue(where + ".method", "expected mapping", got=method, expected="mapping", hint=example)
-            elif "reference" in method and not isinstance(method["reference"], dict):
-                issue(where + ".method.reference", "expected mapping", got=method["reference"],
-                      expected="mapping, e.g. {source: \"source\"}", hint=example)
-            spec = {"inputs": {k: _slot(v) for k, v in step["inputs"].items()},
-                    "outputs": {k: _slot(v) for k, v in step["outputs"].items()},
-                    "params": step.get("parameters", {}),
-                    **{k: step[k] for k in ("checks", "combine_checks", "reads_facts", "environment") if k in step}}
-            try:
-                image = bind_environment(library, step["id"], spec)
-            except ValueError as exc:
-                issue(where + ".environment", str(exc))
-                types[step["id"]], counts[step["id"]] = set(), None
-                continue
-            path = Path(step["script"])
-            exists = path.is_file()
-            if not exists:
-                issue(where + ".script", "script file not found", path=str(path))
-            step["version"] = None
-        step["spec"] = spec
-        ref = redirect(step.get("passthrough_single"))
-        if ref is not None and counts.get(ref) == 1:
-            passthrough[step["id"]] = ref
-            passthrough.update({step["id"] + "." + slot: ref for slot in spec["outputs"]})
-            continue
-        # A step whose declared skip precondition this selection does not meet, or that reads a skipped step, is
-        # left out of the plan (with its outputs): it would compute nothing meaningful (skip_reason).
-        listed = step["in"] if isinstance(step["in"], dict) else dict(zip(spec["inputs"], step["in"]))
-        upstream = [r for b in listed.values() for r in input_refs(b)]
-
-        def lost(ref):
-            return left_out.get(ref) or left_out.get(ref.rpartition(".")[0])
-        # a step skipped because it got none of the caller's files is an empty input to an optional list slot reading
-        # it (the slot is left empty below, and the step is skipped in turn only when it has nothing else either);
-        # any other skipped upstream leaves the step out with it
-        gone = next((lost(r) for slot, b in listed.items() for r in input_refs(b) if lost(r) and not (
-            lost(r).get("empty") and slot in spec["inputs"] and optional_list(spec["inputs"][slot]))), None)
-
-        def slot_count(slot):
-            sizes = [counts.get(r) for r in input_refs(listed.get(slot, []))]
-            return None if None in sizes else sum(sizes)
-        lacking = sorted(_refs(step.get("params") or {}) & no_control
-                         | ({CONTROL} if no_control and any(r in emptied for r in upstream) else set()))
-        why = None if gone else (
-            dict(needs=f"{lacking[0]} (the control condition the other conditions are compared with)", has="none given",
-                 fix=f"give {lacking[0]}"
-                     + (f", one of {', '.join(pending[lacking[0]]['options'])}" if pending[lacking[0]].get("options") else "")
-                     + " (not guessed from the names; the quantities that do not compare with a control are computed without it)")
-            if lacking else
-            skip_reason(spec, step, slot_count, replace_parameters(step.get("params") or {}, values), values,
-                        skip_groups(), dataset) if any(
-                p.get("otherwise") == "skip" for p in spec.get("preconditions") or []) else None)
-        emptied = {sid for sid, row in left_out.items() if row.get("empty")}
-        if not gone and not why and spec["inputs"]:
-            # every input of the step is an optional set of the caller's files, or reads steps skipped for that, and
-            # none was given: nothing to compute from (a step whose empty input is literal or required keeps its
-            # usual handling; not_produced.caller_slots is the rule)
-            caller = caller_slots(spec["inputs"], listed, given_sets, emptied)
-            if len(caller) == len(spec["inputs"]) and all(slot_count(slot) == 0 for slot in caller):
-                own = sorted({p for refs in caller.values() for r in refs if r in given_sets for p in given_sets[r]})
-                above = [lost(r) for refs in caller.values() for r in refs if lost(r)]
-                if above and not own:
-                    gone = above[0]     # read only from skipped steps: the same reason as theirs
-                else:
-                    fed = sorted(set(own) | {p for row in above for p in row.get("params", [])})
-                    why = dict(needs="at least one input file", has="none given (every input of the step is empty)",
-                               fix="give " + ", ".join(fed), empty=True, params=fed)
-        if gone or why:
-            root = gone["root"] if gone else step["id"]
-            left_out[step["id"]] = dict(gone or why, root=root, step=step["id"], operator=step.get("operator"),
-                                       item=_item_name(step, notes, delivered_measures, skip_fragments()))
-            types[step["id"]], counts[step["id"]] = set(), 0
-            for slot in spec["outputs"]:
-                types[step["id"] + "." + slot], counts[step["id"] + "." + slot] = set(), 0
-            continue
-        step["execution"] = execution(spec.get("environment"))
-        if "operator" not in step and exists:
-            from .confirmed_sources import ConfirmedSourceError, script_versions
-            try:
-                entry, closure_version = script_versions(path, asset_root=library.root)
-            except ConfirmedSourceError as exc:
-                issue(where + ".script", str(exc), path=str(path))
-            else:
-                step["script_source_version"] = entry
-                step["script_closure_version"] = closure_version
-                step["version"] = operator_version(spec, [closure_version], image)
-        for direction in ("inputs", "outputs"):
-            for slot, item in spec[direction].items():
-                if slot_kinds(_slot(item)["type"]) - library.types.keys():
-                    issue(where + "." + direction + "." + slot, "unknown type", got=_slot(item)["type"])
-        incoming = step["in"]
-        if isinstance(incoming, list):
-            omitted = list(spec["inputs"])[len(incoming):]
-            if len(incoming) > len(spec["inputs"]) or any(not _optional(_slot(spec["inputs"][s])) for s in omitted):
-                issue(where + ".in", "wrong number of input slots", got=len(incoming), expected=len(spec["inputs"]))
-            incoming = dict(zip(spec["inputs"], incoming))
-        step["in"] = incoming
-        # optional list slots reading steps skipped for want of the caller's files: left empty, and said (`without`)
-        without = {}
-        for slot, binding in list(incoming.items()):
-            dropped = [r for r in input_refs(binding) if (lost(r) or {}).get("empty")]
-            if dropped:
-                incoming[slot] = _without_refs(binding, set(dropped))
-                without[slot] = sorted({p for r in dropped for p in lost(r).get("params", [])})
-        if without:
-            step["without"] = without
-        for slot in [s for s in incoming if s not in spec["inputs"] and s != CONVERTED]:  # B23: binding order
-            issue(where + ".in." + slot, "unknown operator slot")
-        for slot in [s for s in spec["inputs"] if s not in incoming]:
-            if _optional(_slot(spec["inputs"][slot])):
-                incoming[slot] = []
-            else:
-                issue(where + ".in." + slot, "missing operator slot")
-        each = step["for_each"]
-        if each and each not in [ref for binding in incoming.values() for ref in input_refs(binding)]:
-            issue(where + ".for_each", "for_each must reference an input", got=each)
-        # bind_inputs hands every slot naming the for_each reference only the current item. A second such slot
-        # reads like the whole list but is not (the depth draw's reference was each sample itself, so nothing was thinned).
-        walking = [slot for slot, binding in incoming.items() if not isinstance(binding, dict) and each in input_refs(binding)]
-        # (`{from: <ref>, all: true}` is the whole list, the way to bind it here.)
-        for slot in walking[1:]:
-            issue(where + ".in." + slot, "slot gets only the current for_each item", got=each,
-                  hint=f"{where}.in.{slot} is bound to the same reference {each} as for_each; when the items are expanded this slot gets only the current item each time, "
-                       f"not the whole list. For the whole list write {{from: {each}, all: true}}; for the object matching the current item write {{from: {each}, match: sample}}.")
-        jobs = counts.get(each) if each else 1
-        total += jobs or 0
-        for slot, binding in incoming.items():
-            if slot == CONVERTED:
-                continue
-            refs = input_refs(binding)
-            pairs = matched(binding)
-            if pairs and not each:
-                issue(where + ".in." + slot, "match requires for_each")
-            for ref in refs:
-                if ref not in types:
-                    issue(where + ".in." + slot, "unknown or forward input reference", got=ref)
-                elif slot in spec["inputs"]:
-                    expected = _slot(spec["inputs"][slot])
-                    if types[ref] and not types[ref] <= slot_kinds(expected["type"]):
-                        issue(where + ".in." + slot, "input types do not match", got=sorted(types[ref]), expected=expected["type"])
-            if slot in spec["inputs"] and "operator" in step and "matrix" in slot_kinds(_slot(spec["inputs"][slot])["type"]):
-                unread = {}
-                allowed = spec.get("matrix_formats") or ["cooler"]
-                for ref in refs:
-                    for obj in ancestry.get(ref, []) if ref in inputs else []:
-                        fmt = obj.get("facts", {}).get("matrix_format", {}).get("value") or "cooler"
-                        if obj.get("type") == "matrix" and fmt not in allowed:
-                            unread.setdefault(fmt, []).append(sample_of(obj["object_id"]) or obj["object_id"])
-                for fmt, samples in unread.items():
-                    if fmt == "juicer_hic" and CONVERTED in incoming:
-                        continue   # converted to a cooler by the hic_to_cooler step this one waits for
-                    readers = sorted(n if m is None else f"{n} (method {m})"
-                                     for n, o in library.operators.items()
-                                     for m, x in ((o.methods or {None: o}).items())
-                                     if fmt in (x.spec.get("matrix_formats") or []))
-                    issue(where + ".in." + slot, "matrix format the operator does not read", operator=step["operator"], format=fmt,
-                          samples=samples,
-                          hint=f"{step['operator']} (step {step['id']}) reads {', '.join(allowed)} matrices; "
-                               f"{len(samples)} of the matrices bound to {where}.in.{slot} are {fmt} (Juicer maps: "
-                               f"{', '.join(map(str, samples[:6]))}{' ...' if len(samples) > 6 else ''}). Operators that read {fmt}: "
-                               f"{', '.join(readers) or 'none'}. Leave out the measures that need this step (measures=[...]), or "
-                               "register a cooler/mcool of these samples; nothing was computed.")
-            # a matched binding is one object, also from several references (a for_each walking several, _expand)
-            sizes = [1] if pairs else [counts.get(ref) if whole(binding) else 1 if each == ref else counts.get(ref) for ref in refs]
-            count = None if None in sizes else sum(sizes)
-            if slot in spec["inputs"]:
-                before = len(errors)
-                _count(count, _slot(spec["inputs"][slot]), where + ".in." + slot, errors)
-                if len(errors) > before and origin(refs):
-                    errors[-1]["hint"] = (f"{where}.in.{slot} needs {errors[-1]['expected']} objects, got {count}. "
-                                          f"The count comes from {origin(refs)}; change these parameters so that the count fits.")
-                if len(errors) > before:
-                    errors.extend(e for e in unbound.get((step['id'], slot), []) if not any(x["where"] == e["where"] for x in errors))
-                    # An input that may be empty (count min 0) selected no external set and this step needs one:
-                    # report it on the input with the same how-to-declare hint a required input gets.
-                    for name in sorted(set().union(*(lineage.get(ref, set()) for ref in refs))):
-                        source = input_specs[name]
-                        if (not inputs.get(name) and "external_sets" in source.get("select", {})
-                                and not any(e["where"] == "inputs." + name for e in errors)):
-                            errors.append({"where": "inputs." + name, "what": "wrong object count", "got": 0,
-                                           "expected": errors[before]["expected"], "hint": _declare_hint(dataset, source)})
-            # One object in two roles of the same slot (e.g. reference and comparison): only the caller's input
-            # selections. Step outputs are known here only when reused, and two steps with the same operator, inputs
-            # and parameters share one object (both overview count steps over empty sets), so judging them would
-            # fail the second identical run that the first passed.
-            holders = {}
-            for ref in refs:
-                if not pairs and ref != each and ref in inputs:
-                    for object_id in bindings.get(ref, []):
-                        holders.setdefault(object_id, []).append(ref)
-            repeated = [dict(object_id=i, sample=sample_of(i), refs=r) for i, r in holders.items() if len(r) > 1]
-            if repeated:
-                issue(where + ".in." + slot, "same object bound more than once", objects=repeated,
-                      hint=f"in {where}.in.{slot}, {len(repeated)} objects come from more than one reference at once ("
-                           + ", ".join(str(o["sample"] or o["object_id"]) + ": " + " + ".join(o["refs"]) for o in repeated)
-                           + f"); put each object in one role only. The selection comes from {origin(refs)}; change these parameters so that the selections do not overlap.")
-        raw_params = step["params"]
-        actual = replace_parameters(raw_params, values)
-        for name in [n for n in actual if n not in spec.get("params", {})]:  # B23: step params order
-            # Scripts may omit parameter type declarations; params always holds actual values.
-            if "operator" in step or step.get("parameters"):
-                issue(where + ".params." + name, "unknown operator parameter")
-        for name, declaration in spec.get("params", {}).items():
-            if name not in actual and "default" in declaration:
-                actual[name] = declaration["default"]
-            elif name not in actual:
-                issue(where + ".params." + name, "missing operator parameter")
-            if name in actual and not (_refs(raw_params.get(name)) - values.keys()) and not (_refs(raw_params.get(name)) & invalid):
-                actual[name] = normalize(actual[name], declaration["type"], where + ".params." + name)
-        # A check the call accepts can name the step parameters that accepting it sets (check.yaml
-        # if_accepted_params): pc1_orientation keeps E1 where it is not the GC axis, which the step otherwise
-        # withholds (B5, 11-20). Only on the steps that place the check, and only where the step does not set the
-        # parameter itself; the value is in the step's params, so the reuse key tells the two apart.
-        for placed in spec.get("checks", []):
-            manifest = getattr((getattr(library, "checks", None) or {}).get(placed["check"]), "manifest", None) or {}
-            if placed["check"] in accept:
-                for name, value in (manifest.get("if_accepted_params") or {}).items():
-                    if name in spec.get("params", {}) and name not in raw_params:
-                        actual[name] = value
-        step["params"] = actual
-        ancestors = {obj["object_id"]: obj
-                     for binding in incoming.values() for ref in input_refs(binding)
-                     for obj in ancestry.get(ref, [])}
-        ancestry[step["id"]] = list(ancestors.values())
-        for slot in spec["outputs"]:
-            ancestry[step["id"] + "." + slot] = list(ancestors.values())
-        for what, hint in weight_refusals(spec, actual, [o for o in ancestors.values() if o.get("type") == "matrix"]):
-            issue(where + ".params.weight", what, got=actual.get("weight"), hint=hint)
-        # One assembly check covers direct queries and every expanded include,
-        # including steps whose upstream matrices will only exist at runtime.
-        # Chromosome names are spelled as the input matrices spell them (else as the dataset's matrices do): chr9
-        # and 9, chrM and MT name one chromosome when the lengths agree (chromnames). A request's chroms and an
-        # assembly default are renamed to that spelling here, so either spelling compiles and gives one reuse key.
-        axis = next((dict(a) for obj in ancestors.values()
-                     if (a := obj.get("facts", {}).get("reference", {}).get("value", {}).get("chroms"))), None)
-        spelling = axis or matrix_chroms(dataset)
-        assembly_sizes = (library.references.get(assembly, {}).get("chromsizes_lengths") or {}) if assembly else {}
-        for name in ("chroms", "exclude_chroms"):
-            if spelling and isinstance(actual.get(name), list):
-                # A name the request writes as the assembly does takes the assembly's length (chrM / MT need it).
-                actual[name] = chromnames.spell([str(c) for c in actual[name]], spelling, assembly_sizes)
-        # A region or locus parameter names one chromosome: renamed to the same spelling and checked below as chroms
-        # is, so a name the matrices lack stops here, not after the steps before the plot.
-        places, spans = {}, {}
-        for name, declaration in spec.get("params", {}).items():
-            kind = declaration.get("type")
-            parts = region_parts(actual.get(name), kind) if isinstance(kind, str) and kind in REGION_FORMS else None
-            if parts:
-                text = actual[name].strip()
-                chrom = chromnames.spell([parts[0]], spelling, assembly_sizes)[0] if spelling else parts[0]
-                actual[name] = chrom + text[len(parts[0]):]
-                places[name] = chrom
-                if parts[1] is not None:
-                    spans[name] = parts[1:]
-        shown = chromnames.show(spelling or [], 40)
-        if assembly in library.references:
-            reference = library.references[assembly]
-            sizes = reference.get("chromsizes_lengths") or {c: None for c in reference["chroms"]}
-            for name in ("chroms", "exclude_chroms", *places):
-                chroms = [places[name]] if name in places else actual.get(name, [])
-                if isinstance(chroms, list):
-                    known = chromnames.rename(chroms, sizes, axis)
-                    if unknown := sorted(c for c in set(chroms) if c not in sizes and c not in known):
-                        issue(where + ".params." + name, "chromosomes absent from assembly", got=unknown, assembly=assembly,
-                              matrix_chroms=list(spelling or []),
-                              hint=f"{assembly} names its chromosomes {chromnames.show(sizes, 40)} and has no "
-                                   f"{', '.join(unknown)}; the input matrices have {shown}. Set {where}.params.{name} "
-                                   "to names of the matrices (chr9 / 9, chrM / MT are one chromosome when the lengths "
-                                   "agree).")
-            bin_sizes = set()
-            for obj in ancestors.values():
-                facts = obj.get("facts", {})
-                axis = dict(facts.get("reference", {}).get("value", {}).get("chroms", []))
-                for name in ("chroms", *places):
-                    chroms = [places[name]] if name in places else actual.get("chroms", [])
-                    if axis and isinstance(chroms, list) and (absent := sorted(set(chroms) - axis.keys())):
-                        issue(where + ".params." + name, "chromosomes absent from input matrix", missing=absent,
-                              object_id=obj["object_id"], matrix_chroms=list(axis),
-                              hint=f"the input matrix has no {', '.join(absent)}; its chromosomes are "
-                                   f"{chromnames.show(axis, 40)}. Set {where}.params.{name} to some of them (chr9 / 9, "
-                                   "chrM / MT are one chromosome).")
-                # A region or locus past the chromosome's end: the plot or profile would silently cover less than
-                # was asked, or nothing (a start past the end).
-                for name, (start, end) in spans.items():
-                    length = axis.get(places[name])
-                    if length and end > length and not any(e["where"] == where + ".params." + name for e in errors):
-                        fix = (f"{places[name]}:{start:,}-{length:,}" if start < length
-                               else f"a start below {length:,}")
-                        issue(where + ".params." + name, "region beyond chromosome end", got=actual[name],
-                              chrom=places[name], chrom_length=length,
-                              hint=f"{places[name]} is {length:,} bp long in the input matrix, and {where}.params.{name} "
-                                   f"ends at {end:,}. Set the end to at most {length:,} ({fix}), or name the "
-                                   f"chromosome alone ({places[name]}) for all of it.")
-                bin_sizes.add(facts.get("binning", {}).get("value", {}).get("bin_size"))
-            for missing in _missing_references(spec, actual, reference, sorted(bin_sizes - {None})):
-                track = missing["track"]
-                what = ("assembly has no registered GC at resolution" if track == "gc"
-                        else "view=arms requires an assembly arm table" if track == "arms"
-                        else "assembly has no registered reference track")
-                issue(where + ".references." + track, what, assembly=assembly, **missing)
-        lineage[step["id"]] = set().union(*(lineage.get(ref, set()) for binding in incoming.values()
-                                            for ref in input_refs(binding)))
-        types[step["id"]] = {_slot(v)["type"] for v in spec["outputs"].values()}
-        counts[step["id"]] = jobs * len(spec["outputs"]) if jobs is not None else None
-        for slot, output in spec["outputs"].items():
-            ref = step["id"] + "." + slot
-            types[ref], counts[ref] = {_slot(output)["type"]}, jobs
-            lineage[ref] = lineage[step["id"]]
-        before, after, after_step = [], [], []
-        for check in spec.get("checks", []):
-            # An after-check on an optional input this step leaves unbound does not apply here (e.g. was the shared
-            # cutoff used). Before-checks still run with the empty binding (they compare whatever was bound).
-            if check.get("after") and any(slot in spec["inputs"] and not input_refs(incoming.get(slot, []))
-                                          for slot in check["on"]):
-                continue
-            placed = after_step if check.get("after") == "step" else after if check.get("after") else before
-            placed.append({"check": check["check"], "on": check["on"], "params": {**values, **actual}})
-        combine = {}
-        for slot, binding in incoming.items():
-            if slot == CONVERTED:
-                continue
-            for kind in sorted(set().union(*(types.get(ref, set()) for ref in input_refs(binding)))):  # B23: sorted; sets the order of scheduled checks
-                for name in library.types.get(kind, {}).get("combine_checks", []):
-                    if name not in spec.get("combine_checks", [name]):
-                        continue
-                    combine.setdefault(name, []).append(slot)
-        for name, slots in combine.items():
-            sizes = []
-            for slot in slots:
-                binding = incoming[slot]
-                sizes.extend([1] if matched(binding) else
-                             [counts.get(ref) if whole(binding) else 1 if ref == each else counts.get(ref)
-                              for ref in input_refs(binding)])
-            if None in sizes or sum(sizes) >= 2:
-                before.append({"check": name, "on": list(dict.fromkeys(slots)), "params": {**values, **actual}})
-        step["checks_before"], step["checks_after"] = [], []
-        placements = [(before, step["checks_before"], incoming), (after, step["checks_after"], {**incoming, **spec["outputs"]})]
-        if after_step:
-            # Once all jobs of the step are done, over the inputs and outputs of every job (executor.publish).
-            step["checks_after_step"] = []
-            placements.append((after_step, step["checks_after_step"], {**incoming, **spec["outputs"]}))
-        for candidates, scheduled, allowed in placements:
-            for check in candidates:
-                if check["check"] not in library.checks:
-                    issue(where + ".checks", "unknown check", got=check["check"])
-                elif set(check["on"]) - allowed.keys():
-                    issue(where + ".checks", "unknown check slot", got=sorted(set(check["on"]) - allowed.keys()))
-                elif check not in scheduled:
-                    hint_names = {name: str(value)[1:] if isinstance(value, str) and value.startswith("$") else name
-                                  for name, value in raw_params.items()}
-                    for slot, binding in incoming.items():
-                        ref = next(iter(input_refs(binding)), slot)
-                        hint_names[slot] = next((name for name, item in query["inputs"].items()
-                                                if name == ref or item.get("replaces") == ref), slot)
-                    check["hint_bindings"] = hint_names
-                    scheduled.append(check)
-        known = all(ref in bindings for binding in incoming.values() for ref in input_refs(binding))
-        for check in step["checks_before"]:
-            checked_in = {slot: incoming[slot] for slot in check["on"]}
-            if all(ref in bindings for binding in checked_in.values() for ref in input_refs(binding)):
-                depends_each = any(matched(binding) or (each in input_refs(binding) and not whole(binding))
-                                   for binding in checked_in.values())
-                for object_id in bindings.get(each, []) if depends_each else [None]:
-                    try:
-                        selected = bind_inputs({**step, "in": checked_in}, bindings, store, object_id)
-                    except (KeyError, ValueError) as exc:
-                        issue(where + ".in", str(exc))
-                        continue
-                    key = sha256_json({"check": check["check"], "objects": {s: sorted(ids) for s, ids in selected.items()}})
-                    if key in seen_checks:
-                        continue
-                    seen_checks.add(key)
-                    try:
-                        from .checks import run_check
-                        result = dict(run_check(library, check["check"], selected, check["params"], store))
-                    except Exception as exc:
-                        result = {"check": check["check"], "result": "unchecked", "line": (str(exc).splitlines() or [type(exc).__name__])[0][:200],
-                                  "verdicts": [], "hint": ""}
-                    if result.get("hint"):
-                        result["hint"] = result["hint"].format_map(check["hint_bindings"])
-                    result.update(key=key, accepted=result["result"] == "mismatch" and check["check"] in accept)
-                    checks.append(result)
-        objects = bindings.get(each, []) if each else [None]
-        hits, predicted, restorable = 0, [], 0
-        for object_id in objects if known else []:
-            try:
-                group = bind_inputs(step, bindings, store, object_id)
-            except (KeyError, ValueError) as exc:
-                issue(where + ".in", str(exc))
-                continue
-            if errors or needs or _refs(step["params"]) - values.keys():
-                continue
-            key = reuse_key(library, store, step, group)
-            hit = store.reuse(key)
-            if hit:
-                hits += 1
-                predicted.extend(hit["objects"])
-            elif _kept_elsewhere(stores, store, step, group, key):
-                restorable += 1
-        reused += hits
-        restored += restorable
-        step["reuse"] = {"status": "runtime" if not known else "reuse" if hits and hits == len(objects) else "compute",
-                         "reused": hits, "total": jobs,
-                         # jobs another workspace's conversion or step store holds: the run copies them (B1, 11-20)
-                         **({"restored": restorable} if restorable else {})}
-        if known and hits == len(objects):
-            bindings[step["id"]] = predicted
-            for index, slot in enumerate(spec["outputs"]):
-                bindings[step["id"] + "." + slot] = predicted[index::len(spec["outputs"])]
-    steps = [step for step in steps if step["id"] not in passthrough and step["id"] not in left_out]
-    # what the skipped steps leave unavailable: one row per skipped step (its reason and fix), the items reading it
-    skips, gates = [], {}
-    for item in query.get("delivers") or []:
-        for gate in str(item.get("when") or "").split(","):
-            if gate.strip() and not gate.strip().startswith("not "):
-                gates.setdefault(item.get("measure"), []).append(gate.strip().rpartition(".")[2])
-    skipped_outputs, skip_hits, lost_outputs = {}, {}, {}
-    for name in list(outputs):
-        ref = outputs[name]["from"]
-        hit = left_out.get(ref) or left_out.get(ref.rpartition(".")[0])
-        if hit:
-            skipped_outputs[name] = f"skipped: {hit['item']} needs {hit['needs']}, has {hit['has']}"
-            skip_hits[name.partition(".")[0]] = hit
-            lost_outputs.setdefault(hit["root"], []).append(name.partition(".")[0])
-            del outputs[name]
-    kept_outputs = {name.partition(".")[0] for name in outputs}
-    merged = {}
-    for root in dict.fromkeys(row["root"] for row in left_out.values()):
-        head = left_out[root]
-        items = list(dict.fromkeys(r["item"] for r in left_out.values() if r["root"] == root))
-        key = (head["item"], head["needs"], head["has"], head["fix"], tuple(items))
-        if key in merged:
-            merged[key]["steps"].append(root)
-            merged[key]["lost"].extend(o for o in lost_outputs.get(root, []) if o not in merged[key]["lost"])
-            continue
-        switches = list(dict.fromkeys(g for n in items for g in gates.get(n, [])))
-        merged[key] = dict(steps=[root], operator=head["operator"], item=head["item"], needs=head["needs"],
-                           has=head["has"], fix=head["fix"], switches=switches, items=items,
-                           lost=list(dict.fromkeys(lost_outputs.get(root, []))))
-        skips.append(merged[key])
-    for row in skips:
-        row["unavailable"] = unavailable_names(row, query.get("measure_outputs") or {}, kept_outputs)
-        del row["lost"]
-    # the label check and the batch check a rule added run beside a measure the call names: when none of those is
-    # computed (each skipped or switched off, the plan stops at them), the checks are not computed on their own either
-    added = [*((labelled or {}).get("added") or []), *batched]
-    if added and kept is not None:
-        table = query.get("measure_outputs") or {}
-        named_out = {o for m in values.get(ASKED) or [] if m not in added for o in table.get(m, [])}
-        if not any(k.partition(".")[0] in named_out for k in outputs):
-            gone = {o for m in added for o in table.get(m, [])} - named_out
-            for k in [k for k in outputs if k.partition(".")[0] in gone]:
-                del outputs[k]
-            keep = closure({s["id"]: s for s in steps}, [o["from"] for o in outputs.values()])
-            steps = [s for s in steps if s["id"] in keep]
-            if (labelled or {}).get("added"):
-                labelled.update(on=False, why="no measure the call names is computed in this plan: the check "
-                                             "runs beside one")
-    for name, spec in outputs.items():
-        spec["from"] = passthrough.get(spec["from"], spec["from"])
-        if spec["from"] not in types:
-            issue("outputs." + name + ".from", "unknown output reference", got=spec["from"])
-        elif types[spec["from"]] and types[spec["from"]] != {spec["type"]}:
-            issue("outputs." + name + ".type", "output types do not match", got=sorted(types[spec["from"]]), expected=spec["type"])
-    unused = unused_parameters(declarations, values, sources, steps,
-                               read | {"$" + r for r in required | _refs(query.get("requires", []))})
-    how = {"samples": {slot: [store.get(i).get("facts", {}).get("sample", {}).get("value") for i in ids]
-                       for slot, ids in inputs.items() if all(i in known_ids for i in ids)},
-           "params": [{"name": n, "value": v, "from": sources[n], **({"unused": True} if n in unused else {}),
-                       **({"given_as": given_as[n]} if n in given_as and sources[n] == "caller" else {})}
-                      for n, v in values.items()],
-           "steps": {"total": total, "reused": reused, "skipped_by_provided": skipped,
-                     **({"restored_from_store": restored} if restored else {}),
-                     **({"left_out_by_measures": by_measures} if kept is not None else {})}}
-    from .label_rule import label_advice
-    named = [m for m in asked_measures(query, values) if m not in
-             {entry["measure"] for entry in query.get("auto_measures") or []}]
-    extras = [
-        {"what": f"{p['family'] or 'family'} same-depth draws", "why": p["why"],
-         "switch": param, "value": SEEDS, "recommended": bool(p.get("hint"))}
-        for param, p in (depth or {}).items() if not p["seeds"] and any(m["asked"] for m in p["measures"].values())
-    ]
-    label_why, label_hint = label_advice(labelled, steps, named)
-    if label_why:
-        extras.append({"what": "sample label check (including same-depth SCC)", "why": label_why,
-                       "switch": LABEL_CHECK, "value": ["enabled"], "recommended": bool(label_hint)})
-    from .extra_advice import side_products
-    extras.extend(side_products(named, values, sources))
-    if extras:
-        how["not_run"] = extras
-        how["hints"] = [{k: v for k, v in row.items() if k != "recommended"}
-                        for row in extras if row["recommended"]]
-    from .measure_schema import annotate_params, recipe_rows
-    annotate_params(library, query, how["params"], declarations,
-                    lambda n: (default_parameter(n, declarations[n], dict(values), report=False) or (None,))[0])
-    for row in how["params"]:
-        if row["name"] in parameter_basis:
-            row["basis"] = parameter_basis[row["name"]]
-        if row["name"] in not_applied:
-            row.update(applies=False, reason=not_applied[row["name"]])
-    if not errors:
-        how["measure_recipes"] = recipe_rows(library, query, values, (profile or {}).get("name"))
-    if sides:
-        how["sides"] = sides
-    # a value the template's lab standard (`standard_defaults`) gave a parameter the call and the dataset left open: said with its source
-    standard_defaults = [{"param": n, "value": values.get(n), **{k: spec.get(k) for k in ("name", "rule", "source")}}
-                         for n, spec in (query.get("standard_defaults") or {}).items()
-                         if n in values and sources.get(n) == "data"]
-    if standard_defaults:
-        how["standard_defaults"] = [{**r, "source": " ".join(str(r["source"] or "").split())} for r in standard_defaults]
-    # an imported set whose coordinates may not be the matrices' (assembly not declared or another, ends past a
-    # chromosome end): said on the run's first screen (the set's cards read how.coordinates), not refused; agrees:
-    # not declared and read as the matrices' assembly from the coordinates (a fact, not something to check)
-    from .importing import coordinate_notes
-
-    def imported():
-        """(input slot, object id, identity) of the imported sets the inputs hold."""
-        for slot, ids in inputs.items():
-            for i in dict.fromkeys(ids):
-                if i in known_ids and store.get(i).get("provenance", {}).get("external_set"):
-                    yield slot, i, store.get(i)
-    coordinates = [{"input": slot, "set": identity["provenance"]["external_set"], **note}
-                   for slot, _, identity in imported() for note in coordinate_notes(identity, dataset.raw.get("assembly"))]
-    if coordinates:
-        how["coordinates"] = coordinates
-    mismatch = assembly_mismatch(store, dataset, inputs, known_ids, values, accept)
-    if mismatch:
-        checks.append(mismatch)
-    # rows of an imported set on chromosomes the matrices do not have (after the chr9 / 9 alias rule): counted here
-    off = [{"input": slot, "set": identity["provenance"]["external_set"], "chrom": chrom, **entry}
-           for slot, _, identity in imported()
-           for chrom, entry in identity.get("facts", {}).get("rows_off_matrices", {}).get("value", {}).items()]
-    if off:
-        how["rows_off_matrices"] = off
-    # registered sets (tracks, interval sets) that cover chromosomes the run's chroms leaves out: said on the plan page,
-    # the reply and the cards, and the operators that label objects mark them excluded_by_chroms (hicagent/chrom_scope)
-    from . import chrom_scope
-    if chrom_scope.chroms_params(values):
-        sets = []
-        for slot, i, identity in imported():
-            if not identity["content"].get("external"):
-                path = store.resolve(i).path
-                if path.suffix == ".parquet" and path.exists():
-                    sets.append({"input": slot, "set": identity["provenance"]["external_set"], "type": identity["type"],
-                                 "counts": chrom_scope.rows_by_chrom(path)})
-        if left := chrom_scope.records(values, sets, matrix_chroms(dataset)):
-            how["chroms_excluded"] = left
-    reuse_warnings = []
-    path_hint = ('Declare external files with select.external_sets in inputs, or pass imported objects with provide; '
-                 'scripts read from inputs, not from path parameters. See describe(names=["external_sets"]) and describe(names=["authoring"]).')
-    def local_paths(value, where, script):
-        if isinstance(value, dict):
-            for name, item in value.items():
-                local_paths(item, where + '.' + str(name), script)
-        elif isinstance(value, list):
-            for index, item in enumerate(value):
-                local_paths(item, where + f'[{index}]', script)
-        elif isinstance(value, str) and script and value.startswith('/'):
-            # a script step's files must come in as declared inputs: only they enter its version and its binds
-            errors.append(dict(where=where, what='an absolute path given as a script parameter', got=value, hint=(
-                f'{where}={value!r} is an absolute path; a script step reads files only through its declared inputs, '
-                'because only they enter the step\'s version and are bound into its image '
-                '(an earlier run\'s object: declare an input of its type and give provide={input: {"object": "<object id>"}}, '
-                'the id detail(run_id=..., section="steps") shows). ' + path_hint)))
-        elif isinstance(value, str) and Path(value).is_absolute() and Path(value).is_relative_to(Path.cwd()):
-            reuse_warnings.append(dict(where=where, value=value, hint=(
-                f'{where}={value!r} is an absolute path under the caller\'s working directory; with another working directory, this parameter makes reuse fail. '
-                + path_hint)))
-    for step in steps:
-        local_paths(step['params'], 'steps.' + step['id'] + '.params', 'script' in step)
-    from .literal_hint import literal_warnings
-    # The quantities the template is asked for all need more samples than selected: stop before running, in the
-    # quantity's words.
-    # The template's main quantities are all under switches left at an empty default (an external set the user
-    # supplies: motif sites, gene sets): its question is not answered, so stop and say which set to give.
-    # a call naming its measures (measures=, plan-asked-only) asks only those: a main quantity it does not name is
-    # not this call's question
-    primary = primary_entries(query, values)
-    off = [w.strip() for e in primary for w in str(e.get("when") or "").split(",") if w.strip()
-           and w.strip() in declarations and w.strip() not in supplied and not values.get(w.strip())]
-    said_off = set()
-    if primary and not main and off:
-        for switch in dict.fromkeys(off):
-            slot = next((s for s in query.get("inputs", {}).values()
-                         if "$" + switch in json.dumps(s.get("select", {}).get("external_sets", ""))), None)
-            items = [e["measure"] for e in primary if switch in str(e.get("when"))]
-            said_off.update(items)
-            rest = [m for m in asked_measures(query, values)]
-            errors.append({"where": "params." + switch, "what": "main quantity off",
-                           "hint": f"{', '.join(items)} (what this template answers) needs {switch}, which is empty"
-                                   + (f": {_declare_hint(dataset, slot)}" if slot else f"; give {switch}.")
-                                   + (f" Giving {switch}=[] explicitly runs only the rest ({', '.join(rest)})." if rest else "")})
-    short = [r for r in unmet if stops(r)]
-    if main and set(main) <= {r["item"] for r in short}:
-        # what the selection can give: not the checks the generator adds (`auto`: label, batch), which are no quantity
-        # of the template and which the plan's own rules turn off for a selection that cannot give them
-        autos = {e["measure"] for e in query.get("measures") or [] if isinstance(e, dict) and e.get("auto")}
-        rest = [m for m in asked_measures(query, values) if m not in {r["item"] for r in short} and m not in added
-                and m not in autos and not (measure_registry(library).get(m) or {}).get("feeds")]
-        other = (f"; what this selection can give: compose(measures={json.dumps(rest)})" if rest else "")
-        errors.extend({"where": "measures." + r["item"], "what": f"needs {r['needs']}", "got": r["has"],
-                       "samples": r["samples"],
-                       "hint": (f"{r['item']} {r['why']}; {r['has']}. To get it: {r['fix']}{other}."
-                                if r["kind"] == "files" else
-                                f"{r['item']} {r['why']} and needs {r['needs']}; this selection has {r['has']} "
-                                f"({', '.join(r['samples']) or 'none'}). To meet it: {r['fix']}{other}.")}
-                      for r in short if r["item"] in main)
-    if not errors:
-        errors.extend(unresolved_position_sets(steps, inputs, store))
-    errors.extend(silent_measures(query, values, outputs, not_produced, skip_hits,
-                                  said_off | {r["item"] for r in unmet if stops(r)}))
-    errors[:] = caller_errors(errors, steps, declarations, supplied, list(groups) or dataset.options("condition"))
-    preconditions = precondition_rows(library, dataset, steps, values, notes, delivered_measures) if not errors else []
-    said = {r["item"] for r in short}
-    preconditions = [r for r in preconditions if r["item"] not in said]
-    skips = [s for s in skips if not set(s["items"]) <= said]
-    one = selected_samples(dataset, values) if not errors else []
-    if len(one) == 1:
-        # One sample: nothing is compared between samples. One line says it (single_sample below) instead of a
-        # replicate row per comparison step and a skip row per pair step.
-        pairs = [s for s in skips if str(s["needs"]).startswith("at least 2 samples")]
-        single = dict(sample=one[0], left_out=sum(len(s["steps"]) for s in pairs),
-                      no_replicates=sorted({r["item"] for r in preconditions}))
-        skips = [s for s in skips if s not in pairs]
-        preconditions = []
-    else:
-        single = None
-    replicate_notes = replicate_origin_rows(library, dataset, steps, values) if not errors else []
-    pairing = pairing_notes(dataset, steps, values, sources) if not errors else []
-    # a delivered quantity's note that names a verb this plan does not run (it describes another branch)
-    from .delivers import held, method_claims
-    text_warnings = [dict(quantity=item['quantity'], phrase=phrase, verbs=verbs, hint=(
-        f"note of {item['quantity']!r} names {phrase!r} ({', '.join(verbs)}), which this plan does not run: "
-        "the note describes another branch of the template; read the table, not the note"))
-        for item in (query.get('delivers') or []) if held(item, values, scopes)
-        for _, phrase, verbs in method_claims(library, [item.get('note', '')], {s.get('operator') for s in steps})
-    ] if not errors else []
-    if not errors:
-        _reuse_inputs(steps)
-    from .not_produced import empty_input_steps, will_not_produce
-    empty = empty_input_steps(steps, query, inputs) if not errors else {}
-    return {"query": query, "params": values, "param_sources": sources, "inputs": inputs, "steps": steps,
-            "preconditions": preconditions, "replicate_notes": replicate_notes, "pairing_notes": pairing,
-            "text_warnings": text_warnings,
-            # declared needs of the delivered quantities not met (unmet_needs) and switches a one-sample selection
-            # turned off (single_sample_switches); both said on the plan page and the reply
-            "unmet_needs": [r for r in unmet if not errors or not stops(r)], "switched_single": switched_single,
-            "single_sample": single,
-            "outputs": outputs, "errors": errors, "needs": needs, "checks": checks, "how": how,
-            "includes": notes, "labels": labels, "switch_scopes": scopes,
-            **({"measure_ports": {name: {**port, "refs": [ref for ref in exported.get(port["from"], [port["from"]])
-                                                        if ref in types]}
-                                 for name, port in lowering.ports.items()}} if lowering.ports else {}),
-            "reuse_warnings": reuse_warnings, "unused_params": unused,
-            "literal_warnings": literal_warnings(dataset, values, steps),
-            "unavailable_components": unavailable_components, "not_produced": not_produced,
-            "skipped": skips, "skipped_outputs": skipped_outputs, "left_out_measures": left_out_measures,
-            # the steps that get no input file of the caller's, and the results this call will not produce (explain)
-            "empty_inputs": empty,
-            "will_not_produce": will_not_produce(query, steps, outputs, not_produced, skipped_outputs, skip_hits,
-                                                 asked_refs, empty, left_out_measures,
-                                                 {m: e.get("title", m) for m, e in measure_names.items()})
-                                if not errors else [],
-            # every step left out, by step id and by operator (a delivered table's folder): its reason
-            "skipped_steps": {k: f"skipped: {row['item']} needs {row['needs']}, has {row['has']}"
-                              for row in left_out.values() for k in (row["step"], row.get("operator")) if k},
-            "depth_plan": depth, "depth_reads": measure_reads(query, values, outputs, depth, measure_names),
-            "label_plan": labelled,
-            # the label check the rule turned off (no replicates) has its own line; it is not a switch to turn on
-            "off_measures": [o for o in off_measures(query, values)
-                             if not (labelled and not labelled["on"] and o["measure"] in LABEL_MEASURES
-                                     and any(g["parameter"] == LABEL_CHECK for g in o["switches"]))],
-            "used_registered": used_registered(query, values, sources, dataset),
-            # the quantity a caller reads for each step (a failed step's error names it, not the step id)
-            "items": {step["id"]: _item_name(step, notes, delivered_measures, skip_fragments()) for step in steps}}
+def _compile_query(dataset, store, params, provide, accept, base, lowering, delivery_errors, earlier=None, profile=None,
+                   *, batch_off_reason=None, compose_resolution=False, excluded_conversions=frozenset(), parts=None):
+    plan = Plan()
+    plan.update(accept=accept, base=base, batch_off_reason=batch_off_reason, compose_resolution=compose_resolution,
+                dataset=dataset, delivery_errors=delivery_errors, earlier=earlier,
+                excluded_conversions=excluded_conversions, params=params, profile=profile,
+                # what the compose stage (planner/compose/lower.py) made of the measure includes: the planner reads it from the plan
+                library=lowering.library, query=lowering.query, resolution_slots=lowering.resolution_slots,
+                measure_checks=lowering.checks, ports=lowering.ports, contexts=lowering.contexts, fixed_params=lowering.fixed_params,
+                provide=provide, store=store, parts=parts or [], part_targets=[])
+    early = normalise(plan)
+    if early is not None:
+        return early
+    bind(plan)
+    expand_fragments(plan)
+    prune_depth(plan)
+    bind_provided(plan)
+    prune_outputs(plan)
+    resolve_inputs(plan)
+    replan_reason = batch_check(plan)
+    if replan_reason:
+        # Re-expand with the switch off so liveness, table delivery and receipts agree.
+        return _compile_query(dataset, store, params, plan.provide, plan.accept, base, lowering, delivery_errors, earlier,
+                              profile, batch_off_reason=replan_reason, compose_resolution=compose_resolution,
+                              excluded_conversions=excluded_conversions, parts=parts)
+    check_inputs(plan)
+    pool_inputs(plan)
+    prepare(plan)
+    convert(plan)
+    run_steps(plan)
+    # Precondition skips are resolved after insertion. Replan when one removes a conversion reader.
+    skipped_conversions = skipped_readers(plan)
+    if skipped_conversions and not (plan.errors or plan.needs or excluded_conversions):
+        return _compile_query(dataset, store, params, plan.provide, plan.accept, base, lowering, delivery_errors, earlier,
+                              profile, batch_off_reason=batch_off_reason, compose_resolution=compose_resolution,
+                              excluded_conversions=skipped_conversions, parts=parts)
+    return report(plan)

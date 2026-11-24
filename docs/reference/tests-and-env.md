@@ -29,7 +29,7 @@ Where to look for a behaviour (all under `tests/core/engine/` unless noted):
 | Measure parameters: levels, variants, id parts, whole bins | `test_measure_schema.py`, `test_optional_control.py` |
 | Execution, reuse, `for_each`, failures, declared cores | `test_reuse.py`, `test_for_each.py`, `test_failures.py`, `test_materialization.py`, `test_declared_cores.py` |
 | Operators: methods, script entries, containers, the pipeline contract | `test_operator_methods.py`, `test_script_entries.py`, `test_container_steps.py`, `test_pipeline_contract.py` |
-| `.hic` input: format choice, conversion, sample facts | `test_matrix_format_choice.py`, `test_hic_default.py`, `test_hic_conversion.py`, `test_hic_library_facts.py` |
+| `.hic` input: format choice, conversion, sample facts, one compartment recipe for both formats | `test_matrix_format_choice.py`, `test_compartment_one_recipe.py`, `test_one_recipe_per_format_lint.py`, `test_hic_default.py`, `test_hic_conversion.py`, `test_hic_library_facts.py` |
 | Discovery, delivery, saving, reply paths, the MCP surface | `test_discovery_flow.py`, `test_find_page.py`, `test_find_questions.py`, `test_find_names.py`, `test_delivery.py`, `test_declared_deliveries.py`, `test_saved_flows.py`, `test_reply_paths.py`, `test_mcp_subprocess.py` |
 | External sets and input checks | `test_external_sets.py`, `test_input_checks.py` |
 | The shipped library (one file per analysis family) | `tests/core/library/` |
@@ -62,5 +62,8 @@ install skips them.
 - An asset set's own `environment.yml` lists what its operators need; the loader does not install it.
 - By default every Python step runs in the registered worker image, not in this environment (`runner: image`; see
   `CONFIG.md` in the repository root).
-- The engine reads `HICAGENT_WORKSPACES`, `HICAGENT_SCRATCH` and `HICAGENT_MAX_PROCS` (the process budget; default the
-  CPU count minus four, at least one). All settings are in `CONFIG.md`.
+- The engine reads `HICAGENT_WORKSPACES` and `HICAGENT_SCRATCH`. `HICAGENT_MAX_PROCS` sets the core budget,
+  which defaults to the CPU count minus four, with a minimum of one. `HICAGENT_MAX_JOBS` sets the maximum number
+  of concurrent jobs per run and defaults to half the core budget, rounded down, with a minimum of one.
+  Set `HICAGENT_MEMORY_ADMISSION=1` to use memory estimates for admission and refuse declared peaks above the
+  memory limit. By default the scheduler admits jobs by their available cores and job slots. See also `CONFIG.md`.

@@ -14,9 +14,10 @@ import pandas as pd
 import pytest
 import yaml
 
-from hicagent.api import has_rows, missing_delivers, public_receipt
+from hicagent.api import has_rows, missing_delivers, public_receipt, record_declared_deliveries
 from hicagent.compiler import compile_query
-from hicagent.delivers import expand, expand_library
+from hicagent.delivery_summary import run_readme
+from hicagent.delivers import expand, expand_library, held, merge_measure_delivers
 from hicagent.executor import _outputs
 from hicagent.library import load
 from hicagent.mcp_server import wire
@@ -67,6 +68,41 @@ def switches(item):
 
 
 # ---- the field checks and what includes pass up ------------------------------------------------------------------
+
+SHARED_DELIVERY = {"quantity": "per-sample value", "table": "score/summary.tsv", "columns": ["sample", "value"],
+                   "measure": "first", "when": "first_enabled"}
+
+
+@pytest.mark.parametrize("columns", [["sample", "value"], ["sample"], ["sample", "value", "count"]])
+def test_measure_deliveries_share_one_declaration_with_the_superset_of_columns(columns):
+    second = dict(SHARED_DELIVERY, measure="second", columns=columns, when="second_enabled")
+    [merged] = merge_measure_delivers([SHARED_DELIVERY, second])
+    assert merged["table"] == SHARED_DELIVERY["table"]
+    assert merged["columns"] == max((SHARED_DELIVERY["columns"], columns), key=len)
+    assert held(merged, {"first_enabled": [], "second_enabled": ["on"]})
+    assert not held(merged, {"first_enabled": [], "second_enabled": []})
+    assert not held(merged, {"first_enabled": [], "second_enabled": ["on"]}, measures={"first"})
+
+
+@pytest.mark.parametrize("change", [{"table": "score/other.tsv"}, {"columns": ["sample", "count"]}])
+def test_incompatible_measure_deliveries_name_both_sources(change):
+    second = dict(SHARED_DELIVERY, measure="second", **change)
+    with pytest.raises(ValueError) as exc:
+        merge_measure_delivers([SHARED_DELIVERY, second])
+    assert all(name in str(exc.value) for name in ("first", "second"))
+
+
+def test_different_quantities_of_one_table_stay_separate_items():
+    # compartment_sign and compartment_switching both read compartment_orientation/orientation.tsv under their own names
+    second = dict(SHARED_DELIVERY, measure="second", quantity="a different value")
+    assert merge_measure_delivers([SHARED_DELIVERY, second]) == [SHARED_DELIVERY, second]
+
+
+def test_different_measures_can_select_different_rows_of_one_table():
+    first = dict(SHARED_DELIVERY, where={"analysis": "a"})
+    second = dict(first, measure="second", quantity="a different value", where={"analysis": "b"})
+    assert merge_measure_delivers([first, second]) == [first, second]
+
 
 def test_every_field_error_of_the_delivers_list_is_listed_at_once_and_a_childs_come_up_in_the_including_template(env):
     bad = [{"quantity": "a", "table": "x/t.tsv", "columns": ["value"], "colums": ["x"]},
@@ -221,13 +257,58 @@ def test_a_declared_table_no_step_of_the_plan_writes_is_kept_in_the_receipt_and_
     track = [{"quantity": "Reference E1", "table": "reference_track/pc1.tsv", "columns": ["E1"]}]
     [kept] = missing_delivers(track, dict(plan, outputs=[{"name": "reference_track"}]), tmp_path)
     assert kept["in_selection"] is True                  # a table in the folder of a kept output is still said when missing
-    # an operator method that writes its own result/ folder (measure_loops juicer_apa) leaves the other method's
+    # an operator method that writes its own result/ folder (loop_pileup juicer_apa) leaves the other method's
     # measure_loops/ tables out of the reply; its own folder's tables are still said when missing
-    apa = dict(plan, expanded=[{"id": "apa", "operator": "measure_loops",
+    apa = dict(plan, expanded=[{"id": "apa", "operator": "loop_pileup",
                                 "spec": {"outputs": {"summary": {"files": ["result/juicer_apa/*/*/summary.tsv"]}}}}])
     rows = {r["table"]: r["in_selection"] for r in missing_delivers(
         loops + [{"quantity": "APA", "table": "juicer_apa/summary.tsv", "columns": ["value"]}], apa, tmp_path)}
     assert rows == {"measure_loops/summary.tsv": False, "juicer_apa/summary.tsv": True}
+
+
+def test_missing_table_reports_the_runtime_root_instead_of_advice_for_an_optional_output(tmp_path):
+    loss = "the reference track has no usable values"
+    table = "comparison/pairs.tsv"
+    query = {"name": "contrast", "delivers": [
+        {"quantity": "paired difference", "table": table, "measure": "difference", "columns": ["value"]},
+    ]}
+    run = dict(
+        run_id="run-1", dataset="toy", query=query, delivery_folder="result/contrast",
+        how={"params": []}, steps=[], outputs=[],
+        expanded=[
+            {"id": name, "operator": "compare",
+             "spec": {"outputs": {"pairs": {"files": [f"result/{table}"]}}}}
+            for name in ("full.compare", "depth.compare", "another.compare")
+        ],
+        unavailable=[
+            {"step": "prepare.reference", "reason": loss},
+            {"step": "normalize.reference", "reason": "requires the reference", "because": "prepare.reference"},
+            {"step": "full.compare", "reason": "requires normalization", "because": "normalize.reference"},
+            {"step": "depth.compare", "reason": "requires normalization", "because": "normalize.reference"},
+        ],
+        failed_steps=[
+            {"step": "prepare.other", "reason": "the other reference failed", "left_out": ["another.compare"]},
+        ],
+        will_not_produce=[
+            {"measure": "difference", "kind": "switch off", "why": ["switch off (plots)", "switch off (course)"],
+             "give": ["plots", "course"]},
+        ],
+    )
+    run["checks"] = missing_delivers(query["delivers"], run, tmp_path)
+    [row] = run["checks"]
+    assert row["in_selection"] and row["result"] == "missing"
+    assert row["why"], row
+    assert row["why"].count(loss) == 1 and "prepare.reference" in row["why"]
+    assert "the other reference failed" in row["why"] and "prepare.other" in row["why"]
+    readme = run_readme(run, tmp_path, None, query, SET)
+    section = readme.split("## Not answered")[1].split("## How far to trust it")[0]
+    assert row["why"] in section and "plots" not in section
+    # a table switched off at compile time (its reason recorded for the table) keeps the switch advice
+    off = dict(run, unavailable=[], failed_steps=[], not_produced={f"result/contrast/{table}": "switch off (plots), not computed"})
+    off["checks"] = missing_delivers(query["delivers"], off, tmp_path)
+    section = run_readme(off, tmp_path, None, query, SET).split("## Not answered")[1].split("## How far to trust it")[0]
+    assert "switch off (plots)" in section and "set plots" in section
+    assert "course" not in section
 
 
 def test_a_real_run_delivers_every_declared_table_with_the_rows_its_where_selects(tmp_path):
@@ -318,6 +399,36 @@ def test_the_scripts_own_files_are_kept_beside_the_engines_records_and_the_calle
     assert ws.store.get(basis["README.md"]["object_ids"][0])["provenance"]["kind"] == "caller_attachment"
     assert result["asset_coverage"]["attachments"] == ["result/README.md"]
     assert result["asset_coverage"]["untracked_files"] == ["result/extra.tsv"]
+
+
+def test_partial_delivery_keeps_independent_files_and_puts_the_cause_on_each_first_screen(project, monkeypatch):
+    from tests.helpers.delivery import delivery_flow
+
+    ws, flow, assets, _ = project
+    monkeypatch.setenv("HICAGENT_MAX_JOBS", "1")
+    delivery_flow(flow, value=17)
+    query = yaml.safe_load(flow.read_text())
+    query["steps"].insert(0, {"id": "read_counts", "operator": "matrix_qc", "in": {"matrix": "source"}})
+    query["outputs"]["counts_qc"] = {"type": "matrix_qc_metrics", "from": "read_counts.metrics"}
+    flow.write_text(yaml.safe_dump(query))
+
+    # Leave compiler, workers, and delivery in place. The test asset's reader refuses the input at execution.
+    reader = assets / "sets/core/operators/matrix_qc.py"
+    with reader.open("a") as source:
+        source.write('\n\ndef run(ctx, inputs, params):\n    raise ValueError("corrupt counts in test input")\n')
+
+    result = ws.run(flow=str(flow))
+    assert result["status"] == "partial", result["errors"]
+    top = flow.parent / result["delivery_folder"]
+    assert json.loads((top / "analysis/measurement.json").read_text()) == {"value": 17}
+    delivered = json.loads((top / "receipt.json").read_text())
+    [failure] = delivered["failed_steps"]
+    assert failure["step"] == "read_counts" and "corrupt counts in test input" in failure["error"]
+    banner = result["hint"].split(" See failed_steps", 1)[0]
+    assert "PARTIAL" in banner and "read_counts" in banner and "corrupt counts in test input" in banner
+    for name in ("README.md", "cards.md"):
+        assert banner in (top / name).read_text().splitlines()[0]
+    assert banner in wire(result).content[0].text
 
 
 @pytest.mark.parametrize("body, line, kind", [
@@ -491,3 +602,169 @@ if __name__ == "__main__":
         MANIFEST.write_text(render(manifest()))
     else:
         sys.stdout.write(render(manifest()))
+
+
+def test_fixed_loop_count_delivery_belongs_to_the_selected_pooled_or_per_sample_measure(tmp_path):
+    from hicagent.api import asked_delivers
+    from hicagent.compiler import measure_registry
+
+    registry = measure_registry(load(SET))
+    tables = {'reference_loops': 'call_loops/summary.tsv',
+              'loop_count_per_sample': 'loop_pair_retention/summary.tsv'}
+    declarations = [dict(next(item for item in registry[measure]['delivers'] if item['table'] == path),
+                         measure=measure) for measure, path in tables.items()]
+    query = {'delivers': declarations}
+    for measure, path in tables.items():
+        plan = dict(receipt(anchor_sets=[], registered_positions=[]), checks=[],
+                    left_out_measures=[{'measure': other} for other in tables if other != measure],
+                    delivery_info={'files': {f'run/{path}': {}}})
+        write(tmp_path, path, 'sample\tcondition\tmetric\tvalue\nC1\tControl\tloop_count\t7\n')
+        assert [(item['measure'], item['table']) for item in asked_delivers(query, plan)] == [(measure, path)]
+        record_declared_deliveries(query, plan, tmp_path, None)
+        assert [(item['measure'], item['path']) for item in plan['delivers']] == [(measure, f'run/{path}')]
+        assert plan['checks'] == []
+
+
+def test_an_unkept_conditional_delivery_is_not_reported_missing_for_a_same_folder_table(tmp_path):
+    from hicagent.api import record_declared_deliveries
+
+    table = 'call_loops/summary.tsv'
+    item = {'measure': 'loop_count_per_sample', 'quantity': 'Pooled loop counts', 'table': table,
+            'columns': ['view', 'metric', 'value'], 'where': {'view': 'chrom', 'metric': 'loop_count'}}
+    run = receipt()
+    path = f"{run['delivery_folder']}/{table}"
+    write(tmp_path, table, 'sample\tmetric\tvalue\nc1\tloop_count\t7\n')
+    run.update(checks=[], delivery_info={'files': {path: {}}},
+               coverage_ledger=[{'kind': 'table', 'state': 'not_applicable', 'measure': None, 'output': None, 'step': None,
+                                 'facts': {'table': table, 'line': 'not applicable: no conditional delivery producer was kept'}}])
+    record_declared_deliveries({'delivers': [item]}, run, tmp_path, None)
+    assert run['delivers'] == []
+    assert run['checks'] == []
+
+
+def test_composed_measure_finds_tables_delivered_under_its_output_ports(tmp_path):
+    ws = toy_workspace(tmp_path)
+    result = ws.compose(["region_contact_counts"], params={"contact_regions": ["chrA:0-20000"]})
+    assert result["status"] == "completed", result.get("errors")
+    receipt_ = ws.store.read_receipt(result["run_id"])
+    regional = [item for item in receipt_["delivers"] if item["measure"] == "region_contact_counts"]
+    assert {item["path"].removeprefix(result["delivery_folder"] + "/") for item in regional} == {
+        "samples/samples.tsv", "conditions/conditions.tsv",
+        # the regions one bin wider and narrower are computed beside the regions as given (4B-C3, axis region_window)
+        "samples_shifted/samples_shifted.tsv", "conditions_shifted/conditions_shifted.tsv",
+        # the summary step delivers the levels table of the readings (dev cards S3-16..S3-20: summaries among the delivered tables)
+        "region_contact_counts_summary_levels/levels.tsv",
+    }
+    assert all(has_rows(tmp_path / item["path"], item.get("where")) for item in regional)
+    assert "region_contact_counts" in receipt_["card_details"]["measures"]
+
+
+def test_declared_pair_table_resolves_every_matching_split_file(tmp_path):
+    from hicagent.api import record_declared_deliveries
+
+    item = {"measure": "domain_strength", "quantity": "Domain pairs", "table": "compare/pairs.tsv",
+            "columns": ["analysis", "left", "right"], "where": {"analysis": "strength"}}
+    run = receipt()
+    run["checks"] = []
+    paths = [f"compare/strength/w{window}/pairs.tsv" for window in (200, 500)]
+    texts = {path: f"analysis\tleft\tright\twindow\nstrength\t1\t2\t{window}\n"
+             for path, window in zip(paths, (200, 500))}
+    texts["compare/count/pairs.tsv"] = "analysis\tleft\tright\ncount\t1\t2\n"
+    run["delivery_info"] = {"files": {
+        f"{run['delivery_folder']}/{path}": {"operator": "compare", "step": path.split("/")[1]}
+        for path in texts}}
+    for path, table in texts.items():
+        write(tmp_path, path, table)
+    record_declared_deliveries({"delivers": [item]}, run, tmp_path, None)
+
+    assert run["checks"] == []
+    assert run["delivers"][0]["paths"] == [f"{run['delivery_folder']}/{path}" for path in paths]
+
+
+def test_completed_export_missing_its_advertised_table_is_a_delivery_error(tmp_path):
+    from hicagent.api import record_declared_deliveries
+    from hicagent.delivery import DeliveryDeclarationError
+
+    run = receipt()
+    run.update(checks=[], outputs=[{"name": "value", "object_id": "met-1"}],
+               steps=[{"id": "score", "status": "completed", "outputs": ["met-1"]}],
+               expanded=[{"id": "score", "operator": "score",
+                          "spec": {"outputs": {"value": {"files": ["result/score/summary.parquet"]}}}}])
+    query = {"delivers": [{"quantity": "Sample strength", "table": "score/summary.tsv", "columns": ["value"]}]}
+    with pytest.raises(DeliveryDeclarationError, match="score/summary.tsv"):
+        record_declared_deliveries(query, run, tmp_path, None)
+
+
+@pytest.mark.parametrize("recorded_switch", [False, True])
+def test_a_produced_table_with_no_matching_rows_does_not_get_switch_advice(tmp_path, recorded_switch):
+    from hicagent.api import record_declared_deliveries
+
+    item = {"quantity": "paired difference", "table": "compare/pairs.tsv", "measure": "difference",
+            "columns": ["value"], "where": {"branch": "main"}}
+    query = {"name": "contrast", "delivers": [item]}
+    write(tmp_path, "compare/primary/pairs.tsv", "branch\tvalue\ndepth\t3\n")
+    run = dict(receipt(), run_id="run-1", dataset="toy", query=query, checks=[], outputs=[],
+               steps=[{"id": "compare", "status": "completed", "inputs": {}}],
+               expanded=[{"id": "compare", "operator": "compare", "spec": {}}],
+               delivery_info={"files": {"run/compare/primary/pairs.tsv": {
+                   "operator": "compare", "step": "compare", "source": "asset"}}},
+               will_not_produce=[{"measure": "difference", "kind": "switch off", "whole": False,
+                                  "why": ["switch off (plots)"], "give": ["plots"]}])
+    if recorded_switch:
+        run["not_produced"]["run/compare/pairs.tsv"] = "switch off (plots), not computed"
+    record_declared_deliveries(query, run, tmp_path, None)
+
+    [check] = run["checks"]
+    assert check["result"] == "missing"
+    assert check["why"] == "the table has no row that where selects"
+    section = run_readme(run, tmp_path, None, query, SET).split("## Not answered")[1].split("## How far to trust it")[0]
+    assert "plots" not in section
+
+
+def test_nested_delivery_keeps_its_rows_separate_from_a_shared_table(tmp_path):
+    ws = toy_workspace(tmp_path)
+    flow = tmp_path / 'associations.yaml'
+    nested = 'association/first/values.tsv'
+    flat = 'association/values.tsv'
+    items = [{'quantity': label, 'table': table, 'columns': ['analysis']}
+             for label, table in [('first', nested), ('second', flat)]]
+    script_flow(flow, 'associations', """
+from hicagent.schema import StepOutput
+
+def run(ctx, inputs, params):
+    path = ctx.staging / 'result' / 'association' / params['key'] / 'values.tsv'
+    path.parent.mkdir(parents=True)
+    path.write_text('analysis\\n' + params['key'] + '\\n')
+    return StepOutput(files={'values': path}, facts={}, stats={})
+""", delivers=items)
+    query = yaml.safe_load(flow.read_text())
+    step = query['steps'][0]
+    query['steps'] = [dict(step, id=label, params={'key': label}) for label in ('first', 'second')]
+    query['outputs'] = {label: {'from': label, 'type': 'metric_table'} for label in ('first', 'second')}
+    flow.write_text(yaml.safe_dump(query))
+
+    result = ws.run(flow=str(flow))
+    assert result['status'] == 'completed', (result.get('errors'), result.get('failed_steps'))
+    tables = {item['table']: item for item in result['delivers']}
+    assert tables.keys() == {nested, flat}
+    for path, label in [(nested, 'first'), (flat, 'second')]:
+        item = tables[path]
+        assert item.get('paths', [item['path']]) == [item['path']]
+        assert pd.read_csv(tmp_path / item['path'], sep='\t')['analysis'].tolist() == [label]
+
+
+def test_split_compose_checks_only_the_current_delivery(tmp_path):
+    query = {"delivers": [
+        {"table": "strength/summary.tsv", "quantity": "Strength"},
+        {"table": "motifs/summary.tsv", "quantity": "Orientation", "measure": "orientation"},
+        {"table": "motifs/loops.tsv", "quantity": "Per-loop orientation", "measure": "orientation"},
+    ]}
+    plan = dict(receipt(), composed={"measures": ["orientation"]}, checks=[], expanded=[
+        {"id": "motifs", "operator": "motifs", "spec": {"outputs": {}}}])
+    write(tmp_path, "motifs/summary.tsv", "value\n1\n")
+    plan["delivery_info"] = {"files": {f"{plan['delivery_folder']}/motifs/summary.tsv": {"step": "motifs"}}}
+
+    record_declared_deliveries(query, plan, tmp_path, None)
+
+    assert [row["table"] for row in plan["delivers"]] == ["motifs/summary.tsv"]
+    assert [row["table"] for row in plan["checks"]] == ["motifs/loops.tsv"]

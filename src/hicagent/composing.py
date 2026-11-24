@@ -1,73 +1,20 @@
 """Write an ordinary flow from a measure list and describe the set's registered choices.
 
-The asset set's composer completes registered measure selections, maps presets
-to declared parameters, and exposes its measure catalog. The same measure
-includes are lowered when a flow is authored directly.
+The engine's composer (planner/compose) completes registered measure selections; the set's catalog and its readings of
+switches and presets are in catalog.py. The same measure includes are lowered when a flow is authored directly.
 """
 import hashlib
 import json
 
-from .library import module_at
-
-
-def composer(lib):
-    path = lib.manifest.get('composer')
-    if not path:
-        raise ValueError(f'asset set {lib.name} registers no composer for composing by measure name (composer in assetset.yaml); use run(query=template name).')
-    return module_at(lib.root / path)
-
-
-def _optional(lib, attr):
-    """The composer's function `attr`, or None when the set has no composer or the composer lacks it."""
-    return getattr(composer(lib), attr, None) if lib.manifest.get('composer') else None
-
-
-def set_names(lib):
-    """{name: kind} the asset set registers beyond templates, fragments, operators and types ({} without them)."""
-    names = _optional(lib, 'names')
-    return names() if names else {}
-
-
-def name_page(lib, name):
-    return _optional(lib, 'name_page')(name)
-
-
-def parameter_sets(lib):
-    sets = _optional(lib, 'parameter_sets')
-    return sets() if sets else []
-
-
-def measure_units(lib, names):
-    """{measure: {unit, sample_unit, pair_value}} from the composer's measure_units(), {} without one."""
-    units = _optional(lib, 'measure_units')
-    return units(names) if units else {}
-
-
-def catalog(lib, family=None):
-    """The set's measure catalog (measure_catalog()), or one family's part of it. Whole while it fits
-    planning.PAGE_BUDGET; over it, and when the composer has measure_index(), the family index with a note
-    saying how long the whole is and how to get each family."""
-    from .planning import PAGE_BUDGET
-    gen = composer(lib)
-    if family is not None:
-        return gen.measure_catalog(family)
-    text = gen.measure_catalog()
-    budget = PAGE_BUDGET
-    if len(text) <= budget or not hasattr(gen, 'measure_index'):
-        return text
-    index = gen.measure_index()
-    if len(index) > budget:
-        index = gen.measure_index(names=False)
-    return (f'The whole measure catalog is {len(text):,} characters, over the {budget:,} a page holds, so here is '
-            'its index: each family with its measures. catalog(kind="measures", family="<family>") gives one family\'s lines (what '
-            'each measure is, how users ask for it); describe(names=[<measure>]) gives one measure in full.\n' + index)
+from .planner.compose import measure_selection
+from .value_expansion import slot_kinds
 
 
 # the question of a composition asked without one
 COMPOSED_QUESTION = 'Composed by measure name: '
 
 
-def request_of(measures, qualifiers=None, overrides=None, name=None, question=None, derived_from=None, carried=None):
+def request_of(measures, qualifiers=None, overrides=None, name=None, question=None, derived_from=None, carried=None, parts=None):
     names = [m if isinstance(m, str) else m['measure'] for m in measures]
     digest = hashlib.sha256(json.dumps([measures, qualifiers, overrides] + ([derived_from, carried] if derived_from or carried else []),
                                        sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:8]
@@ -75,6 +22,8 @@ def request_of(measures, qualifiers=None, overrides=None, name=None, question=No
             'question': question or COMPOSED_QUESTION + ', '.join(names),
             **({'qualifiers': qualifiers} if qualifiers else {}),
             **({'parameter_overrides': overrides} if overrides else {}),
+            # compose(parts=): what each asked part names and points at; the composer adds the measures they need (part_measures)
+            **({'parts': parts} if parts else {}),
             # compose(base=, add=, drop=): the question it was built on and what it carries over (from_base)
             **({'derived_from': derived_from} if derived_from else {}), **(carried or {})}
 
@@ -129,8 +78,19 @@ def generate(lib, request):
     candidates = [name for name in entries if name in local]
     out = dict(entries=[], added=[], families={}, resolved={}, ports={}, switched_on=[], choices_refused=[], problems=[])
     if registered:
-        selection = composer(lib).measure_selection({**request, 'measures': registered})
+        selection = measure_selection(lib, {**request, 'measures': registered})
         out.update({key: selection[key] for key in out if key in selection})
+        # the measures the request's parts added (select.part_measures) are named in the flow like the caller's own, so the
+        # plan lowers them; the name of an unnamed composition follows what it holds
+        if selection.get('part_measures'):
+            out['part_measures'] = selection['part_measures']
+        for row in selection.get('part_measures') or []:
+            for name in row['added']:
+                entries.setdefault(name, name)
+                registered.append(name)
+        if selection.get('part_measures') and request['name'].startswith('composed-'):
+            request = {**request, 'name': 'composed-' + hashlib.sha256(json.dumps(
+                [request['name'], selection['part_measures']], sort_keys=True).encode()).hexdigest()[:8]}
     elif request.get('comparison'):
         raise ValueError('This comparison requires registered measures with per-sample pair values.')
     if out['problems']:
@@ -163,22 +123,6 @@ def generate(lib, request):
         out['entries'].extend({'measure': name} for name in candidates)
         out['families']['workspace candidates'] = candidates
     return {**out, 'flow': flow}
-
-
-def switch_values(lib, params):
-    """(params, notes, problems): the composer's reading of switch values written as true/false (switch_values() in
-    the composer, when it has one; else the params unchanged)."""
-    read = _optional(lib, 'switch_values')
-    return read(params) if read else (params, [], [])
-
-
-def preset_values(lib, name, q, out):
-    """(values, notes, problems) of a named parameter set for the composed template (the composer's preset_values()):
-    the caller's own params are merged over these."""
-    read = _optional(lib, 'preset_values')
-    if read is None:
-        return {}, [], [{'where': 'preset', 'what': f'asset set {lib.name} has no parameter sets', 'hint': 'leave out preset'}]
-    return read(name, q.get('parameters') or {}, out.get('families') or {})
 
 
 # How a composed call takes data files the dataset does not register; the plan page and the MCP compose tool say it.
@@ -251,13 +195,18 @@ def shared_steps(compiled):
     return [ids for ids in groups.values() if len(ids) > 1]
 
 
-def summary(lib, q, composed, compiled):
+def summary(lib, q, composed, compiled, bindings):
     """What a composition's plan page adds to a query's: the measures (named and added) with their family, switch and
     delivered tables, the steps several measures share (run once), the question it was built on and the questions it
     overlaps. Read from the compiled plan the lifecycle explains; nothing is compiled here."""
+    from .delivers import _tokens, sources
+
     tables = {}
+    delivery_gates = set()
     for item in q.get('delivers', []):
-        tables.setdefault(item.get('measure'), []).append(item['table'] + (f" (when {item['when']})" if item.get('when') else ''))
+        for measure, when in sources(item).items():
+            tables.setdefault(measure, []).append(item['table'] + (f" (when {when})" if when else ''))
+            delivery_gates.update(_tokens({'when': when}))
     families, request = composed['families'], composed['request']
     measures = [{'measure': e['measure'], 'family': next(f for f, ms in families.items() if e['measure'] in ms),
                  'added': e['measure'] in composed['added'], 'when': e.get('when'),
@@ -282,11 +231,28 @@ def summary(lib, q, composed, compiled):
         lines.append('How parameters were read: ' + '; '.join(composed['notes']))
     if composed.get('resolved'):
         lines.append('Measures matched by wording: ' + '; '.join(f'{t} → {m}' for t, m in composed['resolved'].items()))
-    lines.append('Measures to compute (measure | family | switch | delivered tables):')
+    lines.append('Measures to compute (measure | family | required parameter | delivered tables):')
     lines += [f"- {m['measure']} | {m['family']} | {m['when'] or '—'} | {', '.join(m['tables']) or 'only used downstream'}"
               + (' | added automatically (a named measure needs it)' if m['added'] else '') for m in measures]
+    if bindings:
+        from .compiler import closure, input_refs
+
+        steps = {step['id']: step for step in compiled['steps']}
+        ports = compiled.get('measure_ports', {})
+        for binding in bindings.values():
+            consumer, source = binding['consumer'], binding['from']
+            roots = [ref for spec in ports.values() if spec['measure'] == consumer for ref in spec['refs']]
+            reads = {ref for sid in closure(steps, roots) for value in steps[sid]['in'].values()
+                     for ref in input_refs(value)}
+            if reads.intersection(ports.get(source, {}).get('refs', [])):
+                lines.append(f"- {consumer} uses {binding['label']} from {source}.")
+    condition_lists = [name for name, spec in q.get('parameters', {}).items()
+                       if name in delivery_gates and spec.get('type') == 'list[condition]']
+    if condition_lists:
+        examples = ', '.join(f'{name}=["<first condition name>", "<second condition name>"]' for name in condition_lists)
+        lines.append(f'For these tables, pass lists of condition names from find in params. Use {examples}.')
     lines.append(f'Shared steps (the same computation, run once and reused by the rest): {len(shared)} groups' + ('' if shared else ', none'))
     lines += ['- ' + ' = '.join(ids) for ids in shared]
-    if any((i.get('type') or '').endswith('_set') for i in (q.get('inputs') or {}).values()):
+    if any(kind.endswith('_set') for i in (q.get('inputs') or {}).values() for kind in slot_kinds(i.get('type') or '')):
         lines.append(EXTERNAL)
     return {'measures': measures, 'shared': shared, 'lines': lines}

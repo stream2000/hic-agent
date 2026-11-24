@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = """
 import json, sys
 from tests.helpers.library import shipped
-from hicagent.composing import composer
-r = composer(shipped()).compose({'name': 'x-seed', 'question': 'seed', 'measures': sys.argv[1:]})
+from hicagent.planner.compose import Composer
+r = Composer(shipped()).compose({'name': 'x-seed', 'question': 'seed', 'measures': sys.argv[1:]})
 print(json.dumps(r, sort_keys=True, default=str))
 """
 

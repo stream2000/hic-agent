@@ -1,6 +1,6 @@
 """A registered reference port is shared by a composition and by its flow form."""
 
-from hicagent.measure_plan import lower_measure_plan
+from hicagent.planner.compose.lower import lower_measure_plan
 from tests.helpers.engine import toy_workspace
 
 

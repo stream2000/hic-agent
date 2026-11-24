@@ -438,3 +438,37 @@ def test_decay_shares_bins_and_ratios_are_read_against_the_control_mean_and_the_
     assert ratios.loc[ratios['sample'].eq('T1') & ratios.against.eq('paired:D1'), 'log2_ratio'].item() == 2.
     missing = ratios.loc[ratios['sample'].eq('D1') & ratios.against.eq('paired:C1/absent')].iloc[0]
     assert np.isnan(missing.log2_ratio) and 'absent' in missing.not_evaluable and out.facts['ratios']['unused_pairs']
+
+
+def test_a_text_domain_table_with_unprefixed_chromosome_names_is_counted(tmp_path):
+    """Arrowhead writes its domains as a text table; on a .hic whose chromosomes are 1..22, X (Rao 2017 hg19) the names
+    read back as numbers, and bioframe refused the frame (coverage wave, Arrowhead with -k KR on chr21)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / 'domains.tsv'
+    pd.DataFrame([('21', 100000, 300000), ('21', 500000, 900000)], columns=['chrom', 'start', 'end']).to_csv(path, sep='\t', index=False)
+    domains = SimpleNamespace(path=path, facts={'sample': 'S1', 'condition': 'C'}, object_id='d1', type='tad_set')
+    slots = {k: [] for k in ('boundaries', 'loops', 'domains', 'peaks', 'relations', 'matrices')}
+    out = operator_module('feature_summary').run(ctx(tmp_path / 'c'), {**slots, 'tads': [domains]},
+                                                 dict(label='called', feature_kinds=[], chroms=['21'], group_by=[], bins_per_decade=10))
+    table = pd.read_parquet(out.files['summary'])
+    assert table.loc[table.metric.eq('tad_count'), 'value'].tolist() == [2]
+
+
+def test_anchor_network_counts_shared_bins_and_transitive_components():
+    from tests.helpers.library import operator_module
+
+    graph = operator_module('loop_anchor_networks')
+    loops = pd.DataFrame([
+        ('chrA', 0, 10, 'chrA', 100, 110),
+        ('chrA', 100, 110, 'chrA', 200, 210),
+        ('chrA', 210, 220, 'chrA', 300, 310),
+        ('chrB', 200, 210, 'chrB', 300, 310),
+    ], columns=graph.BEDPE)
+    exact = graph.graph_tables(loops, resolution=10, tolerance=0)
+    assert exact['anchors'].degree.tolist() == [1, 2, 1, 1, 1, 1, 1]
+    assert exact['loops'].component_size.tolist() == [3, 3, 2, 2]
+    assert exact['distribution'].values.tolist() == [[2, 2], [3, 1]]
+    merged = graph.graph_tables(loops, resolution=10, tolerance=10)
+    assert merged['loops'].component_size.tolist() == [4, 4, 4, 2]
+    assert merged['components'].n_loops.tolist() == [3, 1]
+    assert merged['summary'].largest_component.item() == 4

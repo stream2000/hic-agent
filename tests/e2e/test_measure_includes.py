@@ -9,7 +9,7 @@ import pandas as pd
 import yaml
 
 from hicagent.compiler import compile_query
-from hicagent.measure_plan import lower_measure_plan
+from hicagent.planner.compose.lower import lower_measure_plan
 from tests.helpers.engine import toy_workspace
 
 

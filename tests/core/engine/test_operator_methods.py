@@ -4,6 +4,8 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
+from hicagent.library.closure import ClosureSet
+
 import pytest
 
 from hicagent.compiler import compile_query, reuse_key
@@ -40,20 +42,12 @@ def root(tmp_path):
 
 
 def load(root, spec, name='toy'):
-    library = SimpleNamespace(manifest={}, image_records={}, images={})
+    library = SimpleNamespace(manifest={}, image_records={}, images={}, closures=ClosureSet)
     return _operator(library, name, deepcopy(spec), Path(root), 'toy_package')
 
 
-def legacy_version(root, spec):
-    """The version an operator without methods has: its registration without the described fields, with the digest
-    of its implementation file, as the engine hashed them before methods existed."""
-    described = {k: v for k, v in spec.items() if k != 'does'}
-    return sha256_json([described, [sha256_file(Path(root) / spec['impl'])]])
-
-
-def test_an_operator_without_methods_keeps_its_version(root):
+def test_an_operator_without_methods_has_no_methods(root):
     operator = load(root, old_form())
-    assert operator.version == legacy_version(root, old_form())
     assert operator.methods is None and operator.for_params({'method': 'anything'}) is operator
 
 
@@ -65,7 +59,7 @@ def test_the_default_method_has_the_version_and_the_step_key_of_the_old_form(roo
     renamed = SimpleNamespace(operators={'toy': new}, references={})
 
     def key(lib, operator, params):
-        step = {'operator': 'toy', 'version': operator.version, 'execution': {}, 'spec': operator.spec,
+        step = {'operator': 'toy', 'version': operator.version, 'code': operator.code, 'runtime': operator.runtime, 'execution': {}, 'spec': operator.spec,
                 'params': params}
         return reuse_key(lib, None, step, {})
     before = key(library, old, {'window': 5})
@@ -83,7 +77,7 @@ def test_another_method_has_its_own_version_implementation_outputs_and_key(root)
     assert second.run.__globals__['__file__'].endswith('second.py') and new.run.__globals__['__file__'].endswith('first.py')
     assert new.for_params({})  is new                               # a step that names no method runs the default
     library = SimpleNamespace(operators={'toy': new}, references={})
-    keys = {m: reuse_key(library, None, {'operator': 'toy', 'version': op.version, 'execution': {}, 'spec': op.spec,
+    keys = {m: reuse_key(library, None, {'operator': 'toy', 'version': op.version, 'code': op.code, 'runtime': op.runtime, 'execution': {}, 'spec': op.spec,
                                          'params': {'window': 5, 'method': m}}, {}) for m, op in new.methods.items()}
     assert keys['first'] != keys['second']
     # the method is in the second method's version (its own fields, and its name) even when two methods differ in nothing else
@@ -144,7 +138,7 @@ def test_the_matrix_formats_checked_are_the_chosen_methods(env, root):
 
 
 def test_a_method_with_its_own_inputs_replaces_the_shared_ones_and_leaves_the_default_alone(env, root):
-    # measure_loops juicer_apa reads a .hic file and a loop set, the default method matrices and expecteds
+    # loop_pileup juicer_apa reads a .hic file and a loop set, the default method matrices and expecteds
     spec = new_form()
     spec['methods']['second']['inputs'] = {'table': {'type': 'metric_table', 'count': 1}}
     operator = load(root, spec)

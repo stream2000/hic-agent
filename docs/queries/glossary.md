@@ -77,7 +77,7 @@ The names the library, the engine's pages and these docs use for each concept. `
 | Bin | `term.bin` | cooler bin; resolution = bin size |  |  |
 | Called here (de novo) | `term.called_here` | The current run calls features directly from the matrix using Arrowhead, HiCCUPS or cooltools dots. |  | on the fly |
 | Change | `term.change` |  | change, changed, difference, differ, different, differential, shift, shifted, altered |  |
-| Compartment transition (A/B border) | `term.compartment_transition` | Where A and B meet on an E1 track; boundary_transition_relation, transition_tolerance_bins. Not called "compartment boundary" |  |  |
+| Compartment transition (A/B border) | `term.compartment_transition` | Where A and B meet on an E1 track; boundary_transition_relation, transition_tolerance_bp. Not called "compartment boundary" |  |  |
 | Number | `term.count` |  | count, number of |  |
 | Effect ratio | `term.effect_ratio` |  | effect ratio, ratio of effects, ratio of the effects, fraction of the effect, as a fraction of |  |
 | Endpoint | `term.endpoint` |  | endpoint, end point, final effect, maximal effect, maximum effect, full effect, plateau, levelled off, leveled off, saturate, saturated, saturation |  |

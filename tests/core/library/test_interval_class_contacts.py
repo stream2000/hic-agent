@@ -193,20 +193,12 @@ def test_refusals(tmp_path):
         run(tmp_path / 'c', {'A': 'Ctl'}, distance_bands=[[5000, 2000]])
 
 
-def test_chromosome_pairs_left_out_of_the_trans_sums_are_recorded_and_the_card_says_how_many(tmp_path):
+def test_chromosome_pairs_left_out_of_the_trans_sums_are_recorded(tmp_path):
     """core-set/D G5 F7: a pair without a finite positive trans expected is dropped from the trans sums and counts; the facts
-    name it per sample, the summary carries the count on the trans rows, and the card's support text says how many."""
-    import importlib.util
-    from tests.helpers.library import SET
+    name it per sample and the operator's summary carries the count on the trans rows."""
     summary, _, _, _ = run(tmp_path / 'ok', {'A': 'Ctl'})
     assert run.facts['trans_pairs_skipped'] == {'A': []} and summary.trans_pairs_skipped.dropna().eq(0).all()
     kept, _, _, _ = run(tmp_path / 'cis', {'A': 'Ctl'}, trans=False)
     assert 'trans_pairs_skipped' not in kept and 'trans_pairs_skipped' not in run.facts
     _, _, _, _ = run(tmp_path / 'spoiled', {'A': 'Ctl'}, spoil_trans=True)
     assert run.facts['trans_pairs_skipped'] == {'A': ['c1|c2']}
-    spec = importlib.util.spec_from_file_location('class_cards', SET / 'tools' / 'cards.py')
-    cards = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cards)
-    rows = [{'trans_pairs_skipped': '2'}, {'trans_pairs_skipped': '3'}]
-    assert '2–3 chromosome pair(s) per sample left out' in cards._support(rows, {})
-    assert cards._support([{'trans_pairs_skipped': '0'}, {'trans_pairs_skipped': ''}], {}) == ''

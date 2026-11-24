@@ -82,7 +82,7 @@ so a client does not cut it off.
 | `register_operator` | `ws.register_operator(manifest, replace=False)` | Registers a workspace-local operator as a candidate revision |
 
 `catalog` exists only when the asset set registers lists (`assetset.yaml` `listing:`), and `compose` only when it
-composes by measure names (`composer:`). The shipped sets have both.
+composes by measure names (`composition:`). The shipped sets have both.
 
 **Arguments a tool does not take are refused**, with the closest argument names, instead of being dropped. Without
 this a mistyped `plan_only` would run the whole computation.
@@ -143,7 +143,7 @@ not a reviewed question, so get its plan first (`plan_only=true`) and run it wit
 
 ### register_assets and register_operator
 
-`register_assets()` validates the workspace's configured asset source (the scope check and the composer's check over
+`register_assets()` validates the workspace's configured asset source (the scope check and the build tool's check over
 the whole library) and activates it as an immutable revision; the next request reads it. It refuses another source:
 open another workspace for that. `register_operator(manifest, replace=False)` registers one operator YAML with its
 declared Python sources in the workspace's writable layer as a candidate revision; it cannot replace a shipped

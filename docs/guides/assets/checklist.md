@@ -27,6 +27,7 @@ The brackets indicate the corresponding pitfalls. The archive holds the full tex
 7. Place checks on steps actually used on the main path, each with a trap case. [checks 4.7]
 8. For promotion, list scientific capabilities covered by the first request and separate calculation, Verdict, and presentation. If a parameter or switch is sufficient, extend an existing template. Avoid saving a whole single-request workflow as a large block or retaining only one slice of it. [assets 2.11] [assets 2.12]
 9. Fix the class of user requests represented by the question. Split stages only at real handoffs between people and agents, and leave the "reviewed" status to humans. [assets 2.6]
+10. A newly registered image is placed in the configured images root (the engine config's images path, `/work3/Users/qijun/hicagent-runs/impl/graduation/e2e/images`), and `coverage-wave/fix/tools/image-check.sh <assets>` is clean, before landing. The per-host `~/.local/share/hicagent/images` is not what the engine reads for evaluation runs (11-21: five measure-fill images were missing there; both Q15 runs failed in compose). The batch gate runs the check before tier all.
 
 ## Engine changes (compile, execute, reuse, deliver, save)
 

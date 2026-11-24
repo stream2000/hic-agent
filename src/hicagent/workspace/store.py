@@ -4,8 +4,12 @@ history.jsonl). The exports are live, not legacy. Bulk output stays on disk."""
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
+import logging
+import os
 from pathlib import Path
 import sqlite3
+import struct
+import time
 from urllib.parse import quote
 import uuid
 
@@ -69,6 +73,34 @@ _SCHEMA = (
     'CREATE TABLE workspace_identity (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), uuid TEXT NOT NULL)',
 )
 _DATABASE = '.metadata/workspace.sqlite3'
+# Seconds one connection waits inside SQLite for a lock before _open tries again (sqlite3's own default is 5); each
+# try past the first is logged with the holder's pid.
+BUSY_TIMEOUT = 30
+# Seconds a connection waits in all before the call fails with WorkspaceLocked. Basis: the longest lock seen is a commit
+# stalled behind the host's disk writeback, over 30 s twice in one Q05 run on euphonium (spinning disk, load 28-90,
+# 2026-11-21); 10 min is twenty times that, set by the coverage-wave fix lead: a lock held longer is a stuck process,
+# not a slow disk, and a clear error beats a silent hang.
+LOCK_WAIT_LIMIT = 600
+log = logging.getLogger(__name__)
+
+
+class WorkspaceLocked(RuntimeError):
+    """The workspace database stayed locked by another process past LOCK_WAIT_LIMIT."""
+
+
+def lock_holder(path):
+    """The pid of a process holding SQLite's lock bytes on path (POSIX record locks, F_GETLK), or None: not known for
+    a lock of this same process, an open-file-description lock or a platform without F_GETLK."""
+    try:
+        import fcntl
+        fields = 'hh4xqqi4x'  # struct flock on Linux 64-bit: l_type, l_whence, l_start, l_len, l_pid
+        with open(path, 'rb') as handle:
+            # PENDING, RESERVED and the SHARED range: 512 bytes from 2**30 (sqlite os_unix.c)
+            got = fcntl.fcntl(handle, fcntl.F_GETLK, struct.pack(fields, fcntl.F_WRLCK, os.SEEK_SET, 2 ** 30, 512, 0))
+        kind, _, _, _, pid = struct.unpack(fields, got)
+        return pid if kind != fcntl.F_UNLCK and pid > 0 else None
+    except (ImportError, OSError, struct.error):
+        return None
 NOT_CREATED_HERE = ('{root}: this workspace was not created by this engine (it may come from an older engine); '
                     'start a new workspace.')
 
@@ -174,18 +206,45 @@ class SqliteStore:
     def _connect(self, *, write=False):
         # Short-lived connections can be used from API request threads without
         # ever sharing a sqlite3 connection with a step worker.
+        with connection_lease(self), closing(self._open(write)) as db, db:
+            yield db
+
+    def _open(self, write):
+        """A connection inside its transaction: a read holds its shared lock from the identity check to the end of the
+        block, a write its reserved lock. SQLite locks belong to live transactions (they go with their process), so a
+        busy database is mostly a writer about to finish, however long its commit stalls on a loaded disk (a reader on
+        euphonium gave up after the 30 s busy timeout, 11-21). The lock is waited out up to LOCK_WAIT_LIMIT, each
+        wait past BUSY_TIMEOUT logged; then WorkspaceLocked, never a broken database."""
         uri = f'file:{quote(str(self.database))}?mode=rw'
-        with connection_lease(self), closing(sqlite3.connect(uri, uri=True, timeout=30)) as db, db:
+        started = time.monotonic()
+        while True:
+            left = LOCK_WAIT_LIMIT - (time.monotonic() - started)
+            db = sqlite3.connect(uri, uri=True, timeout=max(0.0, min(BUSY_TIMEOUT, left)))
             try:
+                db.execute('PRAGMA foreign_keys = ON')  # a no-op inside a transaction: set it first
+                db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
                 row = db.execute('SELECT uuid FROM workspace_identity WHERE singleton = 1').fetchone()
             except sqlite3.OperationalError as exc:
+                db.close()
+                if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    waited, holder = time.monotonic() - started, lock_holder(self.database)
+                    who = f'process {holder}' if holder else 'another process (pid not known)'
+                    if waited >= LOCK_WAIT_LIMIT:
+                        raise WorkspaceLocked(
+                            f'The workspace database {self.database} is locked by {who}; this call waited '
+                            f'{waited:.0f} s for it (the limit is {LOCK_WAIT_LIMIT} s) and stopped. Steps that finished '
+                            'are kept: a retry of the same call reuses them.') from exc
+                    log.warning('workspace database %s locked by %s; waited %.0f s so far (%s)',
+                                self.database, who, waited, 'write' if write else 'read')
+                    continue
                 raise ValueError('Workspace database identity is missing; restore the matching database.') from exc
+            except BaseException:
+                db.close()
+                raise
             if not row or row[0] != self._database_uuid:
+                db.close()
                 raise ValueError('Workspace database identity does not match its manifest; restore it before opening.')
-            db.execute('PRAGMA foreign_keys = ON')
-            if write:
-                db.execute('BEGIN IMMEDIATE')
-            yield db
+            return db
 
     def _queue_export(self, db, path, payload):
         db.execute('''INSERT INTO pending_exports VALUES (?, ?)

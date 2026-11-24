@@ -55,7 +55,7 @@ def test_a_changed_version_used_resource_or_sidecar_invalidates_and_an_unused_re
     assert execute(setup, plan)["steps"][0]["reused_from"] == first["run_id"]
     library.references["test"]["content"] = "two"
     assert execute(setup, plan)["steps"][0]["reused_from"] is None
-    plan["steps"][0]["version"] = "new source"
+    plan["steps"][0]["version"] = plan["steps"][0]["code"] = "new source"
     fourth = execute(setup, plan)
     assert fourth["steps"][0]["reused_from"] is None
     plan["steps"][0]["params"]["sidecar"] = "changed attachment"
@@ -94,7 +94,7 @@ def test_an_operator_is_given_only_the_facts_it_declares_it_reads(setup):
     library, store = setup
     first = step()
     first["spec"]["reads_facts"] = {"items": ["sample"]}
-    inputs, references, _ = executor._inputs(library, store, first, {"items": ["input-a"]})
+    inputs, references, _, _ = executor._inputs(library, store, first, {"items": ["input-a"]})
     assert inputs["items"][0].facts == {"sample": "A"} and references == {}
 
 

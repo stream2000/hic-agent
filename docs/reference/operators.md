@@ -36,9 +36,15 @@ Operators that call a published tool through a `container:` entry (the image plu
 move to the direct form when they are next changed; their numbers do not change.
 
 **Workspace operators.** `register_operator(manifest, replace=False)` registers one operator YAML, with its declared
-Python sources, in the workspace's writable layer as a candidate revision: exactly one `operators` entry, typed inputs,
-outputs and parameters, images from the registry. It cannot take the name of a shipped operator. `replace=true` makes
-a new revision; the old one is kept, so runs that used it still resolve.
+sources, in the workspace's writable layer as a candidate revision: at most one `operators` entry, typed inputs,
+outputs and parameters. It cannot take the name of a shipped operator. A Python entry runs in the worker image; a
+script entry (`interpreter:`) must also name an `environment:`, a library image or one the same kind of manifest adds.
+The manifest may carry an `images:` section (with or without an operator): each image is pinned by content
+(`docker://` or `oras://` URI with `@sha256:`, or an absolute `.sif`) and has a `source`; the engine pulls it into
+`local/images/<name>.sif` and writes `<name>.yaml` with its sha256 and size, marked `workspace: true`. A workspace
+image whose file is missing or changed is kept out with its reason, and the workspace still loads. Runs that rest on a
+workspace operator or image list it under "Rests on unreviewed workspace definitions"; nothing a workspace registers
+enters the library. `replace=true` makes a new revision; the old one is kept, so runs that used it still resolve.
 
 ## Operator registration
 
@@ -73,6 +79,7 @@ insulation_at_boundaries:
 ```
 
 - **`impl`** names the implementation file, optionally as `filename:function_name`. Default to `run` when the function is omitted. List other source files used by the implementation in `sources`. Their contents contribute to the operator version.
+- **`delivery_folder`** (optional) is the first path part of the tables the operator delivers when it is not the operator's own name: a measure names a delivered table as `<operator>/<file>`, and an operator split out of an older one keeps the old folder (`loop_pileup` and `site_pileup` deliver into `measure_loops/`) so the measures' table paths do not move. The compiler keeps a step that writes a table of an asked measure by this name as well as by the operator's name.
 - **`reads_facts`** lists what facts the operator reads from each input. Only those facts are passed in and their values enter the reuse key.
 - **`reference`** records the original analysis workflow. Use CustardPy for lab standards or the paper when it has a different method. Give the script, version, path, line numbers, identical parts, changes, and reasons. Call the original where possible and leave `differs` empty. In a custom implementation, list each difference. Without a counterpart in the original workflow, use `source: none` and explain the basis. Every operator needs this for the eventual review against original workflows.
 - **`references`** declares reference tracks. `[gc, {track: arms, when: {view: arms}}]` requires GC always and an arm table only for `view=arms`. GC is checked at input resolution by default or at the declared `bin_size`. Compile checks declared dependencies only and ordinary missing-track errors point to `steps.<id>.references.<track>`. List switch parameters can use `requires: {operators: [compartment_call], bin_size: $compartment_bin_size}`. A missing track disables that component and returns `unavailable_components` while others continue.
@@ -108,6 +115,7 @@ class StepContext:
     nproc: int                 # Cores allocated to this job
     references: Mapping[str, Any]   # Assembly to FASTA, chromosome lengths, arm table, and GC tracks by resolution
     run_id: str
+    job_cores: int | None = None  # Fixed grant from HICAGENT_JOB_CORES, where configured
 
 @dataclass
 class StepOutput:

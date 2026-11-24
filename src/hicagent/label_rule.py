@@ -20,26 +20,6 @@ def added_by_generator(query, switch):
                if isinstance(e, dict))
 
 
-def label_plan(query, values, sources, groups):
-    """Resolve the opt-in switch and record which selected conditions have replicates.
-
-    Templates with an automatic label screen default to []. An explicit opt-in
-    adds its QC measures alongside the selected measures.
-    """
-    if PARAM not in (query.get('parameters') or {}) or not added_by_generator(query, PARAM):
-        return None
-    given = values.get(PARAM) if sources.get(PARAM) == 'caller' else None
-    if given is None:
-        values[PARAM], sources[PARAM] = [], 'label_rule'
-    added = []
-    asked = values.get('measures')
-    if given and isinstance(asked, list) and asked:
-        added = [m for m in MEASURES if m not in asked]
-        values['measures'] = asked + added
-    sizes = {c: len(m) for c, m in groups.items() if m}
-    return {'on': bool(given), 'given': given, 'conditions': sizes, 'added': added}
-
-
 def label_advice(plan, steps, named):
     if not plan or plan['on']:
         return None, None
@@ -62,22 +42,22 @@ BATCH_PARAM = 'batch_check'
 BATCH_MEASURES = ('library_batches',)
 
 
-def batch_plan(query, values):
-    """The batch check (library_batches under the `batch_check` switch, added by the asset set's generator like the
-    label check) is computed beside whatever measures a call names, as the label check is: a call naming some measures
-    (measures=[...]) computes only those, so while the switch is on (its default, or as the caller gave it) the check's
-    measure is added to the asked list. It needs no replicates, so it does not depend on the label rule. Returns the
-    measures added."""
-    params = query.get('parameters') or {}
-    if BATCH_PARAM not in params or not added_by_generator(query, BATCH_PARAM):
-        return []
-    on = values[BATCH_PARAM] if BATCH_PARAM in values else (params[BATCH_PARAM] or {}).get('default')
-    asked = values.get('measures')
-    if not on or not isinstance(asked, list) or not asked or 'measures' not in params:
-        return []
-    added = [m for m in BATCH_MEASURES if m not in asked]
-    values['measures'] = asked + added
-    return added
+def batch_only_conversions(library, steps, inputs, store, batch_steps, values=None):
+    """Count the .hic layers that only the automatic batch branch needs converted."""
+    from .planner.converters import reader_needs
+
+    def required(branch):
+        # (matrix, normalization): a layer converted with another normalization for an asked step is not the QC layer
+        out = set()
+        for step in branch:
+            _, needed, normalization = reader_needs(library, step, inputs, store, values)
+            out.update((oid, normalization) for ids in needed.values() for oid in ids)
+        return out
+
+    qc = required(s for s in steps if s['id'] in batch_steps and s.get('operator') == 'matrix_qc')
+    if not qc:
+        return 0
+    return len(qc - required(s for s in steps if s['id'] not in batch_steps))
 
 
 def lines(plan):

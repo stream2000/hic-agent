@@ -95,13 +95,30 @@ def test_boundary_multifactor_annotation_steps_are_skipped_without_an_annotation
     assert skipped == {'full.chain.annotations', 'full.chain.background'}
     ids = {line.split(' = ')[0] for line in plan['plan']}
     assert 'full.chain.enrichment' not in ids and 'full.chain.classes' in ids      # the classes still computed
-    [row] = plan['will_not_produce']
-    assert row['measure'] == 'custard_boundary_class_annotation_enrichment' and row['kind'] == 'skipped'
+    rows = {r['measure']: r for r in plan['will_not_produce']}
+    assert rows['custard_boundary_class_annotation_enrichment']['kind'] == 'skipped'
+    # the multi-scale tracks are a side product, off until scale_windows names windows; the classes are whole
+    scales = rows['custard_boundary_multifactor_classes']
+    assert scales['outputs'] == ['scales'] and 'scale_windows' in scales['give'] and not scales['whole']
     given = ws.run(query='boundary-multifactor-enrichment', params={**params, 'peak_sets': ['ctl']},
                    external_sets={'ctl': peak_set(tmp, 'ctl', 'Control')}, plan_only=True)
     ids = {line.split(' = ')[0] for line in given['plan']}
     assert given['status'] == 'completed' and not given['skipped']
     assert {'full.chain.annotations', 'full.chain.background', 'full.chain.enrichment'} <= ids
+
+
+def test_a_list_given_to_a_single_window_names_the_templates_list_parameter_of_that_concept(ws):
+    # coverage wave call-hints (2), Q07: a window sweep given to the classifier's single window was refused only with
+    # "should be 'int'"; the template's scale_windows (concept of: window) holds that list
+    ws, tmp = ws
+    params = {'reference_condition': 'Control', 'conditions': ['Treatment'], 'factor_groups': {'loader': ['Treatment']},
+              'chroms': ['chrA', 'chrB'], 'bin_size': 50000, 'window': [100000, 200000]}
+    plan = ws.run(query='boundary-multifactor-enrichment', params=params, plan_only=True)
+    [error] = [e for e in plan['errors'] if e['where'] == 'params.window']
+    assert error['what'] == 'wrong parameter type'
+    assert 'scale_windows=[100000, 200000]' in error['hint'] and 'give window one value' in error['hint']
+    single = ws.run(query='boundary-multifactor-enrichment', params={**params, 'window': 'x'}, plan_only=True)
+    assert 'scale_windows' not in next(e for e in single['errors'] if e['where'] == 'params.window')['hint']
 
 
 def test_a_partner_site_set_without_the_first_site_set_is_refused_not_ignored(ws):
@@ -115,3 +132,61 @@ def test_a_partner_site_set_without_the_first_site_set_is_refused_not_ignored(ws
     both = ws.compose(['site_pair_contacts'], params={'site_pair_sets': ['a'], 'site_pair_partner_sets': ['b']}, external_sets=sets,
                       plan_only=True)
     assert not [e for e in both['errors'] if e['where'] == 'params.site_pair_partner_sets'], both['errors']
+
+
+def test_round2_h_a_plan_only_receipt_says_it_did_not_run(ws):
+    # coverage wave round 2 H: a plan-only receipt read "completed" with nothing else saying nothing ran
+    import json
+    ws, _ = ws
+    plan = ws.compose(['compartment_strength'], plan_only=True)
+    assert plan['status'] == 'completed' and plan['plan_only'] is True and plan['plan']
+    stored = json.loads((ws.store.root / 'runs' / plan['run_id'] / 'receipt.json').read_text())
+    assert stored['plan_only'] is True and not stored['outputs']
+
+
+@pytest.mark.parametrize('operator,binding,output', [
+    ('boundary_multifactor_annotation', {'positions': 'table', 'genes': 'genes'}, 'summary'),
+    ('boundary_multifactor_background', {'positions': 'table', 'genes': 'genes'}, 'random'),
+    ('boundary_annotation_adapter', {'annotation': 'genes', 'processed': 'table'}, 'genes'),
+])
+def test_gene_namespace_must_match_the_bound_registry_sets_to_explain(ws, operator, binding, output):
+    ws, tmp = ws
+    gene = tmp / 'gene-namespaces.bed'
+    gene.write_text('chrA\t10\t20\tG1\n')
+    table = tmp / 'gene-namespaces.tsv'
+    table.write_text('gene_id\tlog2FoldChange\tpadj\nG1\t1.0\t0.001\n')
+    facts = dict(assembly='synth1', coordinate_system='BED0', condition='Control', cell='toy',
+                 source='a long and detailed source description ' * 10, role='annotation',
+                 gene_id_namespace='ensembl_gene')
+    sets = {
+        'genes': dict(path=str(gene), type='gene_set', adapter='gene_bed', declare=facts),
+        'table': dict(path=str(table), type='metric_table', adapter='processed_table', declare=facts),
+        'other_genes': dict(path=str(gene), type='gene_set', adapter='gene_bed',
+                            declare=dict(facts, gene_id_namespace='another_namespace')),
+    }
+    # The adapter walks the processed tables and takes coordinates only from the first annotation.
+    adapter = operator == 'boundary_annotation_adapter'
+    gene_sets = ['genes', 'other_genes'] if adapter else ['genes']
+    flow = {
+        'name': 'toy-gene-namespace',
+        'parameters': {'gene_id_namespace': {'type': ['string', 'null'], 'default': None}},
+        'inputs': {
+            'genes': {'type': 'gene_set', 'select': {'external_sets': gene_sets}},
+            'table': {'type': 'metric_table', 'select': {'external_sets': ['table']}},
+        },
+        'steps': [{'id': 'check', 'operator': operator, 'in': binding,
+                   **({'for_each': 'table'} if adapter else {}),
+                   'params': {'gene_id_namespace': '$gene_id_namespace'}}],
+        'outputs': {'result': {'type': 'gene_set' if adapter else 'metric_table', 'from': f'check.{output}'}},
+    }
+    for params in ({'gene_id_namespace': 'ensembl_gene'}, {'gene_id_namespace': ''}, {}):
+        accepted = ws.explain(flow=flow, params=params, external_sets=sets)
+        assert accepted['status'] == 'ready', accepted['receipt']['errors']
+
+    refused = ws.explain(flow=flow, params={'gene_id_namespace': 'ensembl'}, external_sets=sets)
+    assert refused['status'] == 'needs_input', refused['receipt']['errors']
+    [error] = refused['receipt']['errors']
+    assert error['where'] == 'params.gene_id_namespace'
+    assert error['hint'] == ('gene_id_namespace=ensembl was given; the registry declares ensembl_gene on every '
+                             'gene set: give gene_id_namespace=ensembl_gene or leave it empty')
+    assert not ws.store.read_receipt(refused['explain_run_id'])['steps']

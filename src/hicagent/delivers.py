@@ -20,7 +20,7 @@ when/not pair) is one item, needing only the switches all of them need.
 
 Metadata only: none of this reaches a step, a reuse key or the template's version."""
 
-FIELDS = ('quantity', 'table', 'columns', 'where', 'note', 'when', 'measure')
+FIELDS = ('quantity', 'table', 'columns', 'where', 'note', 'when', 'measure', 'shared_by')
 REQUIRED = ('quantity', 'table', 'columns')
 
 
@@ -41,6 +41,47 @@ def _switches(value):
 def _tokens(item):
     when = item.get('when')  # a when that is not a string is reported by check
     return [t.strip() for t in when.split(',') if t.strip()] if isinstance(when, str) else []
+
+
+def sources(item):
+    """Measure names and their individual switches for one delivery declaration."""
+    return item.get('shared_by') or {item.get('measure'): item.get('when')}
+
+
+def delivered_measures(items):
+    """The distinct named measures represented by the delivery items, in order."""
+    return list(dict.fromkeys(name for item in items for name in sources(item) if name))
+
+
+def merge_measure_delivers(items):
+    """Coalesce deliveries from distinct measures before checking the template's own list."""
+    merged, by_quantity = [], {}
+    for item in items:
+        quantity, table, measure = item['quantity'], item['table'], item['measure']
+        # One physical table can hold several quantities (different columns or rows): those stay separate items.
+        same_quantity = by_quantity.get(quantity)
+        if same_quantity is None:
+            entry = dict(item)
+            merged.append(entry)
+            by_quantity[quantity] = entry
+            continue
+        owners = sources(same_quantity)
+        if measure in owners:
+            merged.append(item)  # the template duplicate check reports it
+            continue
+        describe = f"Delivery {quantity!r} in {', '.join(owners)} and {measure}"
+        if same_quantity['table'] != table:
+            raise ValueError(f"{describe} names different tables ({same_quantity['table']!r} and {table!r})")
+        if (same_quantity.get('where') or {}) != (item.get('where') or {}):
+            raise ValueError(f"{describe} selects different rows of {table!r}")
+        previous, incoming = set(same_quantity['columns']), set(item['columns'])
+        if not (previous <= incoming or incoming <= previous):
+            raise ValueError(f"{describe} declares incompatible columns for {table!r} "
+                             f"({same_quantity['columns']!r} and {item['columns']!r})")
+        if previous < incoming:
+            same_quantity['columns'] = item['columns']
+        same_quantity['shared_by'] = {**owners, measure: item.get('when')}
+    return merged
 
 
 def check(query, own):
@@ -158,12 +199,17 @@ def expand_library(library):
             q['delivers'] = merged[name]
 
 
-def held(item, values, scopes=None):
+def held(item, values, scopes=None, *, measures=None):
     """Whether a delivered item's switches (`when`: `name`, `alias.name`, either with `not `) hold: a top-level name
     reads the run's values, an include's name the values that include expanded with (the compile's switch_scopes,
     on in any instance); an include that did not expand never holds (api.missing_delivers reads them the same way)."""
+    return any(_held(_tokens({'when': when}), values, scopes) for measure, when in sources(item).items()
+               if measures is None or measure in measures)
+
+
+def _held(tokens, values, scopes):
     on = lambda v: v not in (None, False, '', [], {})
-    for token in _tokens(item):
+    for token in tokens:
         negated = token.startswith('not ')
         switch, _, member = token.removeprefix('not ').partition(' has ')
         path, _, name = switch.rpartition('.')

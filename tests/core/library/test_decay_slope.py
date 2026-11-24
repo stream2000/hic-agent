@@ -41,3 +41,29 @@ def test_decay_band_slope_recovers_inverse_distance(tmp_path):
     delivered = pd.read_parquet(bands.files['slopes']).set_index(['low_bp', 'high_bp'])
     tolerance = 0.007 * sqrt(2 * 10) / log(200 / 31)
     assert delivered.loc[tuple(band), 'slope'] == pytest.approx(-1.0, abs=tolerance)
+
+
+def test_a_chromosome_with_every_bin_masked_is_left_out_of_the_decay_mean(tmp_path):
+    """A small chromosome whose balancing kept no bin (chr16, chr30-32 of galGal5 at 100 kb) has raw contacts but no
+    weighted ones: its P(s) is 0 / 0. contact_decay leaves it out of the mean over chromosomes and names it, and the
+    curve of the other chromosomes is the curve without it."""
+    import cooler
+    import numpy as np
+
+    counts = lambda i, j, bins: 1_000_000 / (j - i).clip(min=1)
+    alone = write_cooler(tmp_path / 'alone.cool', {'chrA': 60}, counts, internal=False)
+    both = write_cooler(tmp_path / 'both.cool', {'chrA': 60, 'chrB': 7}, counts, internal=False)
+    with cooler.Cooler(str(both)).open('r+') as handle:
+        weight = handle['bins/weight'][:]
+        weight[60:] = np.nan
+        handle['bins/weight'][:] = weight
+    lib = shipped()
+    params = defaults(lib, 'contact_decay')
+    runs = {name: lib.operators['contact_decay'].run(
+        context(tmp_path, name), {'matrix': [matrix_input(path, internal=False)]}, params)
+        for name, path in (('alone', alone), ('both', both))}
+    assert runs['both'].stats['chroms_without_valid_contacts'] == ['chrB']
+    assert runs['alone'].stats['chroms_without_valid_contacts'] == []
+    assert 'chrB' in runs['both'].stats['data_notes'][0] and not runs['alone'].stats['data_notes']
+    pd.testing.assert_frame_equal(pd.read_parquet(runs['both'].files['logbins']),
+                                  pd.read_parquet(runs['alone'].files['logbins']))

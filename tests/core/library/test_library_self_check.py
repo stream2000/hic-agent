@@ -1,6 +1,6 @@
-"""C-WS-2 library self-check on the shipped assets/ (and on planted copies of them): `render.py --check` is silent on the shipped set,
-each of its rules stops a planted breakage in one run (a note that names a step the plan does not run, an operator that does not list a module it
-imports, a generated part that differs from what render produces), the set is self-contained and its registry is consistent (imports only
+"""C-WS-2 library self-check on the shipped assets/ (and on planted copies of them): `render.py --check` (the set's build-time tool) and
+`python -m hicagent.library.check` (the engine's checks of what composes and compiles) are silent on the shipped set,
+each of their rules stops a planted breakage in one run (a note that names a step the plan does not run, an operator that lists a source file that is not there, a generated part that differs from what render produces), the set is self-contained and its registry is consistent (imports only
 the asset API, delivered items name registered measures, every signed measure says which way its numbers point, no retired name), and two
 copies of the set load side by side while rewording a description keeps every version."""
 import ast
@@ -13,21 +13,29 @@ import pytest
 import yaml
 
 from hicagent.library import load
-from tests.helpers.library import ROOT, SET, shipped
+from tests.helpers.library import ROOT, SET, reached_helper, shipped
 
 RENDER = SET / 'tools' / 'render.py'
 
 
 def check(cwd, render):
+    """(exit code, output) of the build tool's `--check` and of the engine's library check on the tree the tool is in."""
     done = subprocess.run([sys.executable, str(render), '--check'], capture_output=True, text=True, cwd=cwd)
-    return done.returncode, done.stdout + done.stderr
+    engine = engine_check(render.parent.parent, cwd)
+    return max(done.returncode, engine.returncode), done.stdout + done.stderr + engine.stdout + engine.stderr
 
 
-def test_render_check_is_silent_and_succeeds_on_the_shipped_assets():
+def engine_check(tree, cwd):
+    return subprocess.run([sys.executable, '-m', 'hicagent.library.check', str(tree)], capture_output=True, text=True, cwd=cwd)
+
+
+def test_render_check_and_the_engine_check_are_silent_and_succeed_on_the_shipped_assets():
     done = subprocess.run([sys.executable, str(RENDER), '--check'], capture_output=True, text=True, cwd=ROOT)
-    # Renderer diagnostics (including notes that do not fail the check) use
-    # stdout. Third-party cache diagnostics on stderr are machine-dependent.
+    # Diagnostics (including notes that do not fail the check) use stdout. Third-party cache diagnostics on stderr are
+    # machine-dependent.
     assert done.returncode == 0 and done.stdout.strip() == '', done.stdout + done.stderr
+    engine = engine_check(SET, ROOT)
+    assert engine.returncode == 0 and engine.stdout.strip() == '', engine.stdout + engine.stderr
 
 
 def plant(root, notes=False, sources=False, generated=False, reference=False):
@@ -35,7 +43,7 @@ def plant(root, notes=False, sources=False, generated=False, reference=False):
     shutil.copytree(SET, root / 'assets', ignore=shutil.ignore_patterns('__pycache__'))
     (root / 'tests').symlink_to(ROOT / 'tests')                 # the planning registry is built from tests/helpers/synthetic.py
     assets = root / 'assets'
-    for name in ('time-course-endpoints', 'compartment-stratified-domains', 'boundary-multifactor-enrichment', 'reference-drf-segments'):
+    for name in ('time-course-endpoints', 'compartment-stratified-domains', 'boundary-multifactor-enrichment', 'boundary-replicate-vote-enrichment', 'reference-drf-segments'):
         shutil.rmtree(assets / 'queries' / name)
     if notes:        # an unguarded note (no `when`) that names a verb no default plan runs: the boundary count read off
         # "registered boundary calls" (registered_boundary_set) while the plans call boundaries themselves; the measure and the
@@ -46,11 +54,11 @@ def plant(root, notes=False, sources=False, generated=False, reference=False):
             assert "give each sample's selected boundary count" in text, path
             path.write_text(text.replace("give each sample's selected boundary count",
                                          "give each sample's number of registered boundary calls"))
-    if sources:      # an operator that does not list a module it imports
+    if sources:      # an operator that lists a source file that is not there
         path = assets / 'operators/pair_contrast.yaml'
         text = path.read_text()
-        assert 'sources: [replicate_noise.py, _filters.py]' in text
-        path.write_text(text.replace('sources: [replicate_noise.py, _filters.py]', 'sources: [_filters.py]'))
+        assert '    impl: pair_contrast.py\n' in text
+        path.write_text(text.replace('    impl: pair_contrast.py\n', '    impl: pair_contrast.py\n    sources: [no_such_module.py]\n', 1))
     if generated:    # a generated part edited by hand
         path = assets / 'queries/treatment-factor-comparison/query.yaml'
         text = path.read_text()
@@ -66,20 +74,28 @@ def plant(root, notes=False, sources=False, generated=False, reference=False):
 
 
 def test_each_rule_of_render_check_stops_its_planted_breakage(tmp_path):
-    """One copy with four breakages planted in different files, one `render.py --check` run (as the author runs it):
-    exit 1, and each rule names its own breakage once (by rule id and file, not by wording)."""
-    code, output = check(tmp_path, plant(tmp_path, notes=True, sources=True, generated=True, reference=True))
+    """One copy with three breakages planted in different files, one run of each checker (as the author runs them): exit 1, and
+    each rule names its own breakage once (by rule id and file, not by wording). The build tool stops the operator ones, the
+    engine's check the notes and the generated part."""
+    code, output = check(tmp_path, plant(tmp_path, notes=True, generated=True, reference=True))
     problems = [x for x in output.splitlines() if x.startswith('problem: ')]
     notes = [x for x in problems if '[notes-verbs]' in x]
-    sources = [x for x in problems if '[operator-sources]' in x]
     references = [x for x in problems if '[operator-reference]' in x]
     differs = [x for x in output.splitlines() if 'differs from the generated text' in x]
-    assert code == 1 and len(problems) == len(notes) + len(sources) + len(references), output
+    assert code == 1 and len(problems) == len(notes) + len(references), output
     assert notes and all('registered boundary calls' in x and 'registered_boundary_set' in x for x in notes), output
     assert any('structure-change-recovery' in x for x in notes), notes
-    assert len(sources) == 1 and 'pair_contrast' in sources[0] and "'replicate_noise.py'" in sources[0]
     assert len(references) == 1 and 'compartment_reference_classes' in references[0]
     assert [x for x in differs if 'treatment-factor-comparison' in x] == differs and len(differs) == 1
+
+
+def test_render_check_stops_a_listed_source_file_that_is_gone(tmp_path):
+    """The set's build tool names an operator whose `sources:` lists a file that is not there (the engine's own check does not
+    run: the library would not load)."""
+    done = subprocess.run([sys.executable, str(plant(tmp_path, sources=True)), '--check'], capture_output=True, text=True, cwd=tmp_path)
+    problems = [x for x in done.stdout.splitlines() if x.startswith('problem: ')]
+    assert done.returncode == 1 and len(problems) == 1, done.stdout + done.stderr
+    assert '[operator-sources]' in problems[0] and 'pair_contrast' in problems[0] and "'no_such_module.py'" in problems[0]
 
 
 def imports_of(path):
@@ -99,14 +115,12 @@ def test_the_notes_rule_plans_with_toys_assembly_when_the_library_has_none(tmp_p
     shutil.copytree(SET, tree, symlinks=True, ignore=shutil.ignore_patterns('__pycache__'))
     (tree / 'references/assemblies/synth1.yaml').unlink()
     shutil.rmtree(tree / 'references/synth1')
-    spec = importlib.util.spec_from_file_location('render_planning_root', RENDER)
-    render = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(render)
+    from hicagent.library import check as library_check
     registry = str(synthetic_registry(tmp_path))
-    planned = render._planning_root(tree, registry)
+    planned = library_check._planning_root(tree, registry)
     assert planned != tree and 'synth1' in load(planned).references
     assert not (tree / 'references/assemblies/synth1.yaml').exists()
-    assert render._planning_root(SET, registry) == SET      # a library with synth1 is planned in itself
+    assert library_check._planning_root(SET, registry) == SET      # a library with synth1 is planned in itself
 
 
 def test_the_set_is_self_contained_and_its_registry_is_consistent():
@@ -122,7 +136,7 @@ def test_the_set_is_self_contained_and_its_registry_is_consistent():
     registered = render.registry()
     measures = registered
     paths = sorted((SET / 'queries').glob('*/query.yaml'))
-    assert len(paths) == 6 and {p.parent.name for p in paths} <= set(lib.queries)
+    assert len(paths) == 7 and {p.parent.name for p in paths} <= set(lib.queries)
     for path in paths:          # every delivered item names a registered measure, and no template names one that is not implemented
         query = yaml.safe_load(path.read_text())
         named = {m['measure'] for m in query['measures']}
@@ -181,6 +195,8 @@ def test_two_copies_load_side_by_side_each_seeing_its_own_helpers(tmp_path):
     first, second = copy_of(SET, tmp_path / 'one'), copy_of(SET, tmp_path / 'two')
     common = second / 'operators/_common.py'            # the second copy's shared helper differs: each set's operators must see their own
     common.write_text(common.read_text() + '\nSET_MARK = "two"\n')
+    helper, edit = reached_helper(first / 'operators', 'call_boundaries.py')      # and one helper that call_boundaries uses
+    (second / 'operators' / helper).write_text(edit((second / 'operators' / helper).read_text()))
     a, b = load(first), load(second)
     assert a.package != b.package and a.name == b.name
     helpers_a = __import__(a.package + '.operators._common', fromlist=['x'])

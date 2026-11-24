@@ -2,29 +2,50 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_COMPLETED
+from contextlib import ExitStack
 import hashlib
 import inspect
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
+import threading
 import time
+from typing import NamedTuple
 
-from hicagent import conversion, reference_gc, step_store
+from hicagent import conversion, readers, reference_gc, step_store
+from hicagent import memory as job_memory
 from hicagent.library.load import operator_of
-from hicagent.failure import call_without, describe, nothing_left
+from hicagent.failure import call_without, describe, failure_banner, measures_hit
 from hicagent.runners import (configured_memory_limit, environment, initial_paths, job_paths, make_runner,
                               verify_compiled_environment)
+from hicagent.schema.file_facts import file_record, is_file_fact
 from hicagent.step import StepSpec, _load_run, error_text, now as _now
 from hicagent_config import Config
 
 
+class _JobAllocation(NamedTuple):
+    run_id: str
+    memory_gb: float
+    cores: int
+
+
+# The workspace and reuse key identify one admitted job, including while its result is being registered.
+_jobs_changed = threading.Condition()
+_running_jobs: dict[tuple[Path, str], _JobAllocation] = {}
+_job_releases = 0
+log = logging.getLogger(__name__)
+
+
 class _StepError(RuntimeError):
-    """A job's own error text, already located; reported as is. fault: the exception type of an internal fault."""
-    def __init__(self, text, fault=None):
+    """A worker error whose text already includes its location."""
+    def __init__(self, text, fault=None, input_file=False):
         super().__init__(text)
         self.fault = fault
+        self.input_file = input_file
 
 
 def caller_view(step, items=None):
@@ -38,6 +59,7 @@ def caller_view(step, items=None):
 
 
 class _Unavailable(RuntimeError):
+    skipped_chroms = None
     """A job raised an exception marked data_unavailable: a limit of the data, not a fault (its text is the reason)."""
 
 
@@ -62,9 +84,11 @@ def _write(path, value):
     pending.replace(path)
 
 
-def check_key(name, objects):
-    """Compiler and executor use this same key, including static results."""
-    return _hash({"check": name, "objects": {s: sorted(ids) for s, ids in objects.items()}})
+def check_key(name, objects, requirement=None):
+    """Compiler and executor use this same key, including static results. A quality requirement's id is part of it (two
+    requirements over the same objects are two rows)."""
+    return _hash({"check": name, **({"requirement": requirement} if requirement else {}),
+                  "objects": {s: sorted(ids) for s, ids in objects.items()}})
 
 
 def _run_check(library, name, objects, params, store):
@@ -80,10 +104,59 @@ def _compute_seconds(intervals):
     return total
 
 
+_OBJECT_ID = re.compile(r"[a-z][a-z0-9]*-[0-9a-f]{12}")
+
+
+def same_data_ids(store, inputs):
+    """The inputs of a step with every object id in their facts that names the data of another input spelled as that input.
+    An id carries the reuse key of the step that made the object, so a step recomputed under a new version can make an object
+    of identical content under a new id while a table reused by content (an expected table, a call set, a draw's sampling)
+    keeps naming the old one. An operator that looks a table up by the matrix's id, or compares a fact with it, then finds
+    nothing. The same rule as FactView.same_object (equal content hash), applied where the operator receives its facts; the
+    reuse key reads the stored facts and does not move. An id that is itself one of the inputs, is not in the store or names
+    data that two inputs hold is left as it is."""
+    from dataclasses import replace
+    held = {}
+    for objects in inputs.values():
+        for obj in objects:
+            try:
+                held.setdefault(store.get(obj.object_id)["content"]["hash"], set()).add(obj.object_id)
+            except Exception:       # not readable: nothing to match it with
+                continue
+    bound = {obj.object_id for objects in inputs.values() for obj in objects}
+    single = {digest: next(iter(ids)) for digest, ids in held.items() if len(ids) == 1}
+    seen = {}
+
+    def spelled(oid):
+        if oid in bound:
+            return oid
+        if oid not in seen:
+            try:
+                seen[oid] = single.get(store.get(oid)["content"]["hash"], oid)
+            except Exception:
+                seen[oid] = oid
+        return seen[oid]
+
+    def walk(value):
+        if isinstance(value, str):
+            return spelled(value) if _OBJECT_ID.fullmatch(value) else value
+        if isinstance(value, dict):
+            return {k: walk(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        return value
+    if not single:
+        return inputs
+    return {slot: [replace(obj, facts=walk(dict(obj.facts))) for obj in objects] for slot, objects in inputs.items()}
+
+
 def _inputs(library, store, step, bound):
     from hicagent.schema import StepInput
     reads = step["spec"].get("reads_facts", {})
     inputs, references = {}, {}
+    file_records = {}
+    for name in step.get("file_parameters", []):
+        file_record(step["params"][name])
     for slot, ids in bound.items():
         inputs[slot] = []
         for oid in ids:
@@ -91,9 +164,23 @@ def _inputs(library, store, step, bound):
             # Named measures see the same facts that identify their computation.
             facts = (dict(obj.facts) if "script" in step and not step.get("defines") and not reads else
                      {name: obj.facts[name] for name in reads.get(slot, []) if name in obj.facts})
+            # a fact that names a file is verified again at dispatch: a file changed since the plan is refused
+            for fact in [f for f in reads.get(slot, ()) if f in facts and is_file_fact(f, facts[f])]:
+                planned = step.get("input_file_records", {}).get(oid, {})
+                record = file_record(planned.get(fact, facts[fact]))
+                facts[fact] = record
+                file_records.setdefault(oid, {})[fact] = record
             if "content_hash" in reads.get(slot, []):
                 # the content hash of the object itself (a converted .hic records it as converted_from.sha256)
                 facts["content_hash"] = store.get(oid)["content"]["hash"]
+            if "external_set" in reads.get(slot, []):
+                # the name the object was declared or registered under (importing: provenance.external_set); an
+                # operator that names its inputs can fall back to it when their own facts do not tell them apart
+                facts["external_set"] = store.get(oid).get("provenance", {}).get("external_set")
+            if "quality" in reads.get(slot, []):
+                # what the step's quality requirements say of this object's units (hicagent.quality.object_record; the key hashes the same)
+                from hicagent.quality import object_record
+                facts["quality"] = object_record(library, store, oid, step["params"].get("requirements") or [])
             if "computation" in reads.get(slot, []):
                 provenance = store.get(oid).get("provenance", {})
                 if provenance.get("operator"):
@@ -105,12 +192,63 @@ def _inputs(library, store, step, bound):
             assembly = facts.get("reference", {}).get("assembly")
             if assembly in library.references:
                 references[assembly] = library.references[assembly]
-    from hicagent.compiler import reuse_key
-    key = reuse_key(library, store, step, bound)
-    return inputs, references, key
+            if files := step.get("reference_files", {}).get(assembly):
+                references[assembly] = {**references.get(assembly, {}), "registered_files": files}
+    from hicagent.compiler import reuse_key_parts
+    key_step = {**step, "input_file_records": file_records} if file_records else step
+    key, parts = reuse_key_parts(library, store, key_step, bound)
+    return same_data_ids(store, inputs), references, key, parts
+
+
+def job_params(library, store, step, bound):
+    """The step's params as this job's inputs spell the chromosomes. The compile spells chroms, exclude_chroms, the
+    other <x>_chroms and a region's chromosome once per step (as its first input matrix does) and checks each matrix by
+    chromnames.key, so a panel whose maps spell chr1 and 1 compiles with either list; here each job gets the names its
+    own inputs carry (their reference fact). A job whose inputs spell them differently keeps the step's names."""
+    from hicagent import chromnames, contract
+    from hicagent.compiler import REGION_FORMS, region_parts
+    axes, lengths = contract.job_axes(store, bound, library.references)
+    params = step["params"]
+    out = dict(params)
+    if cw := step.get("converted_weights"):
+        wparam = step.get("converted_weight_param", "weight")
+        for ids in bound.values():
+            for oid in ids:
+                try:
+                    identity = store.get(oid)
+                except (KeyError, FileNotFoundError):
+                    continue
+                src = ((identity.get("facts") or {}).get("converted_from") or {}).get("value") or {}
+                col = cw.get(oid) or cw.get(src.get("object_id"))
+                if col:
+                    out[wparam] = col
+                    break
+            else:
+                continue
+            break
+    if not axes:
+        return out if out != params else params
+
+    source_lengths = lengths | step.get("mitochondrial_lengths", {})
+
+    def respelled(names):
+        out_names = {tuple(chromnames.spell(names, axis, source_lengths)) for axis in axes}
+        return list(out_names.pop()) if len(out_names) == 1 else names
+
+    declared = step["spec"].get("params", {})
+    for name, value in params.items():
+        kind = (declared.get(name) or {}).get("type")
+        if name.endswith("chroms") and isinstance(value, list) and value and all(isinstance(c, str) for c in value):
+            out[name] = respelled(value)
+        elif isinstance(kind, str) and kind in REGION_FORMS and (parts := region_parts(value, kind)):
+            text = value.strip()
+            out[name] = respelled([parts[0]])[0] + text[len(parts[0]):]
+    return out if out != params else params
 
 
 def _check_label(checks):
+    if not checks:
+        return "none_recorded"
     if any(row.get("accepted") for row in checks):
         return "some_accepted"
     if any(row.get("withheld_detail") for row in checks):
@@ -154,14 +292,20 @@ def _prepare(library, store, step, bound, each, context, output, key, receipt, r
             published = context.staging.with_name(context.staging.name + f"-output-{index}")
             links.append((directory, published))
         if bundle is None:
-            hashes = {}
+            hashes, digests = {}, {}
             for path in sorted(p for p in directory.rglob("*") if p.is_file()):
-                hashes[path.relative_to(directory).as_posix()] = _file_hash(path)
+                relative = path.relative_to(directory).as_posix()
+                hashes[relative] = _file_hash(path)
                 metrics["hashed_bytes"] += path.stat().st_size
-            content_hash = _hash(sorted(hashes.items()))
-            bundles[source] = hashes, content_hash
+                # A file whose format has a content digest (a cooler or mcool: every dataset and attribute, not the write
+                # times the writers stamp) is identified by it, so a run that writes the same content gives the same
+                # object id. The record keeps the byte hash too: the files' integrity check and the delivery compare bytes.
+                if canonical := readers.content_digest(path):
+                    digests[relative] = canonical
+            content_hash = _hash(sorted((name, digests.get(name, each)) for name, each in hashes.items()))
+            bundle = bundles[source] = hashes, content_hash, digests
         else:
-            hashes, content_hash = bundle
+            hashes, content_hash, digests = bundle
         facts = {}
         if parent:
             # a per-sample output (a downsampled, rebalanced map) keeps what the dataset said of its sample: with
@@ -178,6 +322,9 @@ def _prepare(library, store, step, bound, each, context, output, key, receipt, r
                     if fact == "binning":
                         value = {"bin_size": value["bin_size"]}
                     facts[fact] = {"value": value, "source": "engine"}
+        if "script" in step:
+            facts.update({k: {"value": v, "source": "declared"}
+                          for k, v in (spec.get("identity") or {}).items() if v != "inherit"})
         facts.update({k: {"value": v, "source": "engine"}
                       for k, v in output.facts.get(name, {}).items()})
         columns = library.types[spec['type']].get('coordinate_columns')
@@ -187,18 +334,26 @@ def _prepare(library, store, step, bound, each, context, output, key, receipt, r
             coords = pd.read_parquet(primary, columns=columns)
             chrom, start, end = columns
             reference = facts.get('reference', {}).get('value')
-            if reference:
-                lengths = dict(reference['chroms'])
+            lengths = dict(reference.get('chroms', [])) if reference and reference.get('lengths') != 'lower_bound' else {}
+            if lengths:
                 for c, group in coords.groupby(chrom, observed=True):
                     if c in lengths and int(group[end].max()) > lengths[c]:
                         raise ValueError(f'{name}: measured endpoint exceeds inherited {c} length')
             if 'binning' in facts:
                 size = facts['binning']['value']['bin_size']
-                lengths = dict(reference['chroms']) if reference else {}
                 nonterminal = coords[end] != coords[chrom].map(lengths)
                 widths = (coords[end] - coords[start])[nonterminal]
                 if len(widths) and not widths.eq(size).all():
-                    raise ValueError(f'{name}: measured bin widths disagree with inherited bin_size={size}')
+                    unknown_end = coords[chrom].map(lengths).isna() & coords[end].eq(
+                        coords.groupby(chrom, observed=True)[end].transform('max'))
+                    wrong = nonterminal & (coords[end] - coords[start]).ne(size)
+                    if (unknown_end & (coords[end] - coords[start]).lt(size))[wrong].all():
+                        chroms = ", ".join(map(str, coords.loc[wrong, chrom].unique()))
+                        raise ValueError(f"{name}: short terminal bins at bin_size={size} on {chroms}; "
+                                         "supply chromosome lengths in reference.chroms to verify those endpoints")
+                    raise ValueError(f'{name}: measured bin widths disagree with inherited bin_size={size}: an '
+                                     'output inherits binning only when each row is one bin; for rows that span '
+                                     'several bins (domains, segments) declare identity: {reference: inherit}')
                 digest = sha256_bytes(pd.util.hash_pandas_object(coords, index=False).values.tobytes())
                 facts['binning'] = {'value': {'bin_size': size, 'digest': digest}, 'source': 'data'}
         stable = {"reuse_key": key, "output": name}
@@ -217,7 +372,7 @@ def _prepare(library, store, step, bound, each, context, output, key, receipt, r
                               query_version=receipt["query"].get("version"))
         identity = {"format": 1, "object_id": oid, "type": spec["type"],
                     "content": {"hash": content_hash, "files": [
-                        {"path": "data/" + p, "hash": hashes[p]}
+                        {"path": "data/" + p, "hash": hashes[p], **({"content": digests[p]} if p in digests else {})}
                         for p in [main, *[p for p in hashes if p != main]]]},
                     "facts": facts,
                     "unknown": {k: "not available" for k in
@@ -302,6 +457,51 @@ def _input_path_hint(missing, inputs):
     return "Write output files to ctx.staging."
 
 
+def _about_input_file(exc, inputs):
+    """Whether a step's failure is about a file it was given: the operator's exception is marked `input_file`, or the file
+    it did not find is the path of one of its inputs."""
+    if getattr(exc, "input_file", False):
+        return True
+    if isinstance(exc, FileNotFoundError) and exc.filename:
+        return str(exc.filename) in {str(obj.path) for objects in inputs.values() for obj in objects}
+    return False
+
+
+def input_file_routes():
+    """What a failure about an input file says after the reason: nobody supplies a new file, then the routes."""
+    from hicagent.compiler import INPUT_FILE_ROUTES, NO_NEW_FILES
+    return NO_NEW_FILES + "\n" + INPUT_FILE_ROUTES
+
+
+def _inputs_seen(inputs, most=3, width=30):
+    """What a caller's script received, for its failure page: per slot the objects' types and, where cheap to read,
+    a map's bins columns (its balancing weights) or a table's columns (gap-fill 11-21: a script balancing with a column
+    the converted map did not have failed with KeyError and the page did not say which columns there were)."""
+    parts = []
+    for slot, objects in inputs.items():
+        for obj in list(objects)[:most]:
+            columns = None
+            try:
+                if obj.type == 'matrix' and obj.facts.get('matrix_format', 'cooler') == 'cooler':
+                    import cooler
+                    columns = [c for c in cooler.Cooler(obj.uri).bins().columns if c not in ('chrom', 'start', 'end')]
+                    what = 'bins columns (balancing weights)'
+                elif obj.path.suffix == '.parquet':
+                    import pyarrow.parquet as pq
+                    columns, what = pq.read_schema(obj.path).names, 'columns'
+            except Exception:
+                columns = None
+            sample = obj.facts.get('sample')
+            label = f"inputs.{slot}: {obj.type}" + (f" ({sample})" if sample else '')
+            if columns is not None:
+                shown = ', '.join(map(str, columns[:width])) + (' …' if len(columns) > width else '')
+                label += f", {what}: {shown or 'none'}"
+            parts.append(label)
+        if len(objects) > most:
+            parts.append(f"inputs.{slot}: {len(objects) - most} more")
+    return '; '.join(parts)
+
+
 def _outputs(library, store, compiled, bindings, run_dir, receipt):
     from hicagent.result_rows import attach_rows, table_rows
     tables = []
@@ -367,23 +567,87 @@ def memory_limit():
     return round(limit, 1), source
 
 
+def execution_memory_limit(config):
+    """(GB, source) the run's jobs may use together: the cgroup or machine limit where the jobs run on this host (image,
+    host runner), else the plugin's runner_options.memory_limit_gb (None when it gives none)."""
+    if config.get("runner", "image") in {"image", "host"}:
+        return memory_limit()
+    limit = configured_memory_limit(config.get("runner_options", {}))
+    return limit, "runner_options.memory_limit_gb" if limit is not None else "runner budget unspecified"
+
+
+def memory_admission():
+    """Whether to use memory for admission and where the setting comes from."""
+    setting = os.environ.get("HICAGENT_MEMORY_ADMISSION")
+    return setting == "1", "default" if setting is None else "HICAGENT_MEMORY_ADMISSION"
+
+
+def _own_rss_gb():
+    """This process's resident size (the engine itself counts against the same limit as its jobs)."""
+    try:
+        with open("/proc/self/status") as handle:
+            return next(int(line.split()[1]) for line in handle if line.startswith("VmRSS:")) / 2 ** 20
+    except (OSError, StopIteration):
+        return 0.0
+
+
+def process_budget():
+    return max(1, int(os.environ.get("HICAGENT_MAX_PROCS", max(1, (os.cpu_count() or 1) - 4))))
+
+
 def declared_cores(step):
     """An integer cap, all cores, or the default fair share for the resolved step."""
     execution = step["spec"].get("execution", {})
+    if step.get("execution", {}).get("accelerator") == "cuda":
+        return 4
     if all(step["params"].get(key) == value for key, value in execution.get("when", {}).items()):
         return execution.get("cores")
 
 
+def job_core_overrides(setting, nproc, steps):
+    """Resolve explicit grants and admission needs by compiled step ID."""
+    requested = {}
+    for item in setting.split(","):
+        selector, _, value = (part.strip() for part in item.partition("="))
+        if (not all(selector.split(".")) or selector in requested
+                or not value.isdecimal() or not 1 <= int(value) <= nproc):
+            raise ValueError(f"HICAGENT_JOB_CORES expects unique step_id=N or operator[.method]=N entries "
+                             f"with 1 <= N <= {nproc}: {item!r}")
+        requested[selector] = int(value)
+
+    resolved, needs = {}, {}
+    for step in steps:
+        name = step["id"]
+        count = requested.get(name)
+        if count is None and (operator := step.get("operator")):
+            method = step.get("method_route") or step["params"].get("method")
+            count = requested.get(f"{operator}.{method}", requested.get(operator)) if method else requested.get(operator)
+        cap = declared_cores(step)
+        if cap == "all":
+            needs[name] = "all"
+        elif count is not None:
+            resolved[name] = needs[name] = min(count, cap) if isinstance(cap, int) else count
+        elif isinstance(cap, int):
+            needs[name] = min(cap, nproc)
+        else:
+            needs[name] = 1 if "script" in step else "elastic"
+    return dict(requested=requested, resolved=resolved, needs=needs, source="HICAGENT_JOB_CORES")
+
+
 def _declared_memory(library, step):
-    container = operator_of(library, step).container if "operator" in step else None
-    return container.peak_gb if container else None
+    """A fixed per-job peak the operator registers (peak_gb without a per-bin part), checked against the limit before
+    any job starts; a declaration that scales with the inputs is evaluated per job (hicagent.memory)."""
+    memory = job_memory.declaration(operator_of(library, step)) if "operator" in step else None
+    return memory.get("peak_gb") if memory and not (job_memory.SCALING & memory.keys()) else None
 
 
 def execute(library, store, compiled, receipt, accept=None, on_update=None, on_failure=None):
     """Run the compiler's ordered steps; persist after each job and check. `on_failure` is called once, the receipt written,
     when a job fails and the run is failed: the caller can answer at once while jobs already running finish."""
     from hicagent.schema import StepContext
-    run_dir = store.root.absolute() / "runs" / receipt["run_id"]
+    run_id = receipt["run_id"]
+    store_root = store.root.resolve()
+    run_dir = store.root.absolute() / "runs" / run_id
     bindings = dict(compiled["inputs"])
     intervals, details, done = [], [], set()
     accepted = set(accept or [])
@@ -433,6 +697,22 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
         else:
             store.write_receipt(receipt)
 
+    def measures_of(steps):
+        """The measures of the template that read any of these steps (a quality row names them for the card's line)."""
+        from hicagent.failure import measures_hit
+        return sorted({m for sid in steps for m in measures_hit(compiled, sid, None)})
+
+    def note_step(key, step):
+        """A row already run (or given by the compiler) also guards this step: said on the row, so every measure that reads
+        either step finds the line."""
+        for rows in (details, receipt["checks"]):
+            for row in rows:
+                quality = row.get("quality")
+                if row["key"] == key and quality is not None and step["id"] not in quality.setdefault("steps", []):
+                    quality["steps"].append(step["id"])
+                    if "measures" in quality:
+                        quality["measures"] = measures_of(quality["steps"])
+
     def record(row):
         row = dict(row)
         row["accepted"] = row["result"] == "mismatch" and row["check"] in accepted
@@ -440,6 +720,9 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
         details.append(row)
         public = {k: v for k, v in row.items() if k != "verdicts"}
         public["unchecked_units"] = sum(v["result"] == "unchecked" for v in row.get("verdicts", []))
+        if row.get("quality"):
+            steps = list(row["quality"].get("steps") or [])
+            public["quality"] = dict(row["quality"], steps=steps, measures=measures_of(steps))
         from hicagent.checks import withheld_detail
         withheld = withheld_detail(row, getattr((getattr(library, "checks", None) or {}).get(row["check"]), "manifest", None) or {})
         if withheld:
@@ -463,20 +746,31 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
         keys = []
         for spec in rows:
             selected = {slot: objects[slot] for slot in spec["on"]}
-            key = check_key(spec["check"], selected)
+            key = check_key(spec["check"], selected, spec.get("requirement"))
             keys.append(key)
             if key in done:
+                if spec.get("requirement") and step is not None:
+                    note_step(key, step)
                 continue
             # An unknown check is a caller error, not an unchecked scientific premise.
             library.checks[spec["check"]]
             try:
-                row = _run_check(library, spec["check"], selected, spec["params"], current_store)
+                check_params = spec["params"]
+                if step is not None and step.get("converted_weights"):
+                    jp = job_params(library, current_store, step, selected)
+                    wparam = step.get("converted_weight_param", "weight")
+                    if wparam in check_params and wparam in jp:
+                        check_params = {**check_params, wparam: jp[wparam]}
+                row = _run_check(library, spec["check"], selected, check_params, current_store)
             except Exception as exc:
                 reason = _error(exc)
                 row = {"check": spec["check"], "result": "unchecked", "line": reason,
                        "verdicts": [], "hint": ""}
             if row.get("hint"):
                 row["hint"] = row["hint"].format_map(spec.get("hint_bindings", {}))
+            if spec.get("requirement"):
+                from hicagent.quality import row_record
+                row["quality"] = dict(row_record(spec, row), steps=[] if step is None else [step["id"]])
             where = {} if step is None else dict(step=step["id"], item=(compiled.get("items") or {}).get(step["id"]),
                                                    title=(getattr((getattr(library, "checks", None) or {}).get(spec["check"]),
                                                                   "manifest", None) or {}).get("title"))
@@ -484,6 +778,15 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
             if receipt["status"] == "stopped":
                 break
         return keys
+
+    def refused_reason(keys):
+        """The remedy of the first check row among `keys` that judged `unavailable` (None when no row did)."""
+        wanted = set(keys)
+        for row in details:
+            if row["key"] in wanted and row["result"] == "unavailable":
+                return next((v["reason"] for v in row.get("verdicts") or [] if v["result"] == "unavailable"),
+                            row.get("line") or "unavailable")
+        return None
 
     def job_label(keys):
         # An object's label covers the run-level checks and the checks of its own job, not whatever other
@@ -503,10 +806,13 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
         flush()
         return receipt
 
-    nproc = max(1, int(os.environ.get("HICAGENT_MAX_PROCS", max(1, (os.cpu_count() or 1) - 4))))
+    nproc = process_budget()
+    job_override = os.environ.get("HICAGENT_MAX_JOBS")
+    max_jobs = max(1, nproc // 2 if job_override is None else int(job_override))
+    core_override = os.environ.get("HICAGENT_JOB_CORES")
     config = Config()
-    gc_tracks = reference_gc.GCTracks(config.cache)
-    used_gc = {}
+    reference_tracks = reference_gc.ReferenceTracks(config.cache)
+    used_tracks = {}
     scratch = config.scratch
     conversions = conversion.store_root(config)
     conversions = conversion.ConversionStore(conversions) if conversions else None
@@ -565,27 +871,42 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
         if name not in early:
             early.add(name)
             todo.extend(predecessors[name])
-    active, pending, futures = [], [], {}
+    active, pending, elsewhere, futures = [], [], [], {}
+    unsubmitted = set()
+    released_here = 0
     # A job whose reuse key is already being computed in this run waits for it and reuses its objects.
     inflight = {}
     current_step = None
 
     try:
-        # Declared peaks are checked against the execution host, then used to
-        # cap the sum of concurrently scheduled jobs.
-        if config.get("runner", "image") in {"image", "host"}:
-            limit, limit_source = memory_limit()
-        else:
-            limit = configured_memory_limit(config.get("runner_options", {}))
-            limit_source = "runner_options.memory_limit_gb" if limit is not None else "runner budget unspecified"
+        limit, limit_source = execution_memory_limit(config)
+        admit_by_memory, admission_source = memory_admission()
+        admission_limit = limit if admit_by_memory else None
         receipt["memory_limit"] = dict(gb=limit, source=limit_source)
-        too_big = [step for step in compiled["steps"]
-                   if limit is not None and (_declared_memory(library, step) or 0) > limit]
+        receipt["max_jobs"] = dict(count=max_jobs, source="default nproc//2" if job_override is None else "HICAGENT_MAX_JOBS")
+        fixed_cores, core_needs = {}, {}
+        if core_override:
+            receipt["job_cores"] = job_core_overrides(core_override, nproc, compiled["steps"])
+            fixed_cores = receipt["job_cores"]["resolved"]
+            core_needs = receipt["job_cores"]["needs"]
+        receipt["memory_admission"] = "on" if admit_by_memory else "off"
+        receipt["memory_admission_source"] = admission_source
+        # what this run measured of each operator's jobs, per unit of what they read (hicagent.memory)
+        learned = job_memory.Learned()
+        def declared_need(step):
+            # a fixed registered peak, or the compile's estimate for the step's largest job by the operator's own
+            # declaration (a default or measured estimate is not refused: such a job runs alone)
+            compiled_need = step.get("memory") or {}
+            return max(_declared_memory(library, step) or 0,
+                       compiled_need.get("gb", 0) if compiled_need.get("source") == "declared" else 0)
+
+        too_big = ([step for step in compiled["steps"] if declared_need(step) > admission_limit]
+                   if admission_limit is not None else [])
         if too_big:
             receipt["status"], receipt["finished"] = "failed", _now()
             for step in too_big:
                 receipt["errors"].append({"where": f"steps.{step['id']}", "what": "declared memory exceeds the limit",
-                                          "peak_gb": _declared_memory(library, step),
+                                          "peak_gb": declared_need(step),
                                           "limit_gb": limit, "limit_source": limit_source})
             step_ids = ", ".join(step["id"] for step in too_big)
             peak = max(row["peak_gb"] for row in receipt["errors"])
@@ -609,12 +930,15 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 row.update(trace)
                 if error:
                     if isinstance(error, dict) and "unavailable" in error:
-                        raise _Unavailable(error["unavailable"])
+                        limit = _Unavailable(error["unavailable"])
+                        limit.skipped_chroms = error.get("skipped_chroms")
+                        raise limit
                     if isinstance(error, dict):
                         raise FileNotFoundError(error["errno"], error["strerror"], error["filename"])
-                    raise _StepError(error, fault=trace.get("fault"))
-                if job.get("gc_tracks"):
-                    output.stats["gc_tracks"] = job["gc_tracks"]
+                    raise _StepError(error, fault=trace.get("fault"), input_file=bool(trace.get("input_file")))
+                for field in ("gc_tracks", "composition_tracks"):
+                    if field in job:
+                        output.stats[field] = job[field]
                 started = time.monotonic()
                 try:
                     prepared = _prepare(library, store, step, row["inputs"], job["each"],
@@ -651,8 +975,10 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 report = step["spec"].get("report", [])
                 stats = (result[0].stats if result else
                          store.get(row["outputs"][0])["provenance"]["stats"]) if row["outputs"] else {}
-                for track in stats.get("gc_tracks", []):
-                    used_gc.setdefault((track["assembly"], track["bin_size"]), dict(track, status="reused"))
+                for field in ("gc_tracks", "composition_tracks"):
+                    for track in stats.get(field, []):
+                        key = (track.get("track", "gc"), track["assembly"], track["bin_size"])
+                        used_tracks.setdefault(key, dict(track, status="reused"))
                 if stats.get("settings") or step["spec"].get("settings"):
                     # Library-call values the operator actually passed and values it computed
                     # (method notes and the delivered parameters table print them).
@@ -660,12 +986,18 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 # Parameters the operator replaced (e.g. balance settings inherited from `like`) or that had
                 # no effect in this job: the delivered parameter rows give the value that took effect. `filtered`:
                 # how many of the given positions each parameter left out (before, by, after), said on the first screen.
-                for key in ("effective_params", "unused_params", "filtered"):
+                # read_bin_size records the matrix layers actually used by the job.
+                for key in ("effective_params", "unused_params", "filtered", "read_bin_size", "skipped_chroms"):
                     if stats.get(key):
                         row[key] = stats[key]
                 # what a job found about its input data that the run goes on with (rebalance_matrix: a balance
                 # that did not converge, D114): the reply's Data: lines
                 for note in stats.get("data_notes") or []:
+                    if note not in receipt.setdefault("dataset_notes", []):
+                        receipt["dataset_notes"].append(note)
+                if conversion.is_rebalance(step["id"]) and row["outputs"]:
+                    # the caller's rebalance_samples: what was rebalanced and whether it converged, said either way
+                    note = conversion.rebalance_note(store.get(row["outputs"][0]))
                     if note not in receipt.setdefault("dataset_notes", []):
                         receipt["dataset_notes"].append(note)
                 if report:
@@ -675,11 +1007,14 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
         def finish(state, job, result=None):
             step = state["step"]
             failure = None
+            row = job["row"]
             try:
                 complete(state, job, result)
             except _Unavailable as exc:
                 job["row"]["status"] = "unavailable"
                 job["row"]["unavailable"] = str(exc)
+                if exc.skipped_chroms:
+                    job["row"]["skipped_chroms"] = exc.skipped_chroms
             except Exception as exc:
                 job["row"]["status"] = "failed"
                 error = {"where": f"steps.{step['id']}", "what": _error(exc), **caller_view(step, compiled.get("items"))}
@@ -692,14 +1027,20 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                     error.update(error_type=fault, source="caller_script")
                     if step.get("script_origin"):   # a confirmed run executes a frozen copy: name the caller's file
                         error["what"] = error["what"].replace(step["script"], step["script_origin"])
+                    seen = _inputs_seen(job["inputs"])
                     receipt["hint"] = (f"{error['item']} failed (step {step['id']}) in your own script, not in the engine: "
-                                       f"{error['what']}. Fix the script and run again; detail(run_id={receipt['run_id']!r}) "
+                                       f"{error['what']}. "
+                                       + (f"What the script received: {seen}. " if seen else "")
+                                       + f"Fix the script and run again; detail(run_id={receipt['run_id']!r}) "
                                        "has the errors and the step's parameters.")
-                elif fault:
-                    # a fault of the code, not an input: say which quantity, that no parameter changes it, and the call
-                    # that leaves it out (failure.py); the run goes on without it
-                    error.update(describe(compiled, step, error["item"], error["what"]), error_type=fault)
-                    error.pop("params", None)
+                elif (row.get("operator_error") or fault) and "script" not in step:
+                    # an error inside a registered operator, or an internal fault the worker reports for it
+                    # (also at dispatch): only this branch fails; the run goes on with the steps that do not need it
+                    if fault:
+                        error.update(fault="internal", error_type=fault)
+                        error.pop("params", None)
+                    state.setdefault("failure", error)
+                    job["failure"] = error
                 else:
                     receipt["status"] = "failed"
                     receipt["hint"] = (f"{error['item']} failed (step {step['id']}); parameters you can give for it: {given}; "
@@ -707,8 +1048,20 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 if isinstance(exc, FileNotFoundError) and exc.filename and "script" in step:
                     error["hint"] = _input_path_hint(Path(exc.filename), job["inputs"])
                     receipt["hint"] = error["hint"]
+                elif "script" not in step and _about_input_file(exc, job["inputs"]):
+                    # the structured signal: the exception the operator raised says so (`input_file`), or the file it
+                    # could not open is one of the step's inputs; the text of the message is not read
+                    error["input_file"] = True
+                    error["hint"] = input_file_routes()
                 receipt["errors"].append(error)
                 failure = error
+            else:
+                if row["status"] == "completed" and (tmp := job.get("scratch")) is not None:
+                    # The runner and after-checks have returned and the outputs live in the store.
+                    try:
+                        shutil.rmtree(tmp)
+                    except OSError:
+                        log.warning("Could not remove completed job scratch %s", tmp, exc_info=True)
             state["remaining"] -= 1
             receipt["steps"].append(job["row"])
             persist()
@@ -730,7 +1083,7 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                         blocked.add(child)
                         frontier.append(child)
             started = {state["step"]["id"] for state, _, _ in futures.values()}
-            queued = {state["step"]["id"] for state, _ in pending} | {s["id"] for s in waiting}
+            queued = {state["step"]["id"] for state, _ in pending + elsewhere} | {s["id"] for s in waiting}
             order = {s["id"]: i for i, s in enumerate(compiled["steps"])}
             by_order = lambda ids: sorted(ids, key=order.get)
             cancelled = by_order(blocked - started)
@@ -741,8 +1094,9 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
             progress["not_started"] = not_started
             note = (f" Cancelled, because they need {step['id']}: {', '.join(cancelled) or 'none'}."
                     + (f" Not started, because the run failed: {', '.join(not_started)}." if not_started else "")
-                    + (f" Still running, which cannot be stopped and finish in the background (their results are kept, so a "
-                       f"rerun reuses them): {', '.join(running)}." if running else ""))
+                    + (f" The jobs still running in the background ({', '.join(running)}) cannot be stopped and count "
+                       "against the memory and cores of any run started meanwhile, and a rerun started now waits for "
+                       "their results and reuses them." if running else ""))
             receipt["hint"] = (receipt.get("hint") or "") + note
             flush()
             if on_failure:
@@ -773,27 +1127,22 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
             receipt["progress"]["steps_done"] += 1
             persist()
 
-        # Steps whose result the data cannot give (a job raised DataUnavailable) and the steps that needed it:
-        # their references bind to nothing. A step is unavailable when a slot or its for_each walks only such
-        # references; a slot that also has available references (e.g. pairs: [full.x, depth.x]) runs without the
-        # unavailable ones. receipt["unavailable"] says which step, why and through which step.
         gone = {}
-        # a step that failed with an internal fault (partial delivery): the steps that needed it are left out and said
-        # under it (receipt["failed_steps"]), not among the steps a limit of the data left out
-        failed_root = {}
+        # An empty binding can mean either a data limitation or a failed step. Failures propagate their original
+        # causes through every skipped step, while DataUnavailable keeps its existing list-input behaviour.
+        failed_roots = {}
+        failed_steps = {}
 
-        def unavailable(step, reason, cause=None):
-            gone[step["id"]] = reason
-            bindings[step["id"]] = []
-            for slot in step["spec"]["outputs"]:
-                bindings[step["id"] + "." + slot] = []
-                gone[step["id"] + "." + slot] = reason
-            root = failed_root.get(cause)
-            if root:
-                failed_root[step["id"]] = root
-                next(f for f in receipt["failed_steps"] if f["step"] == root)["left_out"].append(step["id"])
-            else:
-                receipt["unavailable"].append({"step": step["id"], "reason": reason, **({"because": cause} if cause else {})})
+        def unavailable(step, reason, cause=None, roots=()):
+            sid = step["id"]
+            refs = [sid, *(f"{sid}.{slot}" for slot in step["spec"]["outputs"])]
+            for ref in refs:
+                gone[ref] = reason
+                bindings[ref] = []
+                if roots:
+                    failed_roots[ref] = roots
+            if not roots:
+                receipt["unavailable"].append({"step": sid, "reason": reason, **({"because": cause} if cause else {})})
             receipt["progress"]["steps_done"] += 1
             persist()
 
@@ -810,35 +1159,44 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 persist()
 
         def failed_step(state):
-            """A step with a job that failed by a fault of the code, the run going on without it."""
-            step = state["step"]
-            errors = [e for e in receipt["errors"] if e.get("where") == f"steps.{step['id']}"]
-            error = errors[0] if errors else {}
-            reason = f"{error.get('item', step['id'])} failed by an internal fault ({error.get('error_type', 'error')})"
-            failed_root[step["id"]] = step["id"]
-            receipt["failed_steps"].append({"step": step["id"], "item": error.get("item", step["id"]), "reason": reason,
-                                            "error": error.get("what", ""), "measures": error.get("measures", []),
-                                            "without": error.get("without"), "left_out": []})
-            gone[step["id"]] = reason
-            bindings[step["id"]] = []
-            for slot in step["spec"]["outputs"]:
-                bindings[step["id"] + "." + slot] = []
-                gone[step["id"] + "." + slot] = reason
-                failed_root[step["id"] + "." + slot] = step["id"]
-            receipt["progress"]["steps_done"] += 1
-            persist()
+            step, error = state["step"], state["failure"]
+            sid = step["id"]
+            reason = (
+                f"{error['item']} failed by an internal fault ({error['error_type']})"
+                if error.get("fault") else error["what"].split(" | ", 1)[0]
+            )
+            row = dict(step=sid, item=error["item"], reason=reason, error=error["what"] + (f"\n{error['hint']}" if error.get("input_file") else ""),
+                       left_out=[], fault=error.get("fault"))
+            failed_steps[sid] = row
+            receipt["failed_steps"].append(row)
+            unavailable(step, reason, roots=(sid,))
 
         from hicagent.compiler import bind_inputs, input_refs
 
         def blocked(step):
-            """The unavailable reference a step needs, when every reference of one of its slots is unavailable."""
-            # Reuse candidates are optional: an unavailable candidate falls back to normal computation.
-            slots = [input_refs(binding) for slot, binding in step["in"].items()
-                     if slot not in step["spec"].get("reuse_inputs", {})]
-            slots += [[step["for_each"]]] if step.get("for_each") else []
+            """Return the failed roots or the unavailable reference preventing this step from running."""
+            if not gone:
+                return (), None
+            slots = []
+            roots = {}
+            for slot, binding in step["in"].items():
+                if slot in step["spec"].get("reuse_inputs", {}):
+                    continue
+                refs = input_refs(binding)
+                missing = [ref for ref in refs if ref in failed_roots]
+                allow_empty_match = isinstance(binding, dict) and binding.get("optional")
+                if missing and (allow_empty_match or
+                                slot in (step.get("without") or {}) and any(bindings[ref] for ref in refs)):
+                    continue
+                slots.append(refs)
+            if step.get("for_each"):
+                slots.append([step["for_each"]])
             for refs in slots:
-                if refs and all(ref in gone for ref in refs):
-                    return refs[0]
+                for ref in refs:
+                    roots.update(dict.fromkeys(failed_roots.get(ref, ())))
+            if roots:
+                return tuple(roots), None
+            return (), next((refs[0] for refs in slots if refs and all(ref in gone for ref in refs)), None)
 
         def publish_finished():
             for state in list(active):
@@ -849,9 +1207,227 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                         reasons = dict.fromkeys(job["row"]["unavailable"] for job in state["jobs"]
                                                 if job["row"]["status"] == "unavailable")
                         unavailable(state["step"], "; ".join(reasons))
-                    elif receipt["status"] == "running" and any(job["row"]["status"] == "failed" for job in state["jobs"]):
+                    elif receipt["status"] == "running" and "failure" in state:
                         failed_step(state)
                     active.remove(state)
+
+        def release_job(key):
+            global _job_releases
+            nonlocal released_here
+            with _jobs_changed:
+                del _running_jobs[store_root, key]
+                _job_releases += 1
+                released_here += 1
+                _jobs_changed.notify_all()
+
+        def release_abandoned_jobs():
+            # Called before the runner waits for its pool on exit. Release submitted jobs as each one ends.
+            for key in unsubmitted:
+                release_job(key)
+            for future, (_, job, _) in futures.items():
+                future.add_done_callback(lambda _, key=job["row"]["reuse_key"]: release_job(key))
+
+        def collect_reuses():
+            """With the ledger locked, move pending jobs to and from the other runs' jobs."""
+            ready = []
+            candidates = pending + elsewhere
+            pending.clear()
+            elsewhere.clear()
+            revision = _job_releases - released_here
+            for entry in candidates:
+                _, job = entry
+                key = job["row"]["reuse_key"]
+                if (store_root, key) in _running_jobs:
+                    elsewhere.append(entry)
+                    continue
+                # A different run may have published the result since our first lookup, even if we never saw it run.
+                if job["reuse_revision"] != revision:
+                    job["reuse_revision"] = revision
+                    if reuse := store.reuse(key):
+                        job["reuse"] = reuse
+                        job["row"]["reused_from"] = reuse["run_id"]
+                        ready.append(entry)
+                        continue
+                pending.append(entry)
+            return ready
+
+        def admit(runner):
+            """Assign and reserve jobs under the same lock as the resource and reuse checks."""
+            job_slots = max_jobs - len(futures)
+            if not pending or job_slots <= 0:
+                return [], bool(elsewhere)
+            others = [entry for (root, _), entry in _running_jobs.items()
+                      if root != store_root or entry.run_id != run_id]
+            other_jobs = bool(others)
+            other_memory = sum(entry.memory_gb for entry in others)
+            other_cores = sum(entry.cores for entry in others)
+            free = max(0, nproc - sum(cores for _, _, cores in futures.values()) - other_cores)
+            cuda_busy = any(state["step"].get("execution", {}).get("accelerator") == "cuda"
+                            for state, _, _ in futures.values())
+            ready = []
+            for entry in pending:
+                if not core_override and entry[0]["step"].get("execution", {}).get("accelerator") == "cuda":
+                    if cuda_busy:
+                        continue
+                    cuda_busy = True
+                ready.append(entry)
+            steps = list({id(state): state for state, _ in ready}.values())
+            steps.sort(key=lambda state: (state["step"]["id"] not in early, -depths[state["step"]["id"]]))
+            # Drain other work before dispatching a compound operator that needs its full core allocation.
+            exclusive = [state for state in steps if declared_cores(state["step"]) == "all"]
+            if exclusive:
+                steps = [] if futures or other_jobs else [exclusive[0]]
+            admitted = None   # None: every queued job; else the ids admitted by the job and memory limits
+            queued = lambda state: [entry for entry in ready if entry[0] is state
+                                    and (admitted is None or id(entry) in admitted)]
+
+            def shares(states, cores):
+                # Fair share per step in priority order; a step that declares `cores: N` takes at most N for
+                # each of its jobs, and what it leaves goes to the steps after it in this pass.
+                plan = []
+                remaining = cores
+                for rank, state in enumerate(states):
+                    if remaining <= 0:
+                        break
+                    share = -(-remaining // (len(states) - rank))
+                    cap = declared_cores(state["step"])
+                    if isinstance(cap, int):
+                        share = min(share, cap * len(queued(state)))
+                    jobs = queued(state)[:1 if exclusive else share]
+                    each = [share // len(jobs) + (i < share % len(jobs)) for i in range(len(jobs))]
+                    if isinstance(cap, int):
+                        each = [min(n, cap) for n in each]
+                    plan += list(zip(jobs, each))
+                    remaining -= sum(each)
+                return plan
+
+            def first_checked(steps):
+                return None if exclusive else min(
+                    (state for state in steps if state["step"]["id"] in checked),
+                    key=lambda state: (len(queued(state)), -depths[state["step"]["id"]]), default=None)
+
+            def assign(steps):
+                first = first_checked(steps)
+                if first is None:
+                    return shares(steps, free)
+                # at least its fair share, as before, and one core for each of its jobs while cores are free
+                cores = min(free, max(free // max(1, min(free, len(steps))), len(queued(first))))
+                plan = shares([first], cores)
+                return plan + shares([state for state in steps if state is not first],
+                                     free - sum(n for _, n in plan))
+
+            if core_override:
+                if (first := first_checked(steps)) is not None:
+                    steps = [first, *(state for state in steps if state is not first)]
+                # Try every eligible job against the remaining budget. An elastic job reserves one core for now.
+                plan = []
+                for state in steps:
+                    need = core_needs[state["step"]["id"]]
+                    cores = nproc if need == "all" else 1 if need == "elastic" else need
+                    jobs = queued(state)
+                    plan.extend((entry, cores) for entry in (jobs[:1] if exclusive else jobs))
+            else:
+                plan = assign(steps)
+            # Memory: each job's need from what it reads (its operator's declaration, what this run measured of
+            # the operator, else the undeclared default; never 0), beside the engine's own resident memory and
+            # the idle workers'. A job that fits nothing runs alone; none is dropped.
+            used = outside = held = 0.0
+            if admit_by_memory:
+                used = other_memory + sum(job["row"].get("memory_gb") or 0 for _, job, _ in futures.values())
+                # Charged to the same cgroup outside the jobs: tmpfs files and the unit's other processes.
+                if admission_limit is not None and limit_source.startswith("cgroup"):
+                    outside = job_memory.outside_gb()
+                held = _own_rss_gb() + outside
+                if admission_limit is not None and hasattr(runner, "idle_rss_gb"):
+                    held += runner.idle_rss_gb()
+            fitting, remaining = [], free
+            for entry, cores in plan:
+                if len(fitting) == job_slots:
+                    break
+                state, job = entry
+                if core_override:
+                    if not remaining:
+                        break
+                    cuda = state["step"].get("execution", {}).get("accelerator") == "cuda"
+                    if cores > remaining or (cuda and cuda_busy):
+                        continue
+                job["memory"] = job_memory.job_gb(operator_of(library, state["step"]) if "operator" in state["step"]
+                                                  else None, state["step"], job["units"], learned)
+                need = job["memory"][0]
+                if admission_limit is not None and used + held + need > admission_limit and (futures or fitting or other_jobs):
+                    if used + need + _own_rss_gb() + outside <= admission_limit and hasattr(runner, "release_idle"):
+                        # it fits once the idle workers are closed (they keep what their last job left resident)
+                        runner.release_idle()
+                        held = _own_rss_gb() + outside
+                    else:
+                        continue
+                used += need
+                fitting.append((entry, cores))
+                if core_override:
+                    remaining -= cores
+                    cuda_busy |= cuda
+            if core_override:
+                plan = fitting
+                if remaining:
+                    # Divide leftover cores among the admitted elastic jobs, retaining the step-first fair share.
+                    # only the admitted elastic jobs grow; a named or capped job keeps its need
+                    elastic = [entry for entry, _ in fitting if core_needs[entry[0]["step"]["id"]] == "elastic"]
+                    groups = [jobs for state in steps if (jobs := [entry for entry in elastic if entry[0] is state])]
+                    grants = {}
+                    for rank, jobs in enumerate(groups):
+                        extra, remainder = divmod(remaining, len(groups) - rank)
+                        extra += bool(remainder)
+                        each, remainder = divmod(extra, len(jobs))
+                        grants.update((id(entry), 1 + each + (i < remainder)) for i, entry in enumerate(jobs))
+                        remaining -= extra
+                    plan = [(entry, grants.get(id(entry), cores)) for entry, cores in fitting]
+            elif len(fitting) < len(plan):
+                # Share the free cores again among jobs admitted by both limits. Each step's
+                # `cores:` cap still holds.
+                admitted = {id(entry) for entry, _ in fitting}
+                plan = assign([state for state in steps if queued(state)])
+            else:
+                plan = fitting
+            chosen = {id(entry) for entry, _ in plan}
+            pending[:] = [entry for entry in pending if id(entry) not in chosen]
+            for (_, job), cores in plan:
+                row = job["row"]
+                row["nproc"] = cores
+                row["memory_gb"] = round(job["memory"][0], 2)
+                row["memory_source"] = job["memory"][1]
+                row["memory_units"] = job["units"]
+                if admit_by_memory:
+                    row["memory_beside_gb"] = round(held, 2)   # engine, idle workers, outside, when admitted
+                row["memory_other_runs_gb"] = round(other_memory, 2)
+                key = row["reuse_key"]
+                _running_jobs[store_root, key] = _JobAllocation(run_id, job["memory"][0], cores)
+                unsubmitted.add(key)
+            return plan, bool(elsewhere or (pending and other_jobs))
+
+        def finish_waiters(job):
+            for waiter_state, waiter in inflight.pop(job["row"]["reuse_key"], []):
+                if job["row"]["status"] == "unavailable":   # the same job: the same limit, nothing to reuse
+                    waiter["row"].update(status="unavailable", unavailable=job["row"]["unavailable"])
+                    waiter_state["remaining"] -= 1
+                    receipt["steps"].append(waiter["row"])
+                    continue
+                waiter["reuse"] = store.reuse(waiter["row"]["reuse_key"])
+                if waiter["reuse"] is None:
+                    # the job it waited on did not complete (failed, or stopped by a check): this one did
+                    # not run either; it says so instead of failing on a missing result
+                    waiter["row"]["status"] = "failed" if job["row"]["status"] == "failed" else "stopped"
+                    if error := job.get("failure"):
+                        step = waiter_state["step"]
+                        shared = {**error, **caller_view(step, compiled.get("items")), "where": f"steps.{step['id']}"}
+                        if shared.get("fault"):
+                            shared.pop("params", None)
+                        waiter_state.setdefault("failure", shared)
+                        receipt["errors"].append(shared)
+                    waiter_state["remaining"] -= 1
+                    receipt["steps"].append(waiter["row"])
+                    continue
+                waiter["row"]["reused_from"] = job["row"]["reused_from"] or run_id
+                finish(waiter_state, waiter)
 
         scratch.mkdir(parents=True, exist_ok=True)
         (run_dir / "staging").mkdir(parents=True, exist_ok=True)
@@ -864,18 +1440,31 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
             # Mount payloads, never the workspace or metadata root.
             read = {path.absolute() for path in read if path.exists()}
             check_payload_mounts({*read, run_dir / "staging"})
+        # The run's scratch is removed when execution ends, whatever the status (a failed job's diagnostics are in the
+        # receipt and staging); a completed job's own scratch is removed as soon as its outputs are stored (finish()).
         with tempfile.TemporaryDirectory(prefix=receipt["run_id"] + "-", dir=scratch) as local, \
                 make_runner(config, max_workers=nproc, read=read,
-                            write={run_dir / "staging", Path(local)}, scratch=Path(local)) as runner:
+                            write={run_dir / "staging", Path(local)}, scratch=Path(local)) as runner, \
+                ExitStack() as drain:
+            local_dir = Path(local)
+            drain.callback(release_abandoned_jobs)
             while waiting or active or futures:
+                waits_for_ledger = False
                 if receipt["status"] == "running":
+                    with _jobs_changed:
+                        reuse_revision = _job_releases - released_here
                     for step in list(waiting):
                         current_step = step
                         refs = list(step["in"].values()) + ([step["for_each"]] if step.get("for_each") else [])
                         if not dependencies(refs) <= bindings.keys():
                             continue
                         waiting.remove(step)
-                        cause = blocked(step)
+                        roots, cause = blocked(step)
+                        if roots:
+                            for root in roots:
+                                failed_steps[root]["left_out"].append(step["id"])
+                            unavailable(step, failed_steps[roots[0]]["reason"], roots=roots)
+                            continue
                         if cause is not None:
                             unavailable(step, gone[cause], owners.get(cause, cause))
                             continue
@@ -891,15 +1480,36 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                             check_keys = checks(step.get("checks_before", []), bound, step=step)
                             if receipt["status"] != "running":
                                 break
-                            inputs, references, key = _inputs(library, store, step, bound)
+                            inputs, references, key, key_parts = _inputs(library, store, step, bound)
                             reuse = store.reuse(key)
+                            effective_params = job_params(library, store, step, bound)
+                            row_params = effective_params if step.get("converted_weights") else step["params"]
                             row = {"id": step["id"], "job": index, "operator": step.get("operator", step.get("script")),
-                                   "inputs": bound, "params": step["params"], "reuse_key": key, "elapsed_seconds": 0.0,
+                                   "inputs": bound, "params": row_params, "reuse_key": key, "key_parts": key_parts,
+                                   "elapsed_seconds": 0.0,
                                    "materialization": {"prepare_seconds": 0.0, "publish_seconds": 0.0,
                                                        "copied_bytes": 0, "hashed_bytes": 0},
                                    "reused_from": reuse["run_id"] if reuse else None, "outputs": [], "status": "running"}
+                            if refused := refused_reason(check_keys):
+                                # a check row judged the objects this job reads unavailable (quality.yaml requires: refuse):
+                                # this job's branch is not available, with the check's remedy; the other branches run on
+                                row = {"id": step["id"], "job": index, "operator": step.get("operator", step.get("script")),
+                                       "inputs": bound, "params": row_params, "reuse_key": key, "key_parts": key_parts,
+                                       "elapsed_seconds": 0.0,
+                                       "outputs": [], "status": "unavailable", "unavailable": refused}
+                                state["jobs"].append({"row": row, "check_keys": check_keys})
+                                state["remaining"] -= 1
+                                receipt["steps"].append(row)
+                                persist()
+                                continue
+                            if records := {obj.object_id: named for slot, objects in inputs.items() for obj in objects
+                                           if (named := {f: obj.facts[f] for f in step["spec"].get("reads_facts", {}).get(slot, ())
+                                                         if f in obj.facts and is_file_fact(f, obj.facts[f])})}:
+                                row["input_file_records"] = records
                             job = {"row": row, "each": each, "inputs": inputs, "references": references, "reuse": reuse,
-                                   "check_keys": check_keys}
+                                   "reuse_revision": reuse_revision,
+                                   "units": job_memory.units(store, step, bound, operator_of(library, step) if "operator" in step else None),
+                                   "check_keys": check_keys, "params": effective_params}
                             state["jobs"].append(job)
                             restored = None
                             if conversions and step.get("operator") == conversion.OPERATOR:
@@ -937,67 +1547,27 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                            ([step["for_each"]] if step.get("for_each") else [])) <= bindings.keys()
                            for step in waiting):
                         continue
-                    free = nproc - sum(cores for _, _, cores in futures.values())
-                    # Share free cores among ready steps first, then among each step's jobs:
-                    # a single-job step (e.g. a merged-control balance) must not get one core
-                    # just because a per-sample step queued many jobs beside it.
-                    steps = list({id(state): state for state, _ in pending}.values())
-                    steps.sort(key=lambda state: (state["step"]["id"] not in early, -depths[state["step"]["id"]]))
-                    # Drain other work before dispatching a compound operator that needs its full core allocation.
-                    exclusive = [state for state in steps if declared_cores(state["step"]) == "all"]
-                    if exclusive:
-                        steps = [] if futures else [exclusive[0]]
-                    queued = lambda state: [entry for entry in pending if entry[0] is state]
-
-                    def shares(states, cores):
-                        # Fair share per step in priority order; a step that declares `cores: N` takes at most N for
-                        # each of its jobs, and what it leaves goes to the steps after it in this pass.
-                        plan = []
-                        remaining = cores
-                        for rank, state in enumerate(states):
-                            if remaining <= 0:
+                    with _jobs_changed:
+                        reused = collect_reuses()
+                        if not reused:
+                            plan, waits_for_ledger = admit(runner)
+                            releases = _job_releases
+                    if reused:
+                        for state, job in reused:
+                            finish(state, job)
+                            finish_waiters(job)
+                            if receipt["status"] != "running":
                                 break
-                            share = -(-remaining // (len(states) - rank))
-                            cap = declared_cores(state["step"])
-                            if isinstance(cap, int):
-                                share = min(share, cap * len(queued(state)))
-                            jobs = queued(state)[:1 if exclusive else share]
-                            each = [share // len(jobs) + (i < share % len(jobs)) for i in range(len(jobs))]
-                            if isinstance(cap, int):
-                                each = [min(n, cap) for n in each]
-                            plan += list(zip(jobs, each))
-                            remaining -= sum(each)
-                        return plan
-                    first = None if exclusive else min(
-                        (state for state in steps if state["step"]["id"] in checked),
-                        key=lambda state: (len(queued(state)), -depths[state["step"]["id"]]), default=None)
-                    if first is None:
-                        plan = shares(steps, free)
-                    else:
-                        # at least its fair share, as before, and one core for each of its jobs while cores are free
-                        cores = min(free, max(free // max(1, min(free, len(steps))), len(queued(first))))
-                        plan = shares([first], cores)
-                        plan += shares([state for state in steps if state is not first],
-                                       free - sum(n for _, n in plan))
-                    used = sum(job["row"].get("memory_gb") or 0 for _, job, _ in futures.values())
-                    fitting = []
-                    for entry, cores in plan:
-                        need = _declared_memory(library, entry[0]["step"]) or 0
-                        if limit is None or used + need <= limit:
-                            used += need
-                            fitting.append((entry, cores))
-                    plan = fitting
-                    chosen = {id(entry) for entry, _ in plan}
-                    pending[:] = [entry for entry in pending if id(entry) not in chosen]
+                        publish_finished()
+                        continue
                     for (state, job), cores in plan:
                         step = state["step"]
                         current_step = step
-                        job["row"]["nproc"] = cores
-                        job["row"]["memory_gb"] = _declared_memory(library, step)
                         directory = run_dir / "staging" / f"{step['id']}-{job['row']['job']}"
                         directory.mkdir(parents=True, exist_ok=True)
-                        tmp = Path(local) / directory.name
+                        tmp = local_dir / directory.name
                         tmp.mkdir()
+                        job["scratch"] = tmp
                         image = operator_of(library, step).container if "operator" in step else None
                         if image:
                             job["row"]["container"] = image.provenance()
@@ -1006,20 +1576,23 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                             axes = ((item.facts.get("reference", {}).get("assembly"),
                                      item.facts.get("binning", {}).get("bin_size"))
                                     for items in job["inputs"].values() for item in items)
-                            for assembly, sizes in reference_gc.requested(step["spec"], step["params"],
-                                                                          references, axes).items():
+                            requested = reference_gc.requested(step["spec"], step["params"], references, axes)
+                            for kind, assembly, size in requested:
                                 reference = references[assembly]
-                                paths, computed = dict(reference["gc"]), {}
-                                for size in sizes:
-                                    path, track = gc_tracks.get(reference, size)
-                                    paths[size] = str(path)
-                                    computed[size] = track["method"]
-                                    track = dict(track, assembly=assembly)
-                                    used_gc.setdefault((assembly, size), track)
-                                    job.setdefault("gc_tracks", []).append(track)
-                                references[assembly] = dict(reference, gc=paths, computed_gc=computed)
+                                path, track = reference_tracks.get(reference, size, kind)
+                                track = dict(track, assembly=assembly)
+                                used_tracks.setdefault((kind, assembly, size), track)
+                                field = "gc_tracks" if kind == "gc" else "composition_tracks"
+                                job.setdefault(field, []).append(track)
+                                methods = f"computed_{kind}"
+                                references[assembly] = {
+                                    **reference,
+                                    kind: {**reference.get(kind, {}), size: str(path)},
+                                    methods: {**reference.get(methods, {}), size: track["method"]},
+                                }
                             job["context"] = StepContext(directory, tmp, cores, references, receipt["run_id"],
-                                                         image.bind(directory, tmp) if image else None)
+                                                         image.bind(directory, tmp) if image else None,
+                                                         job_cores=fixed_cores.get(step["id"]))
                             execution = environment(config, library, step)
                             verify_compiled_environment(step, execution)
                             interpreter = None
@@ -1034,9 +1607,9 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                             else:
                                 source, symbol, package = Path(step["script"]).absolute(), "run", None
                             spec = StepSpec.create(source, symbol, package, asset_root, job["context"],
-                                                   job["inputs"], step["params"], execution, interpreter)
+                                                   job["inputs"], job.get("params", step["params"]), execution, interpreter)
                             if execution["mode"] == "image":
-                                check_payload_mounts([Path(local), *job_paths(spec)])
+                                check_payload_mounts([local_dir, *job_paths(spec)])
                             future = runner.submit(spec)
                         except Exception as exc:
                             future = Future()
@@ -1044,31 +1617,31 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                             future.set_result((None, error_text(exc), at, at, {}))
                         job["since"] = _now()
                         futures[future] = state, job, cores
+                        unsubmitted.remove(job["row"]["reuse_key"])
                 if not futures:
-                    break
+                    if not waits_for_ledger:
+                        break
+                    mark_running()
+                    flush()
+                    with _jobs_changed:
+                        if releases == _job_releases:
+                            _jobs_changed.wait(timeout=1.0)
+                    continue
                 mark_running()
                 flush()
-                completed, _ = wait(futures, return_when=FIRST_COMPLETED)
+                completed, _ = wait(futures, timeout=1.0 if waits_for_ledger else None, return_when=FIRST_COMPLETED)
                 for future in completed:
                     state, job, _ = futures.pop(future)
                     current_step = state["step"]
-                    finish(state, job, future.result())
-                    for waiter_state, waiter in inflight.pop(job["row"]["reuse_key"], []):
-                        if job["row"]["status"] == "unavailable":   # the same job: the same limit, nothing to reuse
-                            waiter["row"].update(status="unavailable", unavailable=job["row"]["unavailable"])
-                            waiter_state["remaining"] -= 1
-                            receipt["steps"].append(waiter["row"])
-                            continue
-                        waiter["reuse"] = store.reuse(waiter["row"]["reuse_key"])
-                        if waiter["reuse"] is None:
-                            # the job it waited on did not complete (failed, or stopped by a check): this one did
-                            # not run either; it says so instead of failing on a missing result
-                            waiter["row"]["status"] = "failed" if job["row"]["status"] == "failed" else "stopped"
-                            waiter_state["remaining"] -= 1
-                            receipt["steps"].append(waiter["row"])
-                            continue
-                        waiter["row"]["reused_from"] = receipt["run_id"]
-                        finish(waiter_state, waiter)
+                    try:
+                        # Publish reuse before another run can claim the same key.
+                        finish(state, job, future.result())
+                    finally:
+                        release_job(job["row"]["reuse_key"])
+                    if (measured := job_memory.measured_gb(job["row"])) is not None:
+                        job["row"]["measured_gb"] = round(measured, 2)
+                        learned.observe(state["step"], job["units"], measured)
+                    finish_waiters(job)
                 publish_finished()
                 mark_running()
             if receipt["status"] in ('running', 'stopped'):
@@ -1078,21 +1651,27 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
                 trace_outputs(receipt, compiled, bindings, store)
                 if receipt["status"] == "running":
                     failed = receipt["failed_steps"]
-                    every = list(dict.fromkeys(m for f in failed for m in (f["measures"] or [f["item"]])))
-                    names = ", ".join(every)
-                    if not failed:
-                        receipt["status"] = "completed"
-                    elif nothing_left(compiled, set(every)) or not receipt["outputs"]:
-                        # every quantity asked for failed or was blocked: nothing is delivered, so failed, not partial
-                        receipt["status"] = "failed"
-                        receipt["hint"] = (f"failed: no quantity was delivered; {names} failed by an internal fault of the "
-                                           "engine (no parameter changes it). See failed_steps and errors.")
+                    if failed:
+                        step_order = {step["id"]: i for i, step in enumerate(compiled["steps"])}
+                        failed.sort(key=lambda row: step_order[row["step"]])
+                        errors_by_step = {}
+                        for error in receipt["errors"]:
+                            errors_by_step.setdefault(error["where"], []).append(error)
+                        for row in failed:
+                            sid = row["step"]
+                            affected = {sid, *row["left_out"]}
+                            row["measures"] = measures_hit(compiled, sid, row["item"], affected=affected)
+                            row["without"] = call_without(compiled, set(row["measures"]))
+                            for error in errors_by_step.get(f"steps.{sid}", []):
+                                if error.get("fault"):
+                                    error.update(describe(compiled, compiled["steps"][step_order[sid]], error["item"], error["what"],
+                                                          affected=affected))
+                                else:
+                                    error.update(measures=row["measures"], without=row["without"])
+                        receipt["status"] = "partial" if receipt["outputs"] else "failed"
+                        receipt["hint"] = failure_banner(receipt) + " See failed_steps and errors for the full record."
                     else:
-                        receipt["status"] = "partial"
-                        # one call that leaves out everything that failed (each step's own `without` leaves out only its)
-                        receipt["without"] = call_without(compiled, set(every))
-                        receipt["hint"] = (f"partial: {names} failed by an internal fault and was left out; everything that does "
-                                           "not need it was computed and delivered. See failed_steps and errors.")
+                        receipt["status"] = "completed"
     except Exception as exc:
         receipt["status"] = "failed"
         where = f"steps.{current_step['id']}" if current_step else "execution"
@@ -1107,11 +1686,19 @@ def execute(library, store, compiled, receipt, accept=None, on_update=None, on_f
     # writes from it, are stable. Checks carry no step: order them by name and content key.
     order = {step["id"]: index for index, step in enumerate(compiled["steps"])}
     receipt["steps"].sort(key=lambda row: (order[row["id"]], row["job"]))
-    if used_gc:
-        receipt["gc_tracks"] = [used_gc[key] for key in sorted(used_gc)]
-    if converted := conversion.receipt_rows(store, receipt["steps"]):
+    for key, track in sorted(used_tracks.items()):
+        field = "gc_tracks" if key[0] == "gc" else "composition_tracks"
+        receipt.setdefault(field, []).append(track)
+    if converted := conversion.receipt_rows(store, receipt["steps"], compiled.get("steps")):
         receipt["conversions"] = converted
+    for note in compiled.get("conversion_notes") or []:
+        if note not in receipt.setdefault("dataset_notes", []):
+            receipt["dataset_notes"].append(note)
+    if compiled.get("vector_choices") and not receipt.get("vector_choices"):
+        receipt["vector_choices"] = compiled["vector_choices"]
     receipt["checks"].sort(key=lambda row: (row["check"], row["key"]))
+    from hicagent.planner import coverage
+    coverage.after_run(receipt, compiled)
     receipt["finished"] = _now()
     persist()
     flush()

@@ -6,11 +6,13 @@ source: "docs/BENCH.md:1-30 (freeze); docs/DESIGN.md:336-346 (freeze); docs/CONT
 
 # Evaluation
 
-The evaluation answers one question: does an agent that uses the engine with the general asset library reach correct conclusions more often, faster and at lower cost than a coding agent doing the same analysis itself? This section describes how that is measured: what is read out, how the paired comparison is designed, the metrics, reference answers and judging, the run environment, and the question sets. The claim under test is stated in [design/claims.md](../design/claims.md); the decisions behind the protocol are listed in [design/decisions.md](../design/decisions.md) (rows E1–E26).
+> **Read [scoring.md](scoring.md) first.** It is how we score: the analysis, not the closing summary; wrong weighs far more than missing; evidence computed by the run itself; stability inside the score; and how a whole two-arm batch is judged and reported.
+
+The evaluation answers one question: does an agent that uses the engine with the general asset library reach correct conclusions more often, faster and at lower cost than a coding agent doing the same analysis itself? This section describes how that is measured: what is read out, how the paired comparison is designed, the metrics, reference answers and judging, the run environment, and the question sets. The claim under test is stated in [design/claims.md](../design/claims.md); the decisions behind the protocol are listed in [design/decisions.md](../design/decisions.md) (rows E1–E27).
 
 The evaluation code (arms, harness, simulated user, reference pipelines, judges) lives in its own repository, `hicagent-bench`, which pins a core and an asset commit; paths under `bench/` on these pages are paths in that repository.
 
-Two things are not on these pages. The judging rules in force are on [judging.md](judging.md), and each batch's concrete arrangements (scenarios, what each arm carries, question and contract versions, snapshot and library digest, number of repeats, scoring) are in the protocol frozen before that batch starts.
+Two things are not on these pages. The scoring stance and procedure are on [scoring.md](scoring.md), the judging rules in force are on [judging.md](judging.md), and each batch's concrete arrangements (scenarios, what each arm carries, question and contract versions, snapshot and library digest, number of repeats, scoring) are in the protocol frozen before that batch starts.
 
 ## The comparisons
 
@@ -24,7 +26,7 @@ Both comparisons use the same model under test, the same agent harness, the same
 
 | Question | How it is read | Questions used |
 | --- | --- | --- |
-| Is the first answer more accurate? | For each arm, how many of the registered conclusions it delivered match the reference ([judging.md](judging.md)) | First requests of the long chains and verify questions ([long-chains.md](long-chains.md), [verify-questions.md](verify-questions.md)) |
+| Is the first answer more accurate? | Per asked part in each run: done, not done (stated or not), borrowed, wrong; one overall score always reported with those counts and under two other weightings ([scoring.md](scoring.md), [judging.md](judging.md)) | First requests of the long chains and verify questions ([long-chains.md](long-chains.md), [verify-questions.md](verify-questions.md)) |
 | Is it cheaper? | Wall-clock time and task cost per request, from the request to the delivered conclusions ([metrics.md](metrics.md)); the cost of building assets is reported separately and not counted | The same |
 | Is it stable? | Across repeated runs of the same question in the same arm: are the products identical, were the same algorithms used, were the same analytical choices made ([judging.md](judging.md)) | Every repeated question |
 | Does accumulation help on the next request? | On the second request: accuracy and cost against the coding agent with its previous scripts; whether workflows saved by the first run, or promoted afterwards, were matched and used directly. Reported in two columns, self-accumulated and after promotion | Second requests of each scenario ([paired-design.md](paired-design.md)) |

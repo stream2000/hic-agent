@@ -13,7 +13,7 @@ A check is an asset that judges facts about a step's inputs or outputs and eithe
 - **Stop only on a measured mismatch.** A check stops a run only when it read the facts and they do not meet the requirement. Missing facts, an input the check does not apply to, or an error in the check itself end as *unchecked*: the run continues and the receipt says which check did not run and why. Every unneeded stop is a reason for an agent to leave the engine.
 - **No threshold without a basis.** If the verdict would depend on a number you cannot source, do not write a check. Have the operator return the measurement as a statistic and list it under `report`, so the reader sees it.
 - **A check that passes whatever the data looks like is not a check.** Before writing one, ask what input would make it fail. A merge check that says "can be merged" when every sample carries the same condition label is an example of a check that cannot fail on the wrong input.
-- **Report-only is not enough for a known failure.** If a measured abnormality makes the result wrong, make it a mismatch with a hint. The compartment-axis check, for instance, stops when the second eigenvector tracks GC more strongly than the first, because a printed column no one reads does not protect the result.
+- **Report-only is not enough for a known failure.** If a measured abnormality makes the result wrong, make it a mismatch with a hint. The compartment-axis check catches a supplied PC1 with nonpositive Spearman correlation with GC. For a computed axis it reports the chosen ranks and weakest measured correlation.
 
 ## Attach the check to the step that is actually used
 
@@ -40,7 +40,7 @@ The checks shipped in `assets/sets/core/checks/` and where they are attached:
 | --- | --- | --- |
 | `reference_consistent` | Shared chromosomes have the same lengths across inputs | types (`combine_checks`) |
 | `bins_consistent` | Inputs share the same resolution | types (`combine_checks`) |
-| `pc1_orientation` | E1 correlates positively with GC in every region, and E2 is not more GC-correlated than E1 | `compartment_call`, `compartment_external_track` (after each job), `reference_drf_profiles` |
+| `pc1_orientation` | Spearman orientation with GC or gene density per region | `compartment_call`, `compartment_external_track` (after each job), `reference_drf_profiles` |
 | `expected_matches` | The expected table matches the matrix that consumes it | `saddle` |
 | `loop_expected_matches` | The expected table used for loop calling matches the matrix | `call_loops` |
 | `rebalance_like` | Rebalancing parameters equal those recorded on the `like` matrix's weight column | `rebalance_matrix` (after each job) |
@@ -68,6 +68,7 @@ Put the check where the failure costs least.
 - **Before the step**, on registered inputs, when the fact is known from the identity records: assembly, resolution, matrix format, which condition a reference set was called on. A mismatch then stops the run with status `needs_input` before anything is computed, and the hint says what to change.
 - **After a job or step** only when the judgment needs the output: whether balancing followed the recorded parameters, whether an orientation rule held for each computed track, whether anything was actually downsampled. A mismatch stops the run at that check, skips later steps and keeps the results already registered.
 - **Make an expensive late failure an early one.** A step that runs for many minutes and then fails on an input problem that was knowable at compile time is a defect in the assets. The map-format rule is the model: each operator declares `matrix_formats`, and the compiler refuses an unsupported format before any step runs ([Writing operators](operators.md)). When a late failure appears, ask whether a fact available before the run could have predicted it, and move the check there.
+- **Compare an object id with `facts.same_object(a, b)`, not `==`.** An id carries the reuse key of the step that made the object; a step recomputed under a new version can make identical content under a new id while a step downstream, reused by content, still holds facts naming the old id. `same_object` is true for equal ids or equal content hashes (`expected_matches` reads `source_matrix` this way).
 - **Place it where it can see both sides.** A check that compares a table with the matrix that consumes it reads both inputs of the consuming step (`expected_matches` on `saddle`), not one of them.
 
 A mismatch can be accepted by the caller (`accept: [check name]`); the run continues and the answer says what was accepted and what that means for the conclusion. Write `if_accepted` in the manifest for any check where acceptance changes how a conclusion should be read.

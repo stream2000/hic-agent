@@ -189,3 +189,56 @@ def test_viewpoint_profile_writes_nan_for_a_bin_the_balancing_masked_even_withou
     np.testing.assert_array_equal(np.isnan(after.to_numpy()), np.isnan(reference))
     np.testing.assert_allclose(after.dropna().to_numpy(), reference[~np.isnan(reference)])
     assert out.stats['n_not_evaluable_bins'] == 2 and out.facts['profile']['not_evaluable_bins'] == {'one': 2}
+
+
+def test_per_domain_classes_use_joint_positive_support_and_keep_the_window(tmp_path):
+    values = pd.DataFrame([
+        (feature, sample, sample[0], 'chrTest', 'intra_domain_oe', value)
+        for sample, profile in {'C1': [1, 1, 1, 1], 'C2': [2, 2, 2, 1024],
+                                'T1': [0.25, 0.5, 4, 0], 'T2': [0.25, 0.5, 4, 1]}.items()
+        for feature, value in zip(['a', 'b', 'c', 'd'], profile)
+    ], columns=['feature_id', 'sample', 'condition', 'region_id', 'metric', 'value'])
+    path = tmp_path / 'domain_values.parquet'
+    values.to_parquet(path)
+    result = shipped().operators['pair_classes'].run(
+        context(tmp_path, 'out'),
+        {'values': [StepInput('v', 'feature_values', path, None, {})]},
+        dict(reference_condition='C', metric='intra_domain_oe', log2=True, window=200,
+             noise_quantile=0.95, depth_seed=None, result_key='domain_per_domain_change'),
+    )
+    rows = pd.read_parquet(result.files['positions'])
+    comparison = rows.loc[rows.sample_a.eq('C1') & rows.sample_b.eq('T1')].set_index('feature_id')
+    assert comparison['class'].to_dict() == {'a': 'weakened', 'b': 'within_noise',
+                                            'c': 'strengthened', 'd': 'not_evaluable'}
+    assert comparison.noise_cutoff.eq(1).all()
+    assert rows.window_bp.eq(200).all()
+    pairs = pd.read_parquet(result.files['pairs'])
+    control_treated = pairs.loc[pairs.sample_a.eq('C1') & pairs.sample_b.eq('T1')].iloc[0]
+    assert (control_treated.n_evaluable, control_treated.n_weakened,
+            control_treated.n_within_noise, control_treated.n_strengthened) == (3, 1, 1, 1)
+
+
+def test_drf_tad_class_passes_only_evaluable_bins_to_the_sign_rule():
+    """The adapter honors the published half-open slice and omits uncomputed edge zeros."""
+    from types import SimpleNamespace
+
+    classifier = operator_module('drf_tad_class')
+    track = pd.DataFrame({
+        'chrom': 'chrTest', 'start': np.arange(9) * 10, 'end': np.arange(1, 10) * 10,
+        'sample': 'T1', 'condition': 'Treatment',
+        'value': [0., -1., -2., 1., 2., 1., 0., 0., 0.],
+        'evaluable': [False, True, True, True, True, True, True, False, False],
+    })
+    domains = pd.DataFrame({'chrom': 'chrTest', 'start': [0, 30, 50, 70], 'end': [30, 50, 70, 90]})
+    source = SimpleNamespace(TADcallIS=None, DirectionalRelativeFreq=None)
+
+    def classify(request):
+        intervals = source.TADcallIS()
+        values = source.DirectionalRelativeFreq().getDRF().iloc[:, 3]
+        slices = [values.iloc[a // request.resolution:b // request.resolution]
+                  for a, b in zip(intervals.start, intervals.end)]
+        return intervals[[s.max() < 0 for s in slices]], intervals[[s.min() > 0 for s in slices]], values
+
+    classified = classifier.classify(track, domains, 10, classify, source)
+    assert classified['class'].tolist() == ['5prime_dTAD', '3prime_dTAD', 'non-dTAD', 'non-dTAD']
+    assert classified.n_evaluable.tolist() == [2, 2, 2, 0]

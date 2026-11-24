@@ -6,7 +6,7 @@ result and a reply that lists the value as used. Two views:
 - `unread(templates)`: for every template and fragment, the declared parameters no step can read. A parameter is
   read when its `$name` appears in a step that can run (its params, `when`, `for_values`), in the select of an input
   such a step takes, in an output's `when` or in `requires`; when a `delivers:` item's `when` names it; when a read
-  parameter's default reads it (`param:<name>`, `chroms_of:<name>`, `min_items:<n>:<name>`; a default taken from the dataset or the
+  parameter's default reads it (`param:<name>`, `param_or:<name>:<rule>`, `chroms_of:<name>`, `min_items:<n>:<name>`; a default taken from the dataset or the
   external sets reads the selected conditions); when an include inherits it (the child declares the same name, the
   include does not set it) and the child reads it; or when the engine reads it by name (ENGINE_READ). A step can
   run unless its `when` is off whatever the caller gives: a switch an including template fixes to a literal
@@ -18,34 +18,24 @@ result and a reply that lists the value as used. Two views:
 import json
 
 # Read by the engine itself, by name: every selection (compiler.selected_groups, dataset.select) and the measures asked.
-ENGINE_READ = {"groups", "confirmed_groups", "exclude_samples", "measures",
+ENGINE_READ = {"groups", "confirmed_groups", "exclude_samples", "rebalance_samples", "converted_balance", "measures",
                "group_column", "treated_groups", "comparison_groups"}  # measures: compiler.asked_outputs; the three: compiler.registered_sides
-# compiler.parameter_default: these defaults are taken from the data within the selected conditions.
-SELECTED = {"reference_condition", "conditions"}
+LOOP_DEFAULT_OPERANDS = {"loops.reference_caller": ("view",),
+                         "loops.hiccups_cooler_calls": ("view", "bin_size")}
 
 
-def default_reads(spec):
-    """The parameters a declared default reads (compiler.parameter_default)."""
-    origin = str(spec.get("default_from") or "") if isinstance(spec, dict) else ""
-    if origin.startswith("dataset.shared_resolution_for_log_bins:"):
-        return {*SELECTED, "measures", *refs(spec.get("logbin_ranges"))}
-    if origin.startswith("assembly.view:"):
-        return {origin.split(":")[1]}
-    if origin.startswith(("param:", "chroms_of:")):
-        return {origin.split(":", 1)[1]}
-    if origin.startswith("min_items:"):
-        return {origin.split(":", 2)[2]}
-    if origin.startswith("dataset.registered_boundaries:"):
-        return {*SELECTED, *origin.split(":")[1:]}
-    if origin.startswith("dataset.matrix_format_choice:"):
-        return {*SELECTED, origin.split(":")[1]}
-    if origin == "loops.sample_calls":
-        return {"anchor_sets", "registered_sample_loops", "measures"}
-    if origin == "dataset.other_conditions":
-        return {"reference_condition", "condition_order", "groups", "confirmed_groups"}
-    if origin.split(".")[0] in ("dataset", "external_sets", "groups", "samples"):
-        return SELECTED
-    return set()
+def loop_default_operands(origin):
+    """Resolve the names of the view and, for cooler HiCCUPS, the analysis resolution."""
+    rule, *bound = origin.split(":")
+    defaults = LOOP_DEFAULT_OPERANDS.get(rule, ())
+    return dict(zip(defaults, [*bound, *defaults[len(bound):]]))
+
+
+def default_view(origin):
+    """The view parameter read by a view-dependent default rule."""
+    if origin.startswith("param_or:"):
+        return default_view(origin.split(":", 2)[2])
+    return loop_default_operands(origin).get("view")
 
 
 def rename_default(origin, names):
@@ -56,6 +46,17 @@ def rename_default(origin, names):
     if origin.startswith("assembly.view:"):
         head, recipe, mapping = origin.split(":", 2)
         return ":".join([head, names.get(recipe, recipe), mapping])
+    if origin.startswith("param_or:"):
+        head, name, rule = origin.split(":", 2)
+        return ":".join([head, names.get(name, name), rename_default(rule, names)])
+    if operands := loop_default_operands(origin):
+        renamed = [names.get(param, param) for param in operands.values()]
+        rule = origin.partition(":")[0]
+        return rule if tuple(renamed) == LOOP_DEFAULT_OPERANDS[rule] else ":".join([rule, *renamed])
+    if origin.startswith("dataset.shared_resolution_near:") and "?" in origin:
+        rule, condition = origin.split("?", 1)
+        name, target = condition.split(":", 1)
+        return f"{rule}?{names.get(name, name)}:{target}"
     parts = origin.split(":")
     if parts[0] in ("param", "chroms_of", "min_items", "dataset.registered_boundaries") and len(parts) > 1:
         start = 2 if parts[0] == "min_items" else 1
@@ -112,9 +113,11 @@ def _key(fixed):
     return json.dumps(fixed, sort_keys=True, default=str)
 
 
-def reads(name, templates, fixed=None, memo=None, stack=()):
-    """(declared parameters read, input slots read) of template `name` with `fixed` {parameter: literal}."""
+def reads(name, templates, fixed=None, memo=None, stack=(), reads_of=None):
+    """(declared parameters read, input slots read) of template `name` with `fixed` {parameter: literal}. `reads_of(spec)` is
+    what a parameter's default reads (planner/rules.py `all_reads_for`, for the rules of one library): none when not given."""
     fixed = fixed or {}
+    reads_of = reads_of or (lambda spec: set())
     memo = {} if memo is None else memo
     key = (name, _key(fixed))
     if key in memo:
@@ -145,7 +148,7 @@ def reads(name, templates, fixed=None, memo=None, stack=()):
                 child_fixed.update({k: fixed[v[1:]] for k, v in passed.items()
                                     if isinstance(v, str) and v.startswith("$") and v[1:] in fixed})
                 child_fixed.update({k: fixed[k] for k in inherited if k in fixed})
-                child_read, child_slots = reads(child, templates, child_fixed, memo, (*stack, name))
+                child_read, child_slots = reads(child, templates, child_fixed, memo, (*stack, name), reads_of)
                 found.update(r for k, v in passed.items() if k in child_read for r in refs(v))
                 found.update(k for k in inherited if k in child_read)
                 bind = step.get("bind") or {}
@@ -172,7 +175,7 @@ def reads(name, templates, fixed=None, memo=None, stack=()):
             found.add(term.strip().removeprefix("not ").strip().split(".")[0])
     found |= ENGINE_READ
     while True:   # a read parameter's default and requirements read others
-        more = set().union(set(), *(default_reads(declared[n]) | refs({k: v for k, v in declared[n].items() if k != "default"})
+        more = set().union(set(), *(reads_of(declared[n]) | refs({k: v for k, v in declared[n].items() if k != "default"})
                                     for n in found & declared.keys() if isinstance(declared[n], dict)))
         if more <= found:
             break
@@ -181,11 +184,11 @@ def reads(name, templates, fixed=None, memo=None, stack=()):
     return memo[key]
 
 
-def unread(templates):
+def unread(templates, reads_of=None):
     """{template: [declared parameters nothing reads]} over a library's templates and fragments (library.queries)."""
     memo, out = {}, {}
     for name in sorted(templates):
-        read = reads(name, templates, memo=memo)[0]
+        read = reads(name, templates, memo=memo, reads_of=reads_of)[0]
         missing = [p for p in (templates[name].get("parameters") or {}) if p not in read]
         if missing:
             out[name] = missing

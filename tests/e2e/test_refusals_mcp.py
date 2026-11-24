@@ -14,7 +14,7 @@ from tests.e2e.six_queries import prepare
 
 # a whole query (setup of the module fixture counts toward its first test) can take minutes on a loaded host
 pytestmark = pytest.mark.timeout(1800)
-QUERY = 'reference-drf-segments'
+QUERY = 'boundary-multifactor-enrichment'   # any shipped query on the synthetic maps (the reference-DRF chain needs a .hic, D136)
 
 
 @pytest.fixture(scope='module')

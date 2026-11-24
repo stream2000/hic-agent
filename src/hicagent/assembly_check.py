@@ -142,6 +142,29 @@ def fit(table, candidates, matrices=None, window=None):
             'likely': likely(out, versus, matrices)}
 
 
+def fit_lengths(lengths, candidates, matrices=None):
+    """The evidence of a file that states its chromosome lengths (a bigWig header): for each candidate assembly, the
+    chromosomes both have (by key, chromnames) whose lengths are equal and those that differ. A stated length is the
+    assembly's, not a lower bound, so it fits an assembly only when every shared chromosome's length is equal
+    (mitochondria left out: hg19 chrM and GRCh37 MT differ while the nuclear chromosomes are the same). likely: the one
+    candidate that fits (the matrices' when it is among several); None when none does or nothing is shared. likely and
+    fits_lengths as in fit, so coordinate_notes and the compile-time assembly stop read it unchanged; sentence words it
+    by its basis."""
+    out = {}
+    for assembly, record in candidates.items():
+        theirs = {chromnames.key(c): n for c, n in record['lengths'].items()}
+        shared = {c: (n, theirs[chromnames.key(c)]) for c, n in lengths.items()
+                  if chromnames.key(c) in theirs and chromnames.key(c) != 'M'}
+        differ = {c: {'file': a, 'assembly': b} for c, (a, b) in shared.items() if a != b}
+        out[assembly] = {'species': record['species'], 'chromosomes': len(shared), 'off_chromosomes': len(lengths) - len(shared),
+                         'differ': len(differ), 'fits_lengths': bool(shared) and not differ,
+                         **({'lengths_differ': dict(list(differ.items())[:3])} if differ else {})}
+    fitting = [a for a, e in out.items() if e['fits_lengths']]
+    likely_ = matrices if matrices in fitting else (fitting[0] if len(fitting) == 1 else None)
+    return {'matrices': matrices, 'likely': likely_, 'window_bp': TSS_WINDOW, 'candidates': out, 'versus': {},
+            'basis': 'stated chromosome lengths'}
+
+
 def likely(candidates, versus, matrices):
     """The assembly the evidence points to, or None: another one of the species when its TSSs match significantly
     more rows (or when the matrices' lengths are exceeded and its are not), the matrices' when it fits and matches
@@ -176,6 +199,16 @@ def sentence(evidence, declared=None):
     # the other species' assemblies are named only when none of the matrices' species fits
     named = same if any(c['fits_lengths'] for c in same.values()) else cands
     fits = [a for a, c in named.items() if c['fits_lengths']]
+    if evidence.get('basis') == 'stated chromosome lengths':
+        differ = [f"{a} ({c['differ']} of {c['chromosomes']} chromosomes differ)" for a, c in named.items() if not c['fits_lengths']]
+        parts = ["assembly check from the file's own chromosome lengths: equal to those of " + (', '.join(fits) or 'no candidate')
+                 + (f"; not {', '.join(differ)}" if differ else '')]
+        if likely_ and likely_ != matrices:
+            parts.append(f'the file is most likely on {likely_}, not the matrices\' {matrices}: lift it to {matrices} '
+                         '(UCSC liftOver or CrossMap) and declare that')
+        elif likely_ == matrices:
+            parts.append(f"consistent with the matrices' {matrices}")
+        return '; '.join(parts)
     past = [f"{a} ({c['start_past_end']} rows start past an end)" for a, c in named.items() if not c['fits_lengths']]
     parts = ['assembly check from the coordinates: rows fit the chromosome lengths of ' + (', '.join(fits) or 'no candidate')
              + (f"; not {', '.join(past)}" if past else '')]
@@ -195,3 +228,42 @@ def sentence(evidence, declared=None):
         parts.append('the known loci do not tell the assemblies apart for this set (no difference, or not enriched at '
                      'TSSs); check the assembly in the file\'s source')
     return '; '.join(parts)
+
+
+CALLER_FILE_ROWS = 50000   # rows of a caller's interval file the find-time check reads: the head, not the whole file
+
+
+def caller_file_line(path, kind, candidates, matrices):
+    """One line for `find` on a caller's file whose coordinates the dataset's build does not hold, or '' when the file
+    fits the dataset's own build (or is not a bigWig, BED or BEDPE). The checks are the import's, so find says before
+    run what the compile would refuse: a bigWig by its header's chromosome lengths (fit_lengths), a BED or BEDPE by the
+    first CALLER_FILE_ROWS rows against the candidate assemblies (fit). The file is not registered or changed.
+    candidates: load_candidates of the asset set; matrices: the dataset's assembly."""
+    if not candidates or not matrices:
+        return ''
+    kind = str(kind).lower()
+    try:
+        if kind in ('bigwig', 'bw'):
+            from .importing import bigwig_chroms
+            evidence = fit_lengths(bigwig_chroms(path), candidates, matrices)
+        elif kind.split('.')[0] in ('bed', 'bedpe'):
+            wide = kind.split('.')[0] == 'bedpe'
+            names = ['chrom1', 'start1', 'end1', 'chrom2', 'start2', 'end2'] if wide else ['chrom', 'start', 'end']
+            table = pd.read_csv(path, sep='\t', header=None, comment='#', usecols=range(len(names)), names=names,
+                                nrows=CALLER_FILE_ROWS, dtype={names[0]: str, **({'chrom2': str} if wide else {})})
+            table = table.loc[pd.to_numeric(table[names[1]], errors='coerce').notna()].astype({n: 'int64' for n in names if 'start' in n or 'end' in n})
+            if table.empty:
+                return ''
+            evidence = fit(table, candidates, matrices)
+        else:
+            return ''
+    except (OSError, ValueError, KeyError):
+        return 'assembly not checked: the file could not be read as a bigWig, BED or BEDPE'
+    likely_ = evidence['likely']
+    if likely_ == matrices:
+        return ''
+    if likely_ is None:
+        return (f"assembly not placed: the check (chromosome lengths, then known loci) does not say whether it is {matrices}, "
+                'the dataset\'s build; check the file\'s source')
+    return (f'fits {likely_}; this dataset is {matrices}: it would stop at compile (the engine does not convert '
+            f'coordinates; liftOver the file to {matrices}, or use a dataset on {likely_})')

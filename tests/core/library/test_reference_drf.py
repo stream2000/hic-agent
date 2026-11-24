@@ -14,17 +14,16 @@ from scipy.sparse import csr_matrix
 from scipy.spatial.distance import cosine as scipy_cosine
 from scipy.stats import t
 
+from hicagent.compiler import compile_query
 from hicagent.dataset import Dataset
 from hicagent.schema import StepContext, StepInput
 from hicagent.workspace.store import Store
+from tests.helpers.engine import toy_workspace
 from tests.helpers.library import operator_module
 
 drf = operator_module('reference_drf')
-screen = operator_module('reference_drf_screen')
-intervals = operator_module('reference_drf_intervals')
 relations = operator_module('reference_drf_relations')
 grouping = operator_module('reference_drf_grouping')
-segment = operator_module('reference_drf_segments')
 profile = operator_module('reference_drf_profiles')
 similarity = cosine_op = operator_module('reference_drf_cosine')
 common = operator_module('_common')
@@ -91,66 +90,6 @@ def _tiles():
         np.testing.assert_allclose(down, expected_down, atol=1e-14)
         np.testing.assert_allclose(up, expected_up, atol=1e-14)
         np.testing.assert_array_equal(np.flatnonzero(valid), np.arange(5, 26))
-    n, mean, low, high, status = intervals.interval([2, 3, 4, np.nan], .99)
-    radius = t.ppf(.995, 2) / np.sqrt(3)
-    np.testing.assert_allclose([n, mean, low, high], [3, 3, 3 - radius, 3 + radius])
-    assert intervals.interval([1, np.nan], .99)[0] == 1 and np.isnan(intervals.interval([1, np.nan], .99)[2:4]).all()
-    np.testing.assert_allclose(intervals.interval([2, 2], .99)[2:4], [2, 2])
-
-
-def _group_selection(tmp_path):
-    def screened(values, baseline, confidence, threshold, chosen):
-        rows=[]
-        for key, part in values.groupby(common.COORDS+["condition"]):
-            n,mean,low,high,status=intervals.interval(part.value,confidence)
-            rows.append(dict(zip(common.COORDS+["condition"],key),n=n,mean=mean,ci_low=low,ci_high=high,interval_status=status,confidence=confidence))
-        frame=pd.DataFrame(rows)
-        ctx=StepContext(tmp_path/"selection",tmp_path,1,{})
-        path=common.write_table(ctx,"intervals.parquet",frame)
-        obj=StepInput("interval","metric_table",path,None,{})
-        membership=pd.DataFrame([dict(sample=c,condition=c,interval_included=True) for c in values.condition.unique()])
-        path=common.write_table(ctx,"membership.parquet",membership)
-        member=StepInput("membership","metric_table",path,None,{})
-        out=screen.run(ctx,{"intervals":[obj],"membership":[member]},{"reference_condition":baseline,"effect_threshold":threshold,"selection_conditions":chosen})
-        return common.read_table(out.files["bins"])[0]
-    rows=[]
-    for start, vals in [(0,[2,2.01,2.02]),(10,[-2,-2.01,-2.02]),(30,[2,2.01,2.02])]:
-        for c, v in [('target',[.1,.11,.12]),('change',vals),('single',[3]),('missing',[np.nan])]:
-            rows.extend(dict(chrom='chrQ',start=start,end=start+10,condition=c,value=x,evaluable=True) for x in v)
-    bins=screened(pd.DataFrame(rows),'target',.99,.7,['change','single'])
-    selected=bins.loc[bins.condition.eq('change')]
-    assert selected.selected.all()
-    assert not bins.loc[bins.condition.eq('single'),'selected'].any()
-    assert not bins.loc[bins.condition.eq('missing'),'direction'].eq('zero').any()
-    merged=segment.segments(bins,1,'any',['u','v'])
-    np.testing.assert_array_equal(merged[['start','end']].to_numpy(),[[0,20],[30,40]])
-    assert merged.direction.tolist()==['mixed','positive']
-    same=segment.segments(bins,1,'same')
-    np.testing.assert_array_equal(same[['start','end']].to_numpy(),[[0,10],[10,20],[30,40]])
-    assert len(segment.segments(bins,2,'same'))==0
-    # Against a high baseline, a negative interval shift can coexist with positive mean DRF.
-    opposite=pd.DataFrame([dict(chrom='chrQ',start=0,end=10,condition=c,value=x,evaluable=True)
-        for c,v in [('target',[4,4.01,4.02]),('change',[2,2.01,2.02])] for x in v])
-    b=screened(opposite,'target',.99,.7,[])
-    assert b.loc[b.condition.eq('change'),'selected'].all()
-    assert b.loc[b.condition.eq('change'),'direction'].iloc[0]=='positive'
-
-
-def _independent_units(tmp_path):
-    ctx=StepContext(tmp_path/'inputs',tmp_path,1,{})
-    frame=pd.DataFrame({'chrom':['chrQ'],'start':[0],'end':[10],'metric':[drf.METRIC],'value':[2.],
-                        'evaluable':[True]})
-    objects=[]
-    for name,members in [('one',[]),('two',[]),('pool',['one','two'])]:
-        path=common.write_table(ctx,name+'.parquet',frame)
-        objects.append(StepInput(name,'feature_values',path,None,{'sample':name,'condition':'renamed','members':members}))
-    values,membership=intervals.independent_readings(objects,['one','two','pool'],{})
-    assert len(values)==2
-    assert membership.loc[membership['sample'].eq('pool'),'interval_included'].iloc[0]==False
-    with pytest.raises(ValueError,match='independent unit'):
-        intervals.independent_readings(objects,[],{'one':'same-donor','two':'same-donor'})
-    with pytest.raises(ValueError,match='more than once'):
-        intervals.independent_readings([objects[0],objects[0]],[],{})
 
 
 def _profiles():
@@ -250,7 +189,7 @@ def test_dense_drf_equals_the_cooler_drf_of_the_same_contacts(tmp_path):
     a, b = (pd.read_parquet(o.files['values']) for o in (dense, cool_out))
     assert a.evaluable.sum() > 0
     np.testing.assert_allclose(a.value.to_numpy(), b.value.to_numpy(), rtol=0, atol=1e-12)
-    assert dense.stats['unused_params'].keys() == {'weight'}
+    assert dense.stats['unused_params'].keys() == {'weight', 'normalization'}
     with pytest.raises(ValueError, match='no weight column'):
         drf.run(ctx_for(tmp_path, 'w'), {'matrix': [objects['a']], 'reference_matrix': [reference]}, dict(params, weight='weight'))
 
@@ -304,11 +243,228 @@ def test_drf_tiles_equal_the_dense_formula_and_cis_normalization_leaves_invalid_
     _cis_normalization(tmp_path)
 
 
-def test_a_group_is_selected_by_its_effect_and_a_pool_or_duplicate_cannot_inflate_n(tmp_path):
-    _group_selection(tmp_path / 'g')
-    _independent_units(tmp_path / 'u')
-
-
 def test_profiles_align_on_both_sides_with_half_open_transitions_and_cosine_is_defined_by_pattern():
     _profiles()
     _cosine_patterns()
+
+
+def hic_only(tmp_path, raw, normalizations=('VC_SQRT', 'KR'), keep_cooler=False):
+    """`change` part for the toy registry: every sample gets a .hic (the reference chain's PC1 reads the .hic, D136); without
+    keep_cooler it is the only map of the sample, with it the cooler stays beside it for the steps that read one."""
+    from hicagent.schema import sha256_file
+    for name, sample in raw['samples'].items():
+        mcool = sample['files']['mcool'] if keep_cooler else sample['files'].pop('mcool')
+        if not keep_cooler:
+            sample['files'].pop('features', None)
+        path = tmp_path / f'{name}.hic'
+        path.write_bytes(name.encode())
+        sample['files']['hic'] = {
+            'path': str(path), 'sha256': sha256_file(path), 'size': path.stat().st_size, 'mtime_ns': path.stat().st_mtime_ns,
+            'resolutions': sorted(mcool['resolutions']), 'normalizations': list(normalizations),
+            'chromsizes': next(iter(mcool['resolutions'].values()))['chromsizes']}
+
+
+def test_a_transition_proximity_request_binds_no_sample_pc1(tmp_path):
+    """Reference PC1 transitions need only the reference track: by default the plan computes no sample PC1 and no
+    profiles, and names both as switched off by transition_profiles (one compile; the enabled cases are in
+    tests/e2e/test_reference_drf_profiles.py)."""
+    def group_samples(raw):
+        for name, sample in raw['samples'].items():
+            sample['table'] = {'group': 'others' if name.startswith('C') else 'cohesin_and_loaders'}
+        hic_only(tmp_path, raw)
+
+    ws = toy_workspace(tmp_path, group_samples)
+    off = compile_query(ws.library(), ws.dataset, ws.store, 'reference-drf-segments',
+                        params={'reference_samples': ['C1'],                                 'measures': ['reference_drf_transition_profiles'],
+                                'treated_groups': ['cohesin_and_loaders'], 'comparison_groups': ['others']})
+    assert not off['errors'] and not off['needs'], off['errors'] or off['needs']
+    assert not any(s['operator'] == 'compartment_call' and s['for_each'] for s in off['steps'])
+    assert not any(s['operator'] == 'reference_drf_profiles' for s in off['steps'])
+    assert {n: off['not_produced'][n] for n in ('tracks', 'profiles')} == {
+        'tracks': ['transition_profiles'], 'profiles': ['transition_profiles']}
+
+
+def _cool(tmp_path, name, seed, chrom):
+    bins = pd.DataFrame({'chrom': chrom, 'start': np.arange(N) * RES, 'end': (np.arange(N) + 1) * RES})
+    i, j = np.triu_indices(N)
+    path = tmp_path / f'{name}.{chrom}.cool'
+    mat = toy(seed)
+    cooler.create_cooler(str(path), bins, pd.DataFrame({'bin1_id': i, 'bin2_id': j, 'count': mat[i, j]}), dtypes={'count': float})
+    return SimpleNamespace(facts=dict(sample=name, condition=name), uri=str(path), path=path, object_id=f'{name}.{chrom}')
+
+
+DRF_PARAMS = dict(median_size=3, rpm_target=1e7, weight=False, endpoint_policy='source_zero', chunk_bins=7, chroms=[],
+                  drf_range=[20, 100], normalization='VC_SQRT')
+
+
+def test_maps_that_spell_a_chromosome_differently_are_read_under_their_own_names(tmp_path):
+    """A merged reference spelling T against a sample spelling chrT (nakato: 1 against chr1) is one chromosome: the
+    job reads each map under its own name and writes the reference's spelling; the numbers equal a one-spelling job."""
+    same = drf.run(ctx_for(tmp_path, 'same'), {'matrix': [_cool(tmp_path, 'a', 1, 'chrT')],
+                                                'reference_matrix': [_cool(tmp_path, 'ref', 0, 'chrT')]}, DRF_PARAMS)
+    for chroms in ([], ['chrT'], ['T']):
+        mixed = drf.run(ctx_for(tmp_path, f'mixed{len(chroms)}{"".join(chroms)}'),
+                        {'matrix': [_cool(tmp_path, 'a', 1, 'chrT')], 'reference_matrix': [_cool(tmp_path, 'ref', 0, 'T')]},
+                        dict(DRF_PARAMS, chroms=chroms))
+        a, b = (pd.read_parquet(o.files['values']) for o in (same, mixed))
+        assert set(b.chrom) == {'T'} and b.feature_id.str.startswith('T:').all()
+        np.testing.assert_allclose(a.value.to_numpy(), b.value.to_numpy(), rtol=0, atol=0)
+    # the selected-window cosine on segments spelled as the reference, samples spelled chrT
+    ctx = ctx_for(tmp_path, 'seg')
+    segments = common.write_table(ctx, 'segments.parquet', pd.DataFrame(
+        [dict(chrom='T', start=150, end=200, condition='a', segment_id='s1')]), {'selection_samples': ['a']})
+    membership = common.write_table(ctx, 'membership.parquet', pd.DataFrame(
+        [dict(sample=s, condition=s, interval_included=True) for s in ('a', 'b')]))
+    out = cosine_op.run(ctx_for(tmp_path, 'cos'), {
+        'segments': [StepInput('segments', 'metric_table', segments, None, {'selection_samples': ['a']})],
+        'membership': [StepInput('membership', 'metric_table', membership, None, {})],
+        'reference_matrix': [_cool(tmp_path, 'ref', 0, 'T')],
+        'matrices': [_cool(tmp_path, 'a', 1, 'chrT'), _cool(tmp_path, 'b', 2, 'chrT')]},
+        dict(median_size=3, rpm_target=1e7, weight=False, cosine_flank_bp=50, cosine_geometry='center_window',
+             similarity='cosine_then_pearson', similarity_samples=[], similarity_labels={}, normalization='VC_SQRT'))
+    pairs = pd.read_parquet(out.files['pairs'])
+    assert len(pairs) and pairs.cosine.notna().all() and set(pairs.chrom) == {'T'}
+    # profiles: a PC1 track spelled chrT read at segments spelled T
+    track = common.write_table(ctx, 'pc1.parquet', pd.DataFrame({'chrom': 'chrT', 'start': np.arange(N) * RES,
+                                                                 'end': (np.arange(N) + 1) * RES, 'E1': np.arange(N, dtype=float)}))
+    rows = profile.local_profiles(pd.DataFrame([dict(chrom='T', start=150, end=200, condition='a', segment_id='s1')]),
+                                  [('a', 'a', 'pc1', pd.read_parquet(track), 'E1', None)], 2, RES, set())
+    assert rows.value.notna().all() and set(rows.chrom) == {'T'}
+
+
+def test_a_hic_is_read_as_its_juicer_dump_not_converted(tmp_path, monkeypatch):
+    """A .hic map is read as the dense matrix the image dumps in the asked normalization (VC_SQRT, the vector
+    custardpy_differential_DRF reads), the same numbers as the registered dense matrices of those contacts."""
+    objects = dense_set(tmp_path)
+    dumped = []
+
+    def fake_dump(ctx, obj, chrom, norm, base):
+        base.mkdir(parents=True, exist_ok=True)
+        dumped.append((obj.facts['sample'], chrom, norm))
+        path = base / 'observed.matrix.gz'
+        write_dense(path, toy(SAMPLES.index(obj.facts['sample'])))
+        return path, {'dump': ['juicer_tools', 'dump', norm], 'dense': ['convert_JuicerDump_to_dense.py']}
+    monkeypatch.setattr(drf._juicer, 'make_dense', fake_dump)
+
+    def hic(name):
+        return SimpleNamespace(object_id=f'{name}.hic', path=tmp_path / f'{name}.hic', uri=None,
+                               facts=dict(sample=name, condition=name, matrix_format='juicer_hic',
+                                          normalizations=['NONE', 'VC_SQRT', 'KR'],
+                                          reference={'assembly': 'synth', 'chroms': [['chrT', N * RES]]},
+                                          binning={'bin_size': RES}))
+    params = dict(DRF_PARAMS, weight=False)
+    dense = drf.run(ctx_for(tmp_path, 'dense'), {'matrix': [objects['a']], 'reference_matrix': [objects['ref']]}, params)
+    out = drf.run(ctx_for(tmp_path, 'hic'), {'matrix': [hic('a')], 'reference_matrix': [hic('ref')]}, params)
+    a, b = (pd.read_parquet(o.files['values']) for o in (dense, out))
+    np.testing.assert_allclose(a.value.to_numpy(), b.value.to_numpy(), rtol=0, atol=0)
+    assert sorted(dumped) == [('a', 'chrT', 'VC_SQRT'), ('ref', 'chrT', 'VC_SQRT')]
+    assert 'dump' in out.stats['container_commands'] and 'normalization' not in out.stats['unused_params']
+    with pytest.raises(ValueError, match='no normalization SCALE'):
+        drf.run(ctx_for(tmp_path, 'scale'), {'matrix': [hic('a')], 'reference_matrix': [hic('ref')]},
+                dict(params, normalization='SCALE'))
+
+
+def test_every_operator_that_reads_a_hic_natively_is_handed_the_facts_it_reads_it_by():
+    # coverage wave A8: reference_drf took juicer_hic but its reads_facts left out normalizations, so the first real
+    # .hic run failed in _juicer.normalization_of (a test that builds the object's facts by hand cannot see it)
+    from tests.helpers.library import code_files, shipped
+    lib, missing = shipped(), []
+    for name, op in lib.operators.items():
+        for method, each in ((op.methods or {None: op})).items():
+            spec = each.spec
+            if 'juicer_hic' not in (spec.get('matrix_formats') or []) or '_juicer.py' not in code_files(lib, spec):
+                continue
+            reads = spec.get('reads_facts')
+            if reads is None:
+                continue
+            for put, decl in (spec.get('inputs') or {}).items():
+                if decl.get('type') == 'matrix' and put in reads:
+                    lacks = {'matrix_format', 'normalizations'} - set(reads[put] or [])
+                    if lacks:
+                        missing.append((name, method, put, sorted(lacks)))
+    assert not missing, missing
+
+
+def test_the_script_runs_a_bare_number_chromosome_as_chr_and_gives_the_segments_the_reference_name(tmp_path):
+    # coverage wave, nakato_rpe chr21: the merged reference .hic names its chromosomes 1, 2, ...; pandas read 21 in the
+    # genome table as an integer and custardpy_differential_DRF failed at odir + '/DRFdiff.' + chr
+    script = operator_module('reference_drf_custardpy')
+    from tests.helpers.library import context
+
+    def dense(name, condition, chrom):
+        folder = tmp_path / 'maps' / name
+        folder.mkdir(parents=True)
+        (folder / f'{chrom}.gz').write_text('')
+        return SimpleNamespace(object_id=name, path=str(folder), facts={
+            'sample': name, 'condition': condition, 'matrix_format': 'juicer_dense', 'matrix_normalization': 'VC_SQRT',
+            'reference': {'chroms': [[chrom, 1000000]]}, 'binning': {'bin_size': 25000}, 'dense_names': {chrom: f'{chrom}.gz'}})
+
+    class Image:
+        def run(self, name, fields, read=(), log_name=None):
+            self.table = Path(fields['genometable']).read_text()
+            self.linked = sorted(p.name for p in Path(fields['inputs'][0].split(':')[0]).rglob('*.matrix.gz'))
+            odir = Path(fields['odir'])
+            odir.mkdir(parents=True)
+            chrom = self.table.split('\t')[0]
+            (odir / script.RESULT.format(thre=fields['effect_threshold'])).write_text(
+                'chromosome\tstart\tend\tDRF maxval\tDRF maxval_abs\n' f'{chrom}\t100000\t150000\t0.9\t0.9\n')
+            return tmp_path / 'log', ['stand-in']
+
+        def error(self, message, log):
+            return RuntimeError(message)
+
+    import dataclasses
+    ctx = dataclasses.replace(context(tmp_path, 'script'), container=Image())
+    reference = dense('Control_merged', 'Control', '1')
+    maps = [dense('Rad21KD_1', 'Rad21KD', 'chr1'), dense('Control_1', 'Control', 'chr1')]
+    params = dict(selection_conditions=['Rad21KD'], reference_condition='Control', drf_range=[500000, 2000000], chroms=[],
+                  weight=None, normalization='VC_SQRT', effect_threshold=0.7)
+    out = script.run(ctx, {'matrices': maps, 'reference_matrix': [reference]}, params)
+    assert ctx.container.table == 'chr1\t1000000\n'                         # the script never sees a bare number
+    assert ctx.container.linked == ['observed.VC_SQRT.chr1.matrix.gz']
+    segments = pd.read_parquet(out.files['segments'])
+    assert segments.chrom.tolist() == ['1']                      # the reference map's own name
+
+
+def test_custardpy_releases_generated_dense_matrices_between_chromosomes(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    script = operator_module('reference_drf_custardpy')
+    header = b'chromosome\tstart\tend\tDRF maxval\tDRF maxval_abs\n'
+    rows = {'chr22': b'chr22\t100000\t150000\t0.9\t0.9\n', 'chr21': b'',
+            'chr20': b'chr20\t50000\t100000\t-0.8\t0.8\n'}
+
+    def hic(sample, condition):
+        return StepInput(sample, 'matrix', tmp_path / f'{sample}.hic', None, {
+            'sample': sample, 'condition': condition, 'matrix_format': 'juicer_hic', 'normalizations': ['VC_SQRT'],
+            'binning': {'bin_size': 25000}, 'reference': {'chroms': [[chrom, 1000000] for chrom in rows]}})
+
+    def make_dense(ctx, obj, chrom, norm, base):
+        base.mkdir(parents=True)
+        path = base / 'observed.matrix.gz'
+        path.touch()
+        return path, {}
+
+    class Image:
+        def run(self, name, fields, read=(), log_name=None):
+            chroms = [row.split('\t')[0] for row in Path(fields['genometable']).read_text().splitlines()]
+            assert len(chroms) == 1
+            generated = list(ctx.tmp.rglob('observed.matrix.gz'))
+            assert len(generated) == 3
+            assert {path.parent.name for path in generated} == set(chroms)
+            folder = Path(fields['odir'])
+            folder.mkdir()
+            (folder / script.RESULT.format(thre=fields['effect_threshold'])).write_bytes(header + rows[chroms[0]])
+            return tmp_path / 'log', ['stand-in']
+
+    monkeypatch.setattr(script._juicer, 'make_dense', make_dense)
+    ctx = replace(ctx_for(tmp_path), container=Image(), tmp=tmp_path / 'job')
+    ctx.tmp.mkdir()
+    reference = hic('reference', 'Control')
+    maps = [hic('treated', 'Treatment'), hic('control', 'Control')]
+    params = dict(selection_conditions=['Treatment'], reference_condition='Control', drf_range=[500000, 2000000],
+                  chroms=list(rows), weight=False, normalization='VC_SQRT', effect_threshold=0.7)
+    out = script.run(ctx, {'matrices': maps, 'reference_matrix': [reference]}, params)
+    raw = out.files['segments'].parent / script.RESULT.format(thre=params['effect_threshold'])
+    assert raw.read_bytes() == header + b''.join(rows.values())
+    assert not list(ctx.tmp.rglob('*.matrix.gz'))

@@ -77,8 +77,15 @@ class Config:
         return (Path(bundled_root) / path).resolve()
 
     def image_path(self, name, record):
+        """Where image `name` runs from on this host. A registered image with a local build runs its SIF under the images
+        root (HICAGENT_IMAGES, the config's `images:`, else <home>/images), whether or not a root is set: a run never
+        pulls its registry path. Only `container_images[name]`, an explicit choice, may name a registry URL, and a
+        record with nothing but a registry path keeps it, for hicagent.container.image_unavailable to refuse.
+        A workspace registration runs from the absolute SIF path it recorded."""
+        if record.get('workspace'):
+            return record['local']
         override = self.values.get('container_images', {}).get(name)
-        if override is None and '://' in record['path'] and self.path('images') is not None:
+        if override is None and '://' in record['path']:
             override = record.get('local')
         value = override or record['path']
         if urlsplit(value).scheme:

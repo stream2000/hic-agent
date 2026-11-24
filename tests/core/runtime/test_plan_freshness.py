@@ -8,7 +8,7 @@ import shutil
 import pytest
 import yaml
 
-from hicagent import plan_freshness
+from hicagent import compiler, plan_freshness
 from hicagent.runtime_protocol import ProtocolError
 from hicagent.schema import sha256_file
 from tests.core.runtime.test_protocol import project  # shared synthetic operator fixture
@@ -51,8 +51,11 @@ def selection(project):
     shutil.copyfile(fixture, selected)
     shutil.copyfile(fixture, unselected)
     registry = project.registry / 'toy.yaml'
+    selected_record = _map_record(selected)
+    selected_record['resolutions'][50000].update(
+        weight_columns=['weight'], weight_attributes={'weight': {'converged': [False]}})
     raw = {'assembly': 'synth1', 'samples': {
-        'A': {'replicate': 1, 'condition': 'Control', 'files': {'mcool': _map_record(selected)},
+        'A': {'replicate': 1, 'condition': 'Control', 'files': {'mcool': selected_record},
               'alignment_stats': str(project.source)},
         'B': {'replicate': 2, 'condition': 'Control', 'files': {'mcool': _map_record(unselected)}}}}
     registry.write_text(yaml.safe_dump(raw))
@@ -90,8 +93,15 @@ def test_unread_registry_payload_changes_leave_the_plan_ready(project, selection
     assert hashed == [selected]
     _replace_with_same_size_and_mtime(unselected)
     project.source.write_text('new unread statistics')
-    assert ws.run_plan(plan['plan_id'])['status'] == 'completed'
+    result = ws.run_plan(plan['plan_id'])
+    assert result['status'] == 'completed'
     assert hashed == [selected]
+    explained = ws.store.read_receipt(plan['explain_run_id'])
+    confirmed = ws.store.read_receipt(result['run_id'])
+    [note] = confirmed['dataset_notes']
+    assert 'chrA' in note and 'weight' in note
+    assert confirmed['dataset_notes'] == explained['dataset_notes']
+    assert confirmed['compiled_from']['status'] == 'reused'
 
 
 @pytest.mark.parametrize('during_dispatch', [False, True])
@@ -99,6 +109,14 @@ def test_selected_payload_change_with_restored_mtime_refuses_before_execution(se
     ws, flow, selected, _ = selection
     plan = ws.explain(flow=flow, params={'choice': 1})
     assert plan['status'] == 'ready', plan['decisions']
+    calls = []
+    compile_query = compiler.compile_query
+
+    def count(*args, **kwargs):
+        calls.append(1)
+        return compile_query(*args, **kwargs)
+
+    monkeypatch.setattr(compiler, 'compile_query', count)
     if during_dispatch:
         original = ws._run
 
@@ -117,6 +135,12 @@ def test_selected_payload_change_with_restored_mtime_refuses_before_execution(se
     assert stored['status'] == 'stale'
     assert 'run_id' not in stored
     assert not list((ws.store.root / 'objects').glob('*/identity.json'))
+    validation = ws.store.read_receipt(plan['explain_run_id'])['compiled_from']
+    assert validation['reason'] in ('input_files_changed', 'input_file_metadata_changed')
+    if during_dispatch:     # the dispatch compile saw the change
+        assert calls == [1] and validation['status'] == 'recompiled'
+    else:                   # refused before any compile; the caller explains again
+        assert calls == [] and validation['status'] == 'stale'
 
 
 def test_registered_digest_shortcuts_only_a_matching_full_stat(project, selection, monkeypatch):
@@ -247,3 +271,98 @@ def test_the_plan_receipt_says_how_each_registered_input_was_attested(project, s
     assert plan['status'] == 'ready', plan['decisions']
     stored = ws.store.get_record('plans', plan['plan_id'])
     assert stored['fingerprints']['attested'] == {str(selected): plan_freshness.STAT_MATCH}
+
+
+@pytest.mark.parametrize('change_payload', [False, True])
+def test_two_plans_share_a_registered_annotation_materialized_by_the_first(project, change_payload):
+    from hicagent.importing import declare_sets
+    from hicagent.workspace.preview import preview_store
+
+    annotation = project.root / 'annotation.bedpe'
+    annotation.write_text('chrA\t0\t10\tchrA\t30\t40\n')
+    registry = project.registry / 'toy.yaml'
+    raw = yaml.safe_load(registry.read_text())
+    raw.update(assembly='synthetic', external_sets={})
+    raw['samples']['A']['files'] = {'hic': {'chromsizes': {'chrA': 100}, 'resolutions': []}}
+    registry.write_text(yaml.safe_dump(raw))
+    ws = project.reopen()
+    # Obtain the registry record through the normal import declaration path.
+    with preview_store(ws.store) as preview:
+        records, errors = declare_sets({'loops': {
+            'path': str(annotation), 'type': 'loop_set', 'adapter': 'loop_bedpe',
+            'declare': {'assembly': 'synthetic', 'coordinate_system': '0-based half-open',
+                        'condition': 'Control', 'cell': 'toy', 'source': 'fixture', 'role': 'positions'},
+        }}, deepcopy(ws.dataset), preview)
+        assert not errors, errors
+        oid = records[0]['object_id']
+        raw['external_sets'] = yaml.safe_load((preview.root / 'external_sets.json').read_text())
+    registry.write_text(yaml.safe_dump(raw))
+    (project.assets / 'types/loop_set.yaml').write_text('prefix: loop\nstorage: parquet\n')
+    manifest = project.assets / 'operators/toy.yaml'
+    spec = yaml.safe_load(manifest.read_text())
+    spec['operators']['toy']['inputs'] = {'loops': {'type': 'loop_set'}}
+    manifest.write_text(yaml.safe_dump(spec))
+    template = deepcopy(project.template)
+    template['inputs'] = {'loops': {'type': 'loop_set', 'select': {'external_sets': ['loops']}}}
+    template['steps'][0]['in'] = {'loops': 'loops'}
+    (project.assets / 'queries/toy/query.yaml').write_text(yaml.safe_dump(template))
+    ws = project.reopen()
+    ws.register_assets()
+    first, second = (ws.explain(query='toy', params={'choice': choice}) for choice in (1, 2))
+    assert first['status'] == second['status'] == 'ready', (first['decisions'], second['decisions'])
+    with pytest.raises(FileNotFoundError):
+        ws.store.get(oid)
+    assert ws.run_plan(first['plan_id'])['status'] == 'completed'
+    resolved = ws.store.resolve(oid)
+    assert resolved.path.is_file()
+    if change_payload:
+        _replace_with_same_size_and_mtime(resolved.path)
+        with pytest.raises(ProtocolError) as error:
+            ws.run_plan(second['plan_id'])
+        assert error.value.code == 'stale_plan'
+    else:
+        run = ws.run_plan(second['plan_id'])
+        assert run['status'] == 'completed'
+        receipt = ws.store.read_receipt(run['run_id'])
+        assert ws.store.resolve(receipt['steps'][0]['outputs'][0]).path.read_text() == '2'
+
+
+# ---- E3 (row 24): a provide value that is not an object id ---------------------------------------------------------
+
+@pytest.mark.parametrize('value', [{'external_set': 'x'}, [{'external_set': 'x'}, 'nope'], 3, [None]])
+def test_a_provide_value_that_names_no_object_does_not_crash_the_freshness_read(selection, value):
+    """R2 Q14 r1: provide={'oci_association_signals': {'external_set': 'imr90_dnase'}} reached `{oid for ids in provide.values()
+    for oid in ...}` and raised `TypeError: unhashable type: 'dict'`, which the reply called an engine fault. Such a value names
+    no object; the compile reports it, and the freshness read skips it."""
+    ws, _, _, _ = selection
+    plan = {'inputs': {}, 'steps': []}
+    ids = [i for i in plan_freshness.provided_object_ids({'slot': value})]
+    assert all(isinstance(i, str) for i in ids)
+    if isinstance(value, list) and 'nope' in value:
+        assert ids == ['nope']
+    else:
+        assert ids == []
+        found = plan_freshness.compiled_inputs(plan, ws.dataset, ws.library(), ws.store, ws.store, {'slot': value})
+        assert found['files'] == {} or isinstance(found['files'], dict)
+
+
+def test_an_object_reference_in_provide_is_its_object_id():
+    assert plan_freshness.provided_object_ids({'a': {'object': 'obj-1'}, 'b': ['obj-2', {'object': 'obj-1'}], 'c': 'obj-3'}) \
+        == ['obj-1', 'obj-2', 'obj-3']
+
+
+def test_a_bare_oserror_says_what_was_being_read(selection, monkeypatch):
+    """A bare OSError() (no file name, no text) reached the caller as an empty message; the read now says what it was reading."""
+    ws, _, selected, _ = selection
+    plan = {'inputs': {}, 'steps': [{'in': {}, 'params': {'path': str(selected)}, 'spec': {}}]}
+
+    def bare(path, **kwargs):
+        raise OSError()
+
+    monkeypatch.setattr(plan_freshness, 'content', bare)
+    with pytest.raises(OSError) as error:
+        plan_freshness.compiled_inputs(plan, ws.dataset, ws.library(), ws.store, ws.store, {})
+    assert str(selected) in str(error.value)
+    monkeypatch.setattr(plan_freshness, 'content', lambda path, **kwargs: (_ for _ in ()).throw(FileNotFoundError(2, 'No such file', str(path))))
+    with pytest.raises(FileNotFoundError, match='No such file'):      # an OSError that already says something is untouched
+        plan_freshness.compiled_inputs(plan, ws.dataset, ws.library(), ws.store, ws.store, {})

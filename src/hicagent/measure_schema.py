@@ -7,10 +7,13 @@ A measure file may carry `parameters:`, one entry per parameter that decides its
         level: locked | profile_overridable | runtime_slot   who may change it (the ladder below)
         default: <value>  |  default_from: <rule>            the value: a literal, or a derived rule (compiler.parameter_default)
         source: {paper: <key>, where} | {tool, version, where} | {library: <reason>}   or a list of them
-        alternatives: [{value, source}]                      optional, data only
+        alternatives: [{value, source, already_computed}]    optional; already_computed compares delivered columns
         multiple_of: <name>                                  optional: a length (bp) that must be a whole number of the
                                                              resolved parameter <name> (normally bin_size), checked at
-                                                             compile; refused, never rounded
+                                                             compile; a value the call gives is refused, never rounded;
+                                                             a default that is not whole bins takes the nearest whole
+                                                             multiple, a tie (x.5 bins) rounds down (500 kb at 40 kb is
+                                                             12.5 bins -> 480 kb), and the plan page says so
         logbin_range: <name>                                 optional: this measure's range parameter for
                                                              dataset.shared_resolution_for_log_bins
         applies_with: {<id part>: [<kind>, ...]}             optional: the parameter applies only when the run's kind
@@ -21,7 +24,7 @@ A measure file may carry `parameters:`, one entry per parameter that decides its
 
     level                the measure   a variant   a template   a call
     locked               sets it       no          no           no
-    profile_overridable  sets it       yes (id @v) no           no (it may select a variant)
+    profile_overridable  sets it       yes (id @v) no           yes (the id carries the value; non-standard when not in alternatives)
     runtime_slot         default       yes         yes          yes
 
 A strict measure may also carry `switches: [<vocabulary switch>, ...]`: the switches that naming the measure turns on
@@ -53,9 +56,74 @@ word the id carries:
 `on` / `off` hold for a switch or list that is non-empty / empty (or absent); any other value is compared as given.
 A `when` names parameters the measure's template or its fragments read; a switch stays undeclared in `parameters`.
 
+A measure may declare `readings:`, a map of named axes: the choices its conclusions can rest on, each with two or more ways to
+compute the quantity (the declared readings, DESIGN-READINGS §2). An axis exists only where the library has a case for it; a
+parameter that is only a plain choice stays a parameter with its `alternatives`.
+
+    readings:
+      e1_grouping:                          # the axis: one choice the conclusion can rest on
+        kind: school                        # school | scenario | sensitivity
+        question_names: true                # optional: two published schools, the question names one
+        says: whose E1 groups the bins into A and B
+        options:
+        - name: shared                      # an id, unique in the axis
+          says: bins grouped by the E1 of the pooled control map
+          sets: {saddle_groupings: shared}  # the parameter values that define it ({} when the step writing the primary writes it)
+          rows: {table: saddle/strength.tsv, where: {metric: compartment_strength}, value: value, contrast: compartment_strength}
+          source: {library: ...}            # a source, as a parameter entry's
+          cost: none                        # none | cheap | moderate | expensive
+          default: true                     # exactly one option of the axis
+        - name: own
+          sets: {saddle_groupings: own}
+          rows: {...}
+          source: {paper: schwarzer2017, where: methods}
+          cost: moderate
+          computed: beside                  # beside | listed (listed when left out)
+        disagree: ...                       # optional texts and flags the card reads
+        agree: ...
+
+Checked at load: an axis has a `kind`, a `says` and two or more options; each option has a unique `name`, a `says`, a
+`source` and a `cost`, and exactly one option per axis is the `default`; a key of `sets` is a declared parameter or a switch of the measure and
+its value one of the concept's choices (one element of a list parameter's choices); `rows.table` is a table the measure delivers,
+with the columns it names; `computed: beside` is not for an `expensive` option and is for an option that sets nothing (the
+primary step writes it) or one whose parameter takes a list; no two axes set one parameter. The old two-key form (`primary` /
+`secondary`) is not accepted: an axis with `rows` on its options is what the card reads.
+
+A measure may declare `summary:`, where its numbers are (stage 3, DESIGN-IMPL §2.2): one list of row specs, one shape for every
+reader. The summary step (`measure_summary`) reads the delivered tables the specs name and writes the per-condition levels and
+the contrasts; a card reads those, not the tables.
+
+    summary:
+      rows:                                 # one entry per quantity: {table, where, value, by}
+      - {table: saddle/strength.tsv, where: {metric: compartment_strength}, value: value, by: [condition]}
+      - {reading: e1_grouping:own, table: ..., where: {...}, value: value, by: [condition]}   # a reading's row
+      - {table: ..., count: direction, by: [condition]}   # counts the rows of each value of a column instead of reading a value
+      - {table: ..., value: random_mean, by: [...], beside: true}   # a number printed beside a quantity: levels only, no contrast
+      - {table: ..., value: ..., optional: true}   # a table that may be absent writes nothing
+      - {table: ..., value: verdict, verdict_of: {reference: from_condition, condition: to_condition, verdict: verdict, strength: strength}}   # a table that states its own verdict: one contrast row each, printed as the primary's verdict
+      - {table: ..., value: ..., per_replicate: true}   # also one contrast row per replicate: its sign and whether it lies in the reference's replicate range
+      positions: {table: ..., value: ...}   # optional: the per-position table; its presence makes the unit "positions"
+      effect: difference                    # difference | log2_ratio
+      test: {pin: rank_sum_samples, source: {paper: ...}}   # optional: the source's test (a verify query's pin)
+      from: {table: ..., columns: {p: ..., q: ..., p_floor: ..., effect: ...}, unit: ..., test: ...}   # an operator's own test, mapped; unit and test say what it counts and is
+      headline: {order: levels}             # or {extremes: [max, min]}: describes the levels instead of testing
+      nulls:                                # S3-8: the tables of association_null steps the measure serves (list them in secondary_outputs)
+      - {table: association_null/x.tsv, where: {tolerance_bins: 1}, condition: sample, reference: against, region: class}
+
+A `nulls` entry turns each row of a spatial-null table (type spatial_null) into one contrast row of design `association`: the
+observed value, the effect over the null (fold or difference), the p the operator names with its floor, B and the seed.
+`condition`, `reference` and `region` name the columns that supply those labels. The table must be a delivered one, with the
+spatial_null columns (`observed`, `effect`, `effect_kind`, `p`, `p_floor`, `B`, `seed`, `method`, ...).
+
+Checked at load (`row_spec_problems`): `table` is a table the measure delivers, `value` and `by` are columns it declares, and
+the keys of `where` are columns. A row spec's `reading: <axis>:<option>` names a declared option, once for each quantity of a table (a reading
+option has no `rows` of its own, and a measure no `card_value`: the summary rows are the card's numbers). A non-default option that is computed beside, or that sets nothing, has a row spec tagged with it; the default option's row is
+the primary one, untagged.
+
 The receipt: every `how.params` row carries `level` (and `rule` when its value came from a `default_from`), and
-`how.measure_recipes` names each delivered recipe by its canonical id `measure[@variant][q=v,...]`, the qualifiers and
-the id parts sorted together (`[boundary_source=registered,window=200000]`); the row gives `id_parts: {name: kind}`.
+`how.measure_recipes` names each delivered recipe by its canonical id `measure[@variant][q=v,...]`, the qualifiers,
+id parts and conventional call changes sorted together. The row gives `id_parts: {name: kind}` and `changed`
+(the conventional parameters the call changed).
 """
 import re
 import json
@@ -64,7 +132,26 @@ from pathlib import Path
 LEVELS = ('locked', 'profile_overridable', 'runtime_slot')
 RANK = {level: i for i, level in enumerate(LEVELS)}
 SLOT = 'runtime_slot'
+CONVENTION = 'profile_overridable'
 LEGACY_KEY = 'legacy_measures'
+READING_KINDS = ('school', 'scenario', 'sensitivity')
+READING_COSTS = ('none', 'cheap', 'moderate', 'expensive')
+READING_COMPUTED = ('beside', 'listed')
+AXIS_FIELDS = {'kind', 'says', 'question_names', 'options', 'disagree', 'agree', 'compare_direction'}
+OPTION_FIELDS = {'name', 'says', 'sets', 'source', 'cost', 'computed', 'default', 'short', 'track', 'why'}
+ROWS_FIELDS = {'table', 'where', 'value', 'contrast', 'unpair'}
+SUMMARY_FIELDS = {'rows', 'positions', 'effect', 'direction', 'orientation', 'test', 'from', 'headline', 'nulls'}
+SUMMARY_NULL_FIELDS = {'table', 'where', 'condition', 'reference', 'region', 'reading', 'label', 'note'}
+# what a summary step reads of a spatial-null table (association_null): its columns are declared by the measure that delivers it
+SUMMARY_NULL_COLUMNS = {'observed', 'effect', 'effect_kind', 'p', 'p_floor', 'B', 'seed', 'method', 'n_observed', 'n_against', 'source', 'unit'}
+SUMMARY_ROW_FIELDS = ROWS_FIELDS | {'by', 'reading', 'label', 'note', 'count', 'beside', 'optional', 'per_replicate', 'unit', 'reason', 'left_out', 'verdict_of'}
+POSITIONS_FIELDS = {'table', 'where', 'value', 'by'}
+SUMMARY_EFFECTS = ('difference', 'log2_ratio')
+SUMMARY_DIRECTIONS = ('distance', 'similarity')
+SUMMARY_ORIENTATIONS = ('reference_to_condition', 'condition_to_reference')
+SUMMARY_TESTS = ('rank_sum_positions', 'rank_sum_samples', 'replicate_permutation', 'distance_permutation', 'sign_flip')
+SUMMARY_FROM_COLUMNS = ('p', 'q', 'p_floor', 'effect', 'ci_low', 'ci_high', 'statistic')
+SUMMARY_EXTREMES = ('max', 'min')
 # Parameters that choose what is compared, not how a quantity is computed: a call's selection, never a measure's
 # (their concepts' types are conditions or samples, or they are the scope names the composer lists first).
 SELECTION = {'chroms', 'groups', 'confirmed_groups', 'exclude_samples', 'condition_order', 'condition_times',
@@ -184,6 +271,12 @@ def measure_problems(root, manifest, operators=None):
         where = f'measures/{name}'
         if m.get('kind') not in (None, 'measure') or m.get('status') == 'not_implemented':
             continue
+        if 'card_value' in m:
+            problems.append(f'{where}: card_value is no longer read (S3-20): the card prints the summary rows; declare the '
+                            'number as a summary.rows entry')
+        problems += summary_problems(where, m)
+        problems += beside_problems(where, m)
+        problems += applies_field_problems(where, m)
         entries = declared(m)
         if entries is None:
             if 'parameters' in m and name not in legacy:
@@ -195,7 +288,7 @@ def measure_problems(root, manifest, operators=None):
             continue
         if name in legacy:
             problems.append(f'{where}: it declares parameters, so it is migrated: take it off assetset.yaml {LEGACY_KEY}')
-        problems += _entry_problems(where, entries, papers, concepts, operators)
+        problems += _entry_problems(where, entries, papers, concepts, operators, m.get('delivers') or [])
         if not isinstance(m.get('family'), str) or not m['family']:
             problems.append(f'{where}: family is required (the concept name search uses; it may equal the measure name)')
         golden = m.get('golden')
@@ -230,10 +323,34 @@ def measure_problems(root, manifest, operators=None):
         problems += id_part_problems(root, name, m)
         problems += applies_with_problems(name, m)
         problems += switches_problems(root, name, m, concepts)
+        problems += readings_problems(where, m, entries, concepts, papers)
+        problems += answers_problems(where, m, entries, concepts)
+    problems += takes_problems(concepts)
+    for stem, entry in entities(root, 'vocabulary/inputs').items():
+        problems += applies_field_problems(f'vocabulary/inputs/{stem}', entry)
     problems += mixed_group_problems(root, measures)
     problems += variant_problems(root, measures, legacy)
     problems += template_problems(root, measures, concepts)
     return problems
+
+
+def applies_field_problems(where, m):
+    """Load-time problems of a measure's (or a vocabulary input's) `applies`: {when: <text>, not_needed: [<premise>, ...]} (read by the describe page,
+    which shows it as given; the engine does not evaluate it)."""
+    if 'applies' not in m:
+        return []
+    spec = m['applies']
+    at = f'{where}: applies'
+    if not isinstance(spec, dict) or set(spec) - {'when', 'not_needed'}:
+        return [f'{at} is a map {{when: <text>, not_needed: [<premise>, ...]}}']
+    out = []
+    if 'when' in spec and not (isinstance(spec['when'], str) and spec['when'].strip()):
+        out.append(f'{at}.when is a sentence')
+    if 'not_needed' in spec and not (isinstance(spec['not_needed'], list) and all(isinstance(x, str) and x.strip() for x in spec['not_needed'])):
+        out.append(f'{at}.not_needed is a list of premises, each a sentence')
+    if not spec:
+        out.append(f'{at} is empty: give when, not_needed or both')
+    return out
 
 
 def mixed_group_problems(root, measures):
@@ -337,6 +454,10 @@ def _matches(when, values):
         if want in ('on', 'off') and (have is None or isinstance(have, list)):
             if bool(have) != (want == 'on'):
                 return False
+        elif isinstance(have, list) and not isinstance(want, list):
+            # a list of readings (domains_from: [control, each_condition]) is the reading its first element names
+            if not have or have[0] != want:
+                return False
         elif have != want:
             return False
     return True
@@ -368,8 +489,9 @@ def id_part_problems(root, name, m):
         for i, case in enumerate(cases):
             c_at = f'{at}.cases[{i}]'
             when, last = case.get('when'), i == len(cases) - 1
-            if not isinstance(case.get('kind'), str) or not ID_PART_KIND.match(case['kind']):
-                out.append(f'{c_at}: kind is one word, the value the canonical id carries (got {case.get("kind")!r})')
+            if 'kind' not in case or (case['kind'] is not None and (
+                    not isinstance(case['kind'], str) or not ID_PART_KIND.match(case['kind']))):
+                out.append(f'{c_at}: kind is one word or null to omit the part (got {case.get("kind")!r})')
             if set(case) - {'when', 'kind', 'why'}:
                 out.append(f"{c_at}: unknown fields {sorted(set(case) - {'when', 'kind', 'why'})}")
             if last and when is not None:
@@ -413,7 +535,8 @@ def id_part_values(m, values):
     kinds, why = {}, []
     for part, spec in (m.get('id_parts') or {}).items():
         case = next(c for c in spec['cases'] if _matches(c.get('when'), values))
-        kinds[part] = case['kind']
+        if case['kind'] is not None:
+            kinds[part] = case['kind']
         why += [t for t in (case.get('why'), spec.get('note')) if t]
     return kinds, why
 
@@ -571,7 +694,445 @@ def measures_not_applying(library, query, values):
     return later, unapplied
 
 
-def _entry_problems(where, entries, papers, concepts, operators):
+def _takes_list(concept):
+    return str((concept or {}).get('type', '')).startswith('list[') or bool((concept or {}).get('list'))
+
+
+def _choice_ok(concept, value):
+    """Whether `value` is one of the concept's choices: a list parameter's value is one element of a choice (a list)."""
+    choices = (concept or {}).get('choices') or (concept or {}).get('item_choices')
+    if not choices:
+        return True
+    if _takes_list(concept):
+        return value in {x for choice in choices for x in (choice if isinstance(choice, list) else [choice])}
+    return value in choices
+
+
+def _delivered_tables(m):
+    """{table: the columns the measure declares for it} from its `delivers:` (a table listed twice unions its columns)."""
+    tables = {}
+    for item in m.get('delivers') or []:
+        if item.get('table'):
+            tables.setdefault(item['table'], set()).update(item.get('columns') or [])
+    return tables
+
+
+def row_spec_problems(at, spec, tables, *, fields=ROWS_FIELDS, shape='{table, value, where?, by?}'):
+    """Problems of one row spec {table, where, value, by} (`summary.rows`, `summary.positions`): the shape, the table is one
+    the measure delivers, `value` and the `by` columns are columns it declares for it, and every key of `where` is one.
+    `tables`: {table: set of declared columns}; a table that declares no columns is not column-checked; `fields`: the keys a
+    spec may carry (None: no check of the others)."""
+    if not isinstance(spec, dict) or not isinstance(spec.get('table'), str) or ('value' not in spec and 'count' not in spec):
+        return [f'{at}: rows is {shape}']
+    out = []
+    if fields is not None and (extra := sorted(set(spec) - fields)):
+        out.append(f'{at}: unknown fields {extra}')
+    table = spec['table']
+    if table not in tables:
+        return out + [f'{at}: table {table!r} is not declared in this measure\'s delivers']
+    columns = tables[table]
+    where = spec.get('where') or {}
+    if not isinstance(where, dict):
+        return out + [f'{at}: where is a map of column to value']
+    grouping = spec.get('by') or []
+    if not isinstance(grouping, list) or not all(isinstance(c, str) for c in grouping):
+        out.append(f'{at}: by lists grouping columns')
+        grouping = []
+    value = spec.get('value', spec.get('count'))
+    if 'value' in spec and 'count' in spec:
+        out.append(f'{at}: a row reads a `value` column or counts the rows of a `count` column, not both')
+    for flag in ('beside', 'optional', 'per_replicate'):
+        if flag in spec and not isinstance(spec[flag], bool):
+            out.append(f'{at}: {flag} is true or false')
+    if 'unit' in spec and (not isinstance(spec['unit'], str) or not spec['unit'].strip()):
+        out.append(f'{at}: unit is a non-empty string')
+    extra_cols = set()
+    if 'reason' in spec:
+        if not isinstance(spec['reason'], str) or not spec['reason'].strip():
+            out.append(f'{at}: reason is the name of a column in {table}')
+        else:
+            extra_cols.add(spec['reason'])
+    if 'verdict_of' in spec:
+        vo = spec['verdict_of']
+        if not isinstance(vo, dict) or not {'reference', 'condition', 'verdict'} <= set(vo) \
+                or not set(vo) <= {'reference', 'condition', 'verdict', 'strength', 'margin', 'noise', 'source'} \
+                or not all(isinstance(x, str) and x.strip() for x in vo.values()):
+            out.append(f'{at}: verdict_of is {{reference, condition, verdict, strength?, margin?, noise?, source?}}: the columns of {table} '
+                       'that hold the earlier condition, the later condition and the verdict the table states (source: what the verdict is)')
+        else:
+            extra_cols |= {c for k, c in vo.items() if k != 'source'}
+    if 'left_out' in spec:
+        lo = spec['left_out']
+        if isinstance(lo, str) and lo.strip():
+            extra_cols.add(lo)
+        elif isinstance(lo, dict) and isinstance(lo.get('table'), str) and isinstance(lo.get('column'), str) \
+                and set(lo) <= {'table', 'where', 'column'} and (lo.get('where') is None or isinstance(lo.get('where'), dict)):
+            lo_cols = tables.get(lo['table'])
+            if lo_cols and lo['column'] not in lo_cols:
+                out.append(f"{at}.left_out: column {lo['column']!r} is not declared for {lo['table']}")
+        else:
+            out.append(f'{at}: left_out is a column name or {{table, column, where?}}')
+    named = {value} if isinstance(value, str) else set()
+    unpaired = spec.get('unpair')
+    if isinstance(unpaired, dict):
+        # a table of sample pairs read per sample: `value` and the `condition` grouping are the unpaired names; the table's own
+        # columns are the ones `unpair` maps from (a pair of columns per name)
+        derived = set(unpaired)
+        named = {c for pair in unpaired.values() if isinstance(pair, list) for c in pair if isinstance(c, str)}
+        grouping_in_table = [c for c in grouping if c not in derived]
+        columns_to_check = named | extra_cols | set(where) | set(grouping_in_table)
+        if columns and (missing := sorted(columns_to_check - columns - {'analysis'})):
+            out.append(f'{at}: columns {missing} are not declared for {table}')
+        return out
+    # `analysis` names which analysis of a shared table a row belongs to; no delivers entry lists it
+    if columns and (missing := sorted((named | extra_cols | set(where) | set(grouping)) - columns - {'analysis'})):
+        out.append(f'{at}: columns {missing} are not declared for {table}')
+    return out
+
+
+def nulls_problems(at, nulls, tables, m):
+    """Problems of `summary.nulls` (S3-8): a list of {table, where?, condition?, reference?, region?, reading?}, each naming a table the
+    measure delivers that declares the columns the summary step reads of a spatial null (association_null), and the columns the spec
+    names; a `reading` is a declared <axis>:<option>."""
+    if not isinstance(nulls, list) or not nulls:
+        return [f'{at}.nulls: lists one or more specs {{table, where?, condition?, reference?, region?}}']
+    readings = m.get('readings') if isinstance(m.get('readings'), dict) else {}
+    options = {f"{axis}:{o.get('name')}" for axis, spec in readings.items() if isinstance(spec, dict)
+               for o in spec.get('options') or [] if isinstance(o, dict)}
+    out = []
+    for i, spec in enumerate(nulls):
+        here = f'{at}.nulls[{i}]'
+        if not isinstance(spec, dict) or not isinstance(spec.get('table'), str):
+            out.append(f'{here}: a spec is {{table, where?, condition?, reference?, region?}}')
+            continue
+        if extra := sorted(set(spec) - SUMMARY_NULL_FIELDS):
+            out.append(f'{here}: unknown fields {extra}')
+        table = spec['table']
+        if table not in tables:
+            out.append(f"{here}: table {table!r} is not declared in this measure's delivers")
+            continue
+        where = spec.get('where') or {}
+        if not isinstance(where, dict):
+            out.append(f'{here}: where is a map of column to value')
+            where = {}
+        named = {spec[k] for k in ('condition', 'reference', 'region') if isinstance(spec.get(k), str)}
+        columns = tables[table]
+        if columns and (missing := sorted((SUMMARY_NULL_COLUMNS | named | set(where)) - columns - {'analysis'})):
+            out.append(f'{here}: columns {missing} are not declared for {table} (a spatial-null table of association_null)')
+        if spec.get('reading') is not None and spec['reading'] not in options:
+            out.append(f"{here}: reading {spec['reading']!r} is no <axis>:<option> this measure declares")
+    return out
+
+
+def beside_problems(where, m):
+    """Problems of a `beside:` on a delivered table (`delivers[].beside`): the card prints that table as a pointer line after the
+    block of numbers it names, so it names a reading tag of the summary rows (`primary` or the `reading` of a row spec) or the table
+    of one of them. Without it the card derives the block from the summary rows read from that table, or from a table of the
+    same folder."""
+    rows = ((m.get('summary') or {}).get('rows') or []) if isinstance(m.get('summary'), dict) else []
+    known = {'primary'} | {spec.get('reading') for spec in rows if isinstance(spec, dict) and spec.get('reading')} \
+        | {spec.get('table') for spec in rows if isinstance(spec, dict) and spec.get('table')}
+    out = []
+    for i, item in enumerate(m.get('delivers') or []):
+        if isinstance(item, dict) and 'beside' in item and (not isinstance(item['beside'], str) or item['beside'] not in known):
+            out.append(f"{where}: delivers[{i}].beside {item['beside']!r} is neither `primary`, a reading of the summary rows, "
+                       f"nor the table of one: {sorted(known - {None})}")
+    return out
+
+
+def summary_problems(where, m):
+    """Problems of the measure's `summary:` (the module doc, DESIGN-IMPL §2.2): the shape, every row spec against the delivered
+    tables, the optional positions table, effect, direction and orientation (a table of sample pairs; the verdict's own are the same),
+    pinned test, mapped test (`from`) and headline, and each tagged row's
+    reading against the declared `readings:` (named once, not also listed as the option's own `rows`; a non-default option
+    the summary has to carry has a row, tagged here or its own; the default option's row is the untagged primary one)."""
+    summary = m.get('summary')
+    if summary is None:
+        return []
+    at = f'{where}: summary'
+    if not isinstance(summary, dict):
+        return [f'{at}: a map (rows, and optionally positions, effect, test, from, headline)']
+    out = []
+    if extra := sorted(set(summary) - SUMMARY_FIELDS):
+        out.append(f'{at}: unknown fields {extra}')
+    tables = _delivered_tables(m)
+    rows = summary.get('rows')
+    if not isinstance(rows, list) or not rows:
+        return out + [f'{at}.rows: lists one or more row specs {{table, where, value, by}}']
+    for i, spec in enumerate(rows):
+        out += row_spec_problems(f'{at}.rows[{i}]', spec, tables, fields=SUMMARY_ROW_FIELDS,
+                                 shape='{table, where, value, by}')
+        if isinstance(spec, dict) and not isinstance(spec.get('value', spec.get('count')), str):
+            out.append(f'{at}.rows[{i}]: value is the name of a column (so is count)')
+        if isinstance(spec, dict) and 'contrast' in spec and not (isinstance(spec['contrast'], str) or spec['contrast'] is False):
+            out.append(f'{at}.rows[{i}]: contrast is the analysis of the verdict the row is graded by, or false (no verdict applies)')
+    if 'positions' in summary:
+        out += row_spec_problems(f'{at}.positions', summary['positions'], tables, fields=POSITIONS_FIELDS,
+                                 shape='{table, value, where?, by?}')
+    if 'effect' in summary and summary['effect'] not in SUMMARY_EFFECTS:
+        out.append(f"{at}.effect: one of {', '.join(SUMMARY_EFFECTS)} (got {summary['effect']!r})")
+    verdict = m.get('verdict') if isinstance(m.get('verdict'), dict) else {}
+    for key, allowed, verdict_key in (('direction', SUMMARY_DIRECTIONS, 'direction'), ('orientation', SUMMARY_ORIENTATIONS, 'orientation')):
+        if key in summary:
+            if summary[key] not in allowed:
+                out.append(f"{at}.{key}: one of {', '.join(allowed)} (got {summary[key]!r})")
+            elif verdict.get(verdict_key) and verdict[verdict_key] != summary[key]:
+                # the verdict and the summary read the same table of sample pairs the same way
+                out.append(f"{at}.{key}: {summary[key]!r} differs from the verdict's {verdict_key} {verdict[verdict_key]!r}")
+    if 'test' in summary:
+        test = summary['test']
+        if not isinstance(test, dict) or set(test) - {'pin', 'source'} or test.get('pin') not in SUMMARY_TESTS:
+            out.append(f"{at}.test: {{pin: one of {', '.join(SUMMARY_TESTS)}, source?}}")
+        else:
+            if 'source' in test:
+                out += _source_problems(f'{at}.test.source', test['source'], None, None)
+            if test['pin'] == 'rank_sum_positions' and 'positions' not in summary:
+                out.append(f'{at}.test: pin rank_sum_positions needs `positions:` (the per-position table it ranks)')
+    if 'from' in summary:
+        mapped = summary['from']
+        columns = mapped.get('columns') if isinstance(mapped, dict) else None
+        if not isinstance(mapped, dict) or not {'table', 'columns'} <= set(mapped) <= {'table', 'columns', 'unit', 'test'} \
+                or not all(isinstance(mapped.get(k, ''), str) for k in ('unit', 'test')) or not isinstance(mapped['table'], str) \
+                or not isinstance(columns, dict) or 'p' not in columns \
+                or set(columns) - set(SUMMARY_FROM_COLUMNS) or not all(isinstance(c, str) for c in columns.values()):
+            out.append(f"{at}.from: {{table, columns: {{p: <column>, and any of {', '.join(SUMMARY_FROM_COLUMNS[1:])}}}, unit?, test?}}")
+        elif mapped['table'] not in tables:
+            out.append(f"{at}.from: table {mapped['table']!r} is not declared in this measure's delivers")
+        elif tables[mapped['table']] and (missing := sorted(set(columns.values()) - tables[mapped['table']])):
+            out.append(f"{at}.from: columns {missing} are not declared for {mapped['table']}")
+    if 'nulls' in summary:
+        out += nulls_problems(at, summary['nulls'], tables, m)
+    if 'headline' in summary:
+        head = summary['headline']
+        if not isinstance(head, dict) or len(head) != 1 or not (
+                head.get('order') == 'levels'
+                or (isinstance(head.get('extremes'), list) and head['extremes']
+                    and all(x in SUMMARY_EXTREMES for x in head['extremes']))):
+            out.append(f'{at}.headline: {{order: levels}} or {{extremes: [max, min]}}')
+    readings = m.get('readings') if isinstance(m.get('readings'), dict) else {}
+    options = {f"{axis}:{o.get('name')}": o for axis, spec in readings.items() if isinstance(spec, dict)
+               for o in spec.get('options') or [] if isinstance(o, dict)}
+    tagged = {}
+    for i, spec in enumerate(rows):
+        tag = spec.get('reading') if isinstance(spec, dict) else None
+        if tag is None:
+            continue
+        if tag not in options:
+            out.append(f'{at}.rows[{i}]: reading {tag!r} is no <axis>:<option> this measure declares')
+            continue
+        # a reading carries the rows of its primary (one row spec for each quantity and table it reads); the same quantity
+        # of the same rows twice is a copy
+        same = (tag, spec.get('table'), repr(sorted((spec.get('where') or {}).items(), key=str)), spec.get('value', spec.get('count')))
+        if same in tagged:
+            out.append(f'{at}.rows[{i}]: reading {tag!r} already has a row for {same[3]} of {same[1]} (rows[{tagged[same]}])')
+        tagged.setdefault(same, i)
+    for tag, option in options.items():
+        # the default option's row is the primary row, which carries no tag
+        if tag not in {k[0] for k in tagged} and option.get('default') is not True \
+                and (option.get('computed') == 'beside' or option.get('sets') == {}):
+            out.append(f'{at}: reading {tag!r} is computed beside the primary but has no row spec (a `reading: {tag}` row)')
+    return out
+
+
+# ---- targets a parameter takes, targets a measure answers (stage 2.3b, DESIGN-2.3B §2.1-2.2) ----
+
+# the six types of a part's target and, for each, the forms a parameter may take it in
+TARGET_TAKES = {'region': ('regions', 'region', 'point', 'span'), 'domain': ('regions', 'region', 'span'),
+                'element': ('regions', 'region', 'point', 'span'), 'contrast': ('conditions',),
+                'series': ('conditions',), 'features': ('sets',)}
+# what the concept's type must be for each form
+FORM_TYPES = {'regions': lambda t: t.startswith('list['), 'region': lambda t: t == 'string', 'point': lambda t: t == 'string',
+              'span': lambda t: t == 'string', 'conditions': lambda t: t == 'list[condition]',
+              'sets': lambda t: t.startswith('list[')}
+# a measure answers these by the rows of its positional tables (columns chrom, start, end), with no declaration
+SCOPED_TYPES = ('region', 'element', 'domain')
+# the cost class of a measure that answers a target type: the planner adds it for a part only when cheap or moderate
+ANSWER_COSTS = ('cheap', 'moderate', 'expensive')
+
+
+def takes_of(concept):
+    """{target type: (form, options)} of a concept's `takes:` (form `span: {flank: ...}` carries its options), {} when none."""
+    out = {}
+    for kind, form in ((concept or {}).get('takes') or {}).items():
+        if isinstance(form, dict) and len(form) == 1:
+            name, options = next(iter(form.items()))
+            out[kind] = (name, options if isinstance(options, dict) else {})
+        else:
+            out[kind] = (form, {})
+    return out
+
+
+def takes_problems(concepts):
+    """Problems of the `takes:` of vocabulary concepts: a known target type and form, the form fitting the type of the
+    target and of the parameter, and `span` flanks a number or a name."""
+    out, seen = [], set()
+    for name, c in sorted(concepts.items()):
+        if not isinstance(c, dict) or c.get('name') != name or 'takes' not in c or name in seen:
+            continue
+        seen.add(name)
+        where = f'vocabulary/concepts/{name}: takes'
+        taking = c['takes']
+        if not isinstance(taking, dict) or not taking:
+            out.append(f'{where}: a map of target type to form')
+            continue
+        for kind, form in taking.items():
+            at = f'{where}.{kind}'
+            options = {}
+            if isinstance(form, dict) and len(form) == 1:
+                form, options = next(iter(form.items()))
+            if kind not in TARGET_TAKES:
+                out.append(f"{at}: the target types are {', '.join(TARGET_TAKES)}")
+            elif form not in FORM_TYPES:
+                out.append(f"{at}: the forms are {', '.join(FORM_TYPES)} (got {form!r})")
+            elif form not in TARGET_TAKES[kind]:
+                out.append(f"{at}: a {kind} target is taken as {', '.join(TARGET_TAKES[kind])}, not {form}")
+            elif not FORM_TYPES[form](str(c.get('type'))):
+                out.append(f"{at}: form {form} does not fit a parameter of type {c.get('type')}")
+            flank = options.get('flank')
+            if options.get('needs', 'control') != 'control':
+                out.append(f"{at}: needs is control (the target is taken only when the dataset names a reference condition)")
+            if set(options) - {'flank', 'needs'} or ('flank' in options and (form != 'span' or not (
+                    isinstance(flank, (int, str)) and not isinstance(flank, bool)))):
+                out.append(f'{at}: only span takes options {{flank: bp or a parameter name}}; any form may add {{needs: control}}')
+    return out
+
+
+def answers_problems(where, m, entries, concepts):
+    """Problems of a measure's `answers: [<target type>]`: known types, each one taken by a parameter of the measure (the
+    concept's `takes`) or scoped (a delivered table with chrom, start and end), so the planner has a way to give the target
+    to the measure; and no parameter of a readings axis takes a target (DESIGN-READINGS §3 owns those parameters)."""
+    out = []
+    answers = m.get('answers')
+    if m.get('cost') is not None and m['cost'] not in ANSWER_COSTS:
+        out.append(f"{where}: cost is one of {', '.join(ANSWER_COSTS)} (got {m['cost']!r})")
+    if answers is not None:
+        if not isinstance(answers, list) or not answers or not all(a in TARGET_TAKES for a in answers):
+            return [*out, f"{where}: answers is a list of target types ({', '.join(TARGET_TAKES)})"]
+        if m.get('cost') is None:
+            out.append(f"{where}: a measure that answers a target type declares its cost ({', '.join(ANSWER_COSTS)}): the planner "
+                       "adds it for a part's target only when it is cheap or moderate")
+        taken = {kind for key in (entries or {}) for n in template_names(key, concepts) for kind in takes_of(concepts.get(n))}
+        positional = any({'chrom', 'start', 'end'} <= set(d.get('columns') or []) for d in m.get('delivers') or [])
+        for kind in answers:
+            if kind not in taken and not (positional and kind in SCOPED_TYPES):
+                out.append(f'{where}: answers {kind}, but no parameter of the measure takes a {kind} target and no delivered '
+                           'table is positional (chrom, start, end)')
+    axes = m.get('readings') if isinstance(m.get('readings'), dict) else {}
+    for axis, spec in axes.items():
+        for option in (spec or {}).get('options') or []:
+            for parameter in (option or {}).get('sets') or {}:
+                if any(takes_of(concepts.get(n)) for n in [parameter, *template_names(parameter, concepts)]):
+                    out.append(f"{where}: readings.{axis} sets {parameter}, which takes a target: a parameter of a readings axis "
+                               "never takes one")
+    return out
+
+
+def readings_problems(where, m, entries, concepts, papers):
+    """Problems of the measure's `readings:` axes (the module doc, DESIGN-READINGS §2.1): the shape, one default per axis, `sets`
+    against the declared parameters and the concepts' choices, `rows` against the delivered tables, `beside` only where the
+    option is computed with the primary, and one axis per parameter."""
+    readings = m.get('readings')
+    if readings is None:
+        return []
+    at = f'{where}: readings'
+    if not isinstance(readings, dict) or not readings:
+        return [f'{at}: a map of axis name to axis']
+    tables = _delivered_tables(m)
+    out, owner = [], {}
+    # a vocabulary switch (a concept with switch: true) gates output and is not in `parameters`: the measure lists it under
+    # `switches:` or only its fragment reads it (saddle_groupings), and a reading can be defined by its value
+    known = set(entries or {}) | set(m.get('switches') or []) | {k for k, c in concepts.items() if (c or {}).get('switch')}
+    for axis, spec in readings.items():
+        a = f'{at}.{axis}'
+        if not isinstance(spec, dict):
+            out.append(f'{a}: an axis is a map (kind, says, options)')
+            continue
+        if extra := sorted(set(spec) - AXIS_FIELDS):
+            out.append(f'{a}: unknown fields {extra}')
+        if spec.get('kind') not in READING_KINDS:
+            out.append(f"{a}: kind is one of {', '.join(READING_KINDS)} (got {spec.get('kind')!r})")
+        if not isinstance(spec.get('says'), str) or not spec['says'].strip():
+            out.append(f'{a}: says names the choice in words')
+        for key in ('question_names', 'compare_direction'):
+            if key in spec and not isinstance(spec[key], bool):
+                out.append(f'{a}: {key} is true or false')
+        options = spec.get('options')
+        if not isinstance(options, list) or len(options) < 2 or not all(isinstance(o, dict) for o in options):
+            out.append(f'{a}: options lists two or more readings')
+            continue
+        names = [o.get('name') for o in options]
+        if not all(isinstance(n, str) and n for n in names) or len(set(names)) != len(names):
+            out.append(f'{a}: each option has its own name')
+        defaults = [o.get('name') for o in options if o.get('default') is True]
+        if len(defaults) != 1:
+            out.append(f'{a}: exactly one option is the default (got {len(defaults)})')
+        for o in options:
+            b = f"{a}.options.{o.get('name')}"
+            if extra := sorted(set(o) - OPTION_FIELDS):
+                out.append(f'{b}: unknown fields {extra}')
+            if not isinstance(o.get('says'), str) or not o['says'].strip():
+                out.append(f'{b}: says names the reading in words')
+            if o.get('cost') not in READING_COSTS:
+                out.append(f"{b}: cost is one of {', '.join(READING_COSTS)} (got {o.get('cost')!r})")
+            if 'default' in o and not isinstance(o['default'], bool):
+                out.append(f'{b}: default is true or false')
+            computed = o.get('computed', 'listed')
+            if computed not in READING_COMPUTED:
+                out.append(f"{b}: computed is one of {', '.join(READING_COMPUTED)} (got {o.get('computed')!r})")
+            out += _source_problems(f'{b}: source', o.get('source'), None, papers) if o.get('source') else [
+                f'{b}: source is required: {{paper: <key>, where}}, {{tool, version, where}} or {{library: <reason>}}']
+            sets = o.get('sets')
+            if not isinstance(sets, dict):
+                out.append(f'{b}: sets is a map of parameter to value ({{}} for a reading the primary step writes)')
+                sets = {}
+            for parameter, value in sets.items():
+                concept = concepts.get(parameter)
+                if parameter not in known or '.' in parameter:
+                    out.append(f'{b}: sets.{parameter} is no parameter or switch of this measure')
+                    continue
+                if not _choice_ok(concept, value):
+                    out.append(f'{b}: sets.{parameter} {value!r} is not one of its choices')
+                if owner.setdefault(parameter, axis) != axis:
+                    out.append(f'{b}: sets.{parameter}, which axis {owner[parameter]} already sets (one axis per parameter)')
+                if computed == 'beside' and o.get('cost') != 'expensive' and not _takes_list(concept):
+                    out.append(f'{b}: computed beside needs a list parameter (or sets: {{}}); {parameter} takes one value')
+            if computed == 'beside' and o.get('cost') == 'expensive':
+                out.append(f'{b}: an expensive reading is listed, not computed beside')
+    return out
+
+
+def _already_computed_problems(at, spec, tables):
+    if not isinstance(spec, dict) or set(spec) not in ({'table', 'rows', 'differs'}, {'table', 'rows', 'by', 'differs'}):
+        return [f'{at}: expected table, rows, differs and optional by']
+    table, rows, differs = spec['table'], spec['rows'], spec['differs']
+    by = spec.get('by', [])
+    out = []
+    if not isinstance(rows, str) or not rows.strip():
+        out.append(f'{at}: rows names the unit of one row')
+    if not isinstance(by, list) or not all(isinstance(c, str) for c in by):
+        out.append(f'{at}: by lists grouping columns')
+        by = []
+    if isinstance(differs, dict) and set(differs) == {'column', 'not'} and isinstance(differs['column'], str) \
+            and isinstance(differs['not'], (str, int, float, bool)):
+        columns = [differs['column']]
+    elif isinstance(differs, dict) and set(differs) == {'columns'} and isinstance(differs['columns'], list) \
+            and len(differs['columns']) == 2 and all(isinstance(c, str) for c in differs['columns']):
+        columns = differs['columns']
+    else:
+        out.append(f'{at}: differs takes {{column: C, not: V}} or {{columns: [A, B]}}')
+        columns = []
+    if not isinstance(table, str) or table not in tables:
+        out.append(f'{at}: table {table!r} is not declared in this measure\'s delivers')
+    elif missing := sorted(set(by + columns) - tables[table]):
+        out.append(f'{at}: columns {missing} are not declared for {table}')
+    return out
+
+
+def _entry_problems(where, entries, papers, concepts, operators, delivers):
+    tables = {}
+    for item in delivers:
+        if item.get('table'):
+            tables.setdefault(item['table'], set()).update(item.get('columns') or [])
     out = []
     for key, e in entries.items():
         at = f'{where}: parameters.{key}'
@@ -602,6 +1163,10 @@ def _entry_problems(where, entries, papers, concepts, operators):
                           'logbin_range'}
         if extra:
             out.append(f'{at}: unknown fields {sorted(extra)}')
+        for i, alternative in enumerate(e.get('alternatives') or []):
+            if isinstance(alternative, dict) and 'already_computed' in alternative:
+                out += _already_computed_problems(f'{at}.alternatives[{i}].already_computed',
+                                                  alternative['already_computed'], tables)
     return out
 
 
@@ -717,9 +1282,11 @@ def template_problems(root, measures, concepts):
                 entries = declared(measures[m]) or {}
                 for key, e in entries.items():
                     if p in template_names(key, concepts) and e.get('level') != SLOT:
-                        out.append(f"queries/{path.parent.name}: parameter_overrides.{p} changes {m}'s {e.get('level')} "
-                                   f'parameter {key}. A template sets only runtime slots. Name a variant (profile) if '
-                                   'this is a lab convention, or register a new measure if it changes what is measured.')
+                        message = (refusal(p, CONVENTION, m, e, root, measures) if e['level'] == CONVENTION else
+                                   'A template sets only runtime slots. Name a variant (profile) if this is a lab convention, or '
+                                   'register a new measure if it changes what is measured.')
+                        out.append(f"queries/{path.parent.name}: parameter_overrides.{p} changes {m}'s {e['level']} "
+                                   f"parameter {key}. {message}")
     return out
 
 
@@ -774,6 +1341,9 @@ def _scale(root, m):
     scales = entities(root, 'vocabulary/scales').values()
     families = {s.get('family'): _yaml(Path(root) / 'fragments' / s['family'] / 'fragment.yaml') for s in scales if s.get('family')}
     found = [f for f, doc in families.items() if m.get('fragment') in {x.get('include') for x in doc.get('steps') or []}]
+    # a derived measure runs inside the family it names (derived.runs_in) and reads that family's bin size
+    if not found and (m.get('derived') or {}).get('runs_in') in families:
+        found = [m['derived']['runs_in']]
     if not found and m.get('beside'):
         found = sorted({b.get('family') for b in m['beside']} & set(families))
     if not found and m.get('feeds'):
@@ -789,41 +1359,95 @@ def scale_of(root, m):
 
 # ---- plan time ----
 
+def parameter_names(root, measure, key, concepts):
+    """The names a declared parameter can take in a template, highest priority last."""
+    names = template_names(key, concepts)
+    if key == 'bin_size' and (scale := scale_of(root, measure)):
+        names.append(scale)
+    if group := group_of(root, measure):
+        names += [f"{group.removesuffix('-family')}_{name}" for name in names]
+    return names
+
+
 def parameter_levels(library, query):
-    """{template parameter: (level, measure, entry)} of the measures the template computes, the most restrictive
-    level of any of them (a legacy measure's undeclared parameters are not listed: settable as today)."""
+    """The most restrictive measure declaration for each template parameter."""
     measures = registry(library.root)
     concepts = _concepts(library.root)
-    named = [e['measure'] for e in query.get('measures') or [] if isinstance(e, dict)]
-    named += [m for m in (query.get('measure_outputs') or {}) if m not in named]
+    declarations = query.get('parameters') or {}
     out = {}
-    for m in named:
-        entries = declared(measures.get(m) or {})
-        for key, e in (entries or {}).items():
+    for name in _named(query):
+        m = measures.get(name) or {}
+        for key, entry in (declared(m) or {}).items():
             if '.' in key:
                 continue
-            scale = scale_of(library.root, measures[m]) if key == 'bin_size' else None
-            for t in template_names(key, concepts) + ([scale] if scale else []):
-                level = e.get('level', SLOT)
-                if t not in out or RANK[level] < RANK[out[t][0]]:
-                    out[t] = (level, m, e)
+            candidates = parameter_names(library.root, m, key, concepts)
+            if declarations:
+                # A scoped parameter belongs to its own family, even if another family uses the unscoped name.
+                candidates = [next((n for n in reversed(candidates) if n in declarations), None)]
+            for param in candidates:
+                if param is not None and (param not in out or RANK[entry['level']] < RANK[out[param][0]]):
+                    out[param] = (entry['level'], name, entry)
     return out
 
 
-def locked_operator_params(library, query):
-    """{(operator, param): (level, measure, entry)} that a dotted call override may not change: a strict measure's
-    declared non-slot operator entries and a legacy measure's fixed_params."""
+def reading_axes(library, query, asked=None):
+    """One row per asked measure (`asked`: the names the call gave; the measures a plan only computes on the way are not
+    asked) and axis of its `readings:` for the `readings` rule (planner/rules.py): {measure, axis, spec,
+    params: {declared key: the template parameter it is}, lists: {template parameter: whether it takes a list}}. The names are
+    found as `parameter_levels` finds a measure's parameter (a scoped one belongs to its own family); an axis one of whose
+    parameters the template does not have is left out."""
+    measures, concepts = registry(library.root), _concepts(library.root)
+    declarations = (query.get('parameters') or {})
+    out = []
+    for name in _named(query):
+        if asked is not None and name not in asked:
+            continue
+        m = measures.get(name) or {}
+        for axis, spec in (m.get('readings') or {}).items():
+            params = {}
+            for key in dict.fromkeys(k for o in spec.get('options') or [] for k in o.get('sets') or {}):
+                names = parameter_names(library.root, m, key, concepts)
+                found = next((n for n in reversed(names) if n in declarations), None) if declarations else names[-1]
+                if found is not None:
+                    params[key] = found
+            if len(params) == len({k for o in spec.get('options') or [] for k in o.get('sets') or {}}):
+                out.append({'measure': name, 'axis': axis, 'spec': spec, 'params': params,
+                            'lists': {p: _takes_list(concepts.get(k)) for k, p in params.items()}})
+    return out
+
+
+def owned_operator_params(library, query):
+    """{(operator, param): (level, measure, entry)} of the named measures' non-slot operator parameters."""
     measures = registry(library.root)
     out = {}
-    for e in query.get('measures') or []:
-        m = measures.get(e.get('measure') if isinstance(e, dict) else e) or {}
+    for name in _named(query):
+        m = measures.get(name) or {}
         entries = declared(m)
         items = ({k: v for k, v in entries.items() if '.' in k and v.get('level') != SLOT} if entries is not None else
                  {k: {'level': 'locked', 'default': v} for k, v in (m.get('fixed_params') or {}).items()})
         for key, entry in items.items():
-            op, _, param = key.partition('.')
-            out[(op, param)] = (entry['level'], m.get('measure'), entry)
+            address = tuple(key.split('.', 1))
+            if address not in out or RANK[entry['level']] < RANK[out[address][0]]:
+                out[address] = (entry['level'], name, entry)
     return out
+
+
+def call_value(value):
+    """Split a conventional parameter's optional reason from its value."""
+    if isinstance(value, dict) and value.keys() == {'value', 'reason'} and isinstance(value['reason'], str):
+        return value['value'], value['reason']
+    return value, None
+
+
+def convention_details(entry, value, default, reason=None):
+    """Receipt fields for a conventional call change."""
+    alternative = next((alt for alt in entry.get('alternatives') or [] if same_value(value, alt['value'])), None)
+    # A caller may switch a variant's convention back to the measure's literal default.
+    source = (entry['source'] if 'default' in entry and same_value(value, entry['default'])
+              else alternative['source'] if alternative else None)
+    return {'default': default, 'standard': source is not None,
+            **({'source': source} if source is not None else {}),
+            **({'reason': reason} if reason is not None else {})}
 
 
 def _source_text(entry):
@@ -843,14 +1467,26 @@ def _value(entry):
     return entry.get('default', entry.get('default_from'))
 
 
+def same_value(given, fixed):
+    """Whether a call's value is the value the measure already uses: numbers as numbers (1.0 is 1; a bool is not a
+    number), lists as lists (a tuple is a list), mappings by key, text exactly. A call that restates a fixed value is
+    accepted and changes nothing."""
+    if isinstance(given, bool) or isinstance(fixed, bool):
+        return isinstance(given, bool) and isinstance(fixed, bool) and given == fixed
+    if isinstance(given, (list, tuple)) and isinstance(fixed, (list, tuple)):
+        return len(given) == len(fixed) and all(same_value(a, b) for a, b in zip(given, fixed))
+    if isinstance(given, dict) and isinstance(fixed, dict):
+        return given.keys() == fixed.keys() and all(same_value(given[k], fixed[k]) for k in given)
+    if isinstance(given, (int, float)) and isinstance(fixed, (int, float)):
+        return given == fixed
+    return type(given) is type(fixed) and given == fixed
+
+
 def refusal(name, level, measure, entry, root, measures=None):
     """The refusal of a call (or a dotted override) that sets a parameter above its level: the rule now and what to do
     instead (retired parameters: refuse, don't ignore)."""
     measures = measures or registry(root)
     value = json.dumps(_value(entry), ensure_ascii=False)
-    setting = [f"{v}" for v, doc in variants(root).items()
-               for block in doc.get('extends') or [] if measure in block_measures(root, block, measures)
-               and name in (block.get('overrides') or {})]
     if level == 'locked':
         others = [n for n, m in measures.items() if n != measure and m.get('family') and
                   m.get('family') == (measures.get(measure) or {}).get('family')]
@@ -858,15 +1494,9 @@ def refusal(name, level, measure, entry, root, measures=None):
                 f"cannot change it. To compute it another way, request a measure that defines it so: "
                 f"{', '.join(others) if others else 'none is registered'}; a new value means registering a new measure "
                 f"under its own name. Drop {name} from params to run {measure} as defined.")
-    alts = ', '.join(json.dumps(a.get('value'), ensure_ascii=False) for a in entry.get('alternatives') or [])
-    route = (f"Registered variants that set it: {', '.join(setting)} (compose(measures=['{measure}'], "
-             f"preset='<variant>'), or compose(base=<question>, preset='<variant>') for a scientific question)." if setting else
-             f"No registered variant sets it now; a different value is a variant registered in an asset set (kind: "
-             f"variant), whose results carry the id {measure}@<variant>.")
-    return (f"{name} of {measure} is a convention the measure fixes ({value}; source: {_source_text(entry)}"
-            + (f"; known alternatives: {alts}" if alts else '') + f"). A call cannot set it. {route} Drop {name} from "
-            f"params to run {measure} as defined.")
-
+    return (f"{name} of {measure} is a conventional parameter ({value}; source: {_source_text(entry)}). "
+            f"A template sets only runtime slots. Move {name} from parameter_overrides to the call's params, "
+            "or choose a registered variant.")
 
 def locked_variant_text(variant, measure, key, m):
     entry = (declared(m) or {}).get(key) or {'default': (m.get('fixed_params') or {}).get(key)}
@@ -881,14 +1511,62 @@ def variant_name(root, name):
     return name if name in found else next((n for n, v in found.items() if name in (v.get('aliases') or [])), None)
 
 
-def check_call(library, query, supplied, profile=None):
-    """Errors for call params set above their level (most restrictive delivered measure; a value equal to a locked
-    one is accepted, DESIGN §13.2). profile: {name, values} of the variant the call chose; the values it put in params
-    are the variant's (a variant may set profile_overridable parameters; load time refused it on locked ones)."""
+def variants_of(root, measure, measures=None):
+    """The registered variants a call can name as <measure>@<variant>: those with a block that reaches the measure
+    when it is named (block_reach)."""
+    measures = registry(root) if measures is None else measures
+    return [n for n, v in variants(root).items()
+            if any(block_reach(root, b, measures, [measure]) for b in v.get('extends') or [])]
+
+
+def split_variants(root, names, preset=None):
+    """(measure entries without @, the variant the call chose or None, errors): `<measure>@<variant>` in a measure list
+    is the measure with that registered variant (the same as preset=<variant>). An unknown variant, a variant that does
+    not reach that measure, an unknown measure before @, or two different variants in one call are refused here, never
+    matched by wording to the base measure; the refusal lists the measure's registered variants, nearest name first."""
+    import difflib
+    measures, chosen, errors, out = registry(root), [], [], []
+    if preset:
+        chosen.append(('preset', variant_name(root, preset) or preset))
+    for entry in names:
+        text = entry if isinstance(entry, str) else entry.get('measure', '')
+        if '@' not in str(text):
+            out.append(entry)
+            continue
+        base, _, asked = str(text).partition('@')
+        where = f'measures.{text}'
+        if base not in measures:
+            close = difflib.get_close_matches(base, list(measures), 3, 0.6)
+            errors.append({'where': where, 'what': 'unknown measure', 'got': base,
+                           'hint': f'{base} is not a registered measure' + (f'; did you mean {", ".join(close)}?' if close else '')
+                                   + ' Write <measure>@<variant> with the registered measure name (catalog(kind="measures")).'})
+            continue
+        options = variants_of(root, base, measures)
+        name = variant_name(root, asked)
+        if name not in options:
+            ranked = difflib.get_close_matches(asked, options, len(options), 0) if options else []
+            ranked += [o for o in options if o not in ranked]
+            errors.append({'where': where, 'what': 'unknown variant', 'got': asked,
+                           'hint': (f'{asked} is not a registered variant of {base}; its registered variants (nearest '
+                                    f'first): {", ".join(ranked)}. Name one as {base}@<variant>, or name {base} alone '
+                                    'for its default.') if ranked else
+                                   (f'{base} has no registered variants; name {base} alone for its default.')})
+            continue
+        chosen.append((where, name))
+        out.append(base if isinstance(entry, str) else {**entry, 'measure': base})
+    distinct = list(dict.fromkeys(v for _, v in chosen))
+    if len(distinct) > 1:
+        errors.append({'where': 'measures', 'what': 'two variants in one call', 'got': distinct,
+                       'hint': f'one call takes one variant; it names {", ".join(distinct)} '
+                               f'({", ".join(w for w, _ in chosen)}). Compose them in separate calls.'})
+    return out, (distinct[0] if len(distinct) == 1 else None), errors
+
+
+def check_call(library, query, supplied):
+    """Refuse retired values and changes to locked measure parameters."""
     levels = parameter_levels(library, query)
     measures = registry(library.root)
     concepts = _concepts(library.root)
-    from_variant = (profile or {}).get('values') or {}
     from .depth_rule import SEEDS
     planned_depth = set(query.get('depth_rule') or {})
     if planned_depth:
@@ -907,9 +1585,7 @@ def check_call(library, query, supplied, profile=None):
         if name not in levels:
             continue
         level, measure, entry = levels[name]
-        if level == SLOT or (name in from_variant and from_variant[name] == value and level != 'locked'):
-            continue
-        if level == 'locked' and 'default' in entry and value == entry['default']:
+        if level != 'locked' or ('default' in entry and same_value(value, entry['default'])):
             continue
         errors.append({"where": "params." + name, "what": f"{level.replace('_', ' ')} by the measure {measure}",
                        "got": value, "hint": refusal(name, level, measure, entry, library.root, measures)})
@@ -923,6 +1599,8 @@ def _resolved(root, m, key, concepts, values):
     if key == 'bin_size':
         scale = scale_of(root, m)
         names = ([scale] if scale else []) + names
+    # in a template of several fragment groups a name carries its group's prefix (region-contact-counts_bin_size)
+    names += [n for n in parameter_names(root, m, key, concepts)[::-1] if n not in names]
     name = next((n for n in names if n in values), None)
     return name, values.get(name)
 
@@ -941,10 +1619,94 @@ def _not_whole(value, size):
     return head, ' and '.join(f'{v:g}' for v in near), len(near) > 1
 
 
+DEFAULT_SOURCES = ('measure', 'query')   # a value the call did not give: the measure's or the template's default
+
+
+def snap_candidates(library, query, values, sources):
+    """The lengths declared `multiple_of: <name>` of the named measures, in order, one row for each place a measure declares
+    one: {param, base, value, bin_size, given} (the template's names and their resolved values; `given`: whether the call gave
+    the length). What the `snap_to_bins` rule decides over."""
+    root = library.root
+    measures = registry(root)
+    concepts = _concepts(root)
+    named = [e['measure'] for e in query.get('measures') or [] if isinstance(e, dict)]
+    named += [m for m in (query.get('measure_outputs') or {}) if m not in named]
+    rows = []
+    for measure in named:
+        m = measures.get(measure) or {}
+        for key, e in (declared(m) or {}).items():
+            base = e.get('multiple_of')
+            if not base or '.' in key:
+                continue
+            name, value = _resolved(root, m, key, concepts, values)
+            base_name, size = _resolved(root, m, base, concepts, values)
+            if name is None or base_name is None:
+                continue
+            rows.append({'param': name, 'base': base_name, 'value': value, 'bin_size': size,
+                         'given': sources.get(name) not in DEFAULT_SOURCES})
+    return rows
+
+
+def snap_default_multiples(library, query, values, sources):
+    """A length declared `multiple_of: <name>` whose value is a default (the measure's or the template's, not the
+    call's) and not a whole number of the resolved <name>: the nearest whole multiple is used instead (a tie takes the
+    lower; a list keeps each value once after rounding), so a bare call compiles on any grid; values and sources are
+    changed in place. A value the call gives is not touched (multiple_errors refuses it with the nearest values).
+    The decision is the `snap_to_bins` rule's (the asset set's rules/hic.py). Returns [{param, default, value, bin_size,
+    base}] for the plan page."""
+    from .planner import rules
+    lengths = snap_candidates(library, query, values, sources)
+    rows = rules.apply('snap_to_bins', {}, library=library, inputs={'lengths': lengths})['rows'] if lengths else []
+    for row in rows:
+        values[row['param']] = row['value']
+        sources[row['param']] += ', nearest whole bins'
+    return rows
+
+
+def fit_to_bins(library, query, values, param, value):
+    """One value the engine itself adds to a length declared `multiple_of: <name>` (a reading's companion window) put through the
+    same `snap_to_bins` rule as the default it joins, so the bin constraint holds for the final list, companions included.
+    Returns {value, bin_size} when the rule moves it, None when `param` has no such constraint or the value is already whole."""
+    from .planner import rules
+    lengths = [dict(c, value=value, given=False) for c in snap_candidates(library, query, values, {}) if c['param'] == param]
+    rows = rules.apply('snap_to_bins', {}, library=library, inputs={'lengths': lengths})['rows'] if lengths else []
+    return {'value': rows[0]['value'], 'bin_size': rows[0]['bin_size']} if rows else None
+
+
+def _nearest_whole(value, size):
+    """The nearest positive whole multiple of size; on a tie the lower one (at least one bin). Only for the plan-page line of
+    a value the `snap_to_bins` rule changed (the rule holds the decision)."""
+    low = int(value // size) * size
+    high = low + size
+    pick = low if value - low <= high - value else high
+    return pick if pick > 0 else size
+
+
+def snapped_lines(rows):
+    """The plan-page lines for how.bin_snapped: a default length rounded to whole bins, each changed value with its
+    number of bins and whether it was a tie (rounded down) or the nearest."""
+    def show(v):
+        return ', '.join(f'{x:g}' for x in v) if isinstance(v, list) else f'{v:g}'
+    lines = []
+    for r in rows or []:
+        size = r['bin_size']
+        why = []
+        for v in (r['default'] if isinstance(r['default'], list) else [r['default']]):
+            if v > 0 and not v % size:
+                continue
+            bins = v / size
+            tie = bins > 1 and abs(bins - int(bins) - 0.5) < 1e-9
+            why.append(f"{v:g} is {bins:g} bins, " + (f"a tie, rounds down to {_nearest_whole(v, size):g}" if tie
+                       else f"nearest whole is {_nearest_whole(v, size):g}"))
+        lines.append(f"Default {r['param']} {show(r['default'])} → {show(r['value'])} (whole bins at {r['base']} "
+                     f"{size:g}: {'; '.join(why)}; give {r['param']} to choose another value)")
+    return lines
+
+
 def multiple_errors(library, query, values):
     """Plan errors for a length parameter whose entry says `multiple_of: <name>` when a resolved value is not a positive
-    whole number of the resolved <name> (a list: every element). Refused, not rounded: rounding would compute another
-    quantity than the one asked for. A parameter shared by several delivered measures is checked once."""
+    whole number of the resolved <name> (a list: every element). A value the call gave is refused, not rounded: rounding
+    would compute another quantity than the one asked for (a default was already rounded, snap_default_multiples). A parameter shared by several delivered measures is checked once."""
     root = library.root
     measures = registry(root)
     concepts = _concepts(root)
@@ -1061,23 +1823,93 @@ def override_multiple_errors(library, query, values, applied):
     return errors
 
 
-def annotate_params(library, query, rows, declarations, rule_value=None):
+def annotate_params(library, query, rows, declarations, rule_value=None, *,
+                    profile=None, reasons=None, dotted_changes=None, reading_options=None):
     """Add `level` to the receipt's how.params rows, `rule` where the value came from a derived rule (default_from),
     `rule_value` where a call pinned a derived slot (what the rule gives), and `from: measure` for a default a strict
-    measure owns. rule_value: name -> the rule's value (the compiler's default resolution)."""
+    measure owns. `alternatives` lists, on every row of a parameter, the options its measure declares ({value, origin,
+    why, source}; a changed convention lists the default it replaced first); `equals_default` names where the default came
+    from when the call restated it (the origin stays `caller`). rule_value: name -> the rule's value (the compiler's default
+    resolution. reading_options: {template parameter: [{value, source, reading}]} from the `readings` rule: a row of a
+    parameter an axis sets lists the axis's other readings as alternatives (an alternative the measure also declares
+    gets the `reading` tag; the others join with `why: 'declared alternative'`)."""
     levels = parameter_levels(library, query)
     owners = _default_owners(library, query)
+    profile_values = (profile or {}).get('values') or {}
+    profile_specs = {}
+    if profile_values:
+        root = library.root
+        measures = registry(root)
+        doc = variants(root).get(variant_name(root, profile['name']), {})
+        named = _named(query)
+        profile_specs = {name: _variant_overrides(root, name, doc, measures, named) for name in named}
     for row in rows:
         name = row['name']
         spec = declarations.get(name) or {}
-        level, _, entry = levels.get(name, (SLOT, None, {}))
+        level, measure, entry = levels.get(name, (SLOT, None, {}))
         row['level'] = level
+        if name in (dotted_changes or {}):
+            parameter, details = dotted_changes[name]
+            row.update(level=CONVENTION, operator_parameter=parameter, **details)
+        if level == CONVENTION and row.get('from') == 'caller' and not row.get('unused'):
+            if name in profile_values:
+                default = profile_values[name]
+            elif 'default' in entry:
+                default = entry['default']
+            else:
+                default = row.get('value') if rule_value is None else rule_value(name)
+            if same_value(row['value'], default):
+                row['equals_default'] = f"preset:{profile['name']}" if name in profile_values else f'measure:{measure}'
+            else:
+                row.update(convention_details(entry, row['value'], default, (reasons or {}).get(name)))
+                # the value the call changed, and the alternatives the measure declares, as plan-record alternatives
+                row.setdefault('alternatives', []).append(
+                    {'value': default, 'origin': f"preset:{profile['name']}" if name in profile_values else f'measure:{measure}',
+                     'why': 'the convention the call changed'})
+                row['alternatives'] += [
+                    {'value': alt['value'], 'origin': f'measure:{measure}', 'why': 'declared alternative of the convention',
+                     **({'source': alt['source']} if 'source' in alt else {})}
+                    for alt in entry.get('alternatives') or [] if not same_value(alt['value'], row['value'])]
+                if name in profile_values:
+                    source = next((override['source'] for key, override in reversed(profile_specs.get(measure, {}).items())
+                                   if name in parameter_names(root, measures[measure], key, _concepts(root))), None)
+                    if source is not None:
+                        row['default_source'] = source
+        if level == SLOT and row.get('from') == 'caller' and not row.get('unused') and 'default' in entry \
+                and same_value(row.get('value'), entry['default']):
+            row['equals_default'] = f'measure:{measure}'
+        held = row.get('alternatives')
+        if measure and entry.get('alternatives') and not row.get('unused') and (
+                held is None or all(a.get('why') == 'declared choice' for a in held)):
+            # the options the measure declares for this parameter, on every row of it (a changed convention lists them above;
+            # the other values a declared choice was made over, already on the row, come first and are not listed twice)
+            row['alternatives'] = [*(held or []), *(
+                {'value': alt['value'], 'origin': f'measure:{measure}', 'why': 'declared alternative',
+                 **({'source': alt['source']} if 'source' in alt else {})}
+                for alt in entry['alternatives'] if not same_value(alt['value'], row['value'])
+                and not any(same_value(alt['value'], a['value']) for a in held or []))]
+            if not row['alternatives']:
+                del row['alternatives']
+        if (row.get('from') == 'caller' and level != SLOT and 'default' in entry and 'standard' not in row
+                and name not in profile_values and not row.get('unused')
+                and same_value(row.get('value'), entry['default'])):
+            # a restated fixed value: the plan says whose value it is; nothing in the reuse key or the id changes
+            row['from'] = 'measure'
+            row['origin'] = f'measure:{measure}'
+            if 'source' in entry and 'source' not in row:
+                row['source'] = entry['source']
+            row['basis'] = (f"{name} is the measure's fixed value ({json.dumps(entry['default'], ensure_ascii=False)}); "
+                            "the call gives the same value and does not change it.")
         if row.get('from') == 'query' and 'default' in entry:
             row['from'] = 'measure'
             # which measures declare the value taken (D109: a shared slot the named measures set over the family's)
             said = [m for m, value in owners.get(name, []) if value == row.get('value')]
             if said:
                 row['measures'] = said
+            named = said or ([measure] if measure else [])
+            row['origin'] = 'measure:' + ','.join(named) if named else 'measure'
+            if 'source' in entry and 'source' not in row:
+                row['source'] = entry['source']
         if spec.get('default_from') and 'default' not in spec and row.get('from') != 'dataset':
             row['rule'] = str(spec['default_from'])
             if row.get('from') == 'caller' and rule_value is not None:
@@ -1085,39 +1917,88 @@ def annotate_params(library, query, rows, declarations, rule_value=None):
                     value = rule_value(name)
                 except Exception:   # the rule may read parameters the call left wrong; the row keeps the call's value
                     value = None
+                if value is not None and value == row.get('value'):
+                    row['equals_default'] = 'rule:' + str(spec['default_from']).partition(':')[0]
                 if value is not None and value != row.get('value'):
                     row['rule_value'] = value
+                    row.setdefault('alternatives', []).append(
+                        {'value': value, 'origin': 'rule:' + str(spec['default_from']).partition(':')[0],
+                         'why': 'the rule gives this where the call did not pin the parameter'})
+        for option in (reading_options or {}).get(name, []) if not row.get('unused') else []:
+            held = next((a for a in row.get('alternatives') or [] if same_value(a.get('value'), option['value'])), None)
+            if held is not None:
+                held['reading'] = option['reading']
+            elif not same_value(row.get('value'), option['value']) and not (
+                    isinstance(row.get('value'), list) and option['value'] in row['value']):
+                row.setdefault('alternatives', []).append(
+                    {'value': option['value'], 'origin': 'measure:' + option['reading']['measure'], 'why': 'declared alternative',
+                     **({'source': option['source']} if option.get('source') else {}), 'reading': option['reading']})
     return rows
 
 
-def recipe_rows(library, query, values, profile=None):
+def _variant_overrides(root, name, doc, measures, named):
+    """The variant's effective block entries for one measure, in the order the composer applies them."""
+    return {key: spec for block in doc.get('extends') or []
+            if name in block_reach(root, block, measures, named)
+            for key, spec in (block.get('overrides') or {}).items()}
+
+
+def _matching_variant(root, measure, available, named, measures, changed, concepts, values):
+    matches = []
+    for name, doc in available.items():
+        overrides = _variant_overrides(root, measure['measure'], doc, measures, named)
+        if not overrides:
+            continue
+        conventional = set()
+        for key, spec in overrides.items():
+            level = level_of(measure, key, root, concepts)
+            if level is None:
+                continue
+            param = next((n for n in reversed(parameter_names(root, measure, key, concepts)) if n in values), None)
+            if param is None or 'default' not in spec or not same_value(values[param], spec['default']):
+                break
+            if level == CONVENTION:
+                conventional.add(param)
+        else:
+            if conventional == set(changed.values()):
+                matches.append(name)
+    return matches[0] if len(matches) == 1 else None
+
+
+def recipe_rows(library, query, values, profile=None, *, params=()):
     """how.measure_recipes: one row per canonical id of the delivered measures."""
-    measures = registry(library.root)
-    concepts = _concepts(library.root)
-    touched = set()
-    profile = variant_name(library.root, profile) if profile else None
-    var = variants(library.root).get(profile) if profile else None
-    recipe_change = set()
-    named = [e['measure'] for e in query.get('measures') or [] if isinstance(e, dict)]
-    named += [m for m in (query.get('measure_outputs') or {}) if m not in named]
-    for block in (var or {}).get('extends') or []:
-        # the value goes to the group's shared parameter: every member of the group named in this call receives it
-        targets = block_reach(library.root, block, measures, named)
-        touched |= set(targets)
-        for m in targets:
-            if any(level_of(measures[m], k, library.root, concepts) == 'profile_overridable'
-                   for k in block.get('overrides') or {}):
-                recipe_change.add(m)
+    root = library.root
+    measures = registry(root)
+    concepts = _concepts(root)
+    available = variants(root)
+    profile = variant_name(root, profile) if profile else None
+    named = _named(query)
+    call_changes = {row['name']: row for row in params if 'standard' in row and row.get('applies', True)}
     rows = []
-    for name in dict.fromkeys(named):
+    for name in named:
         m = measures.get(name)
         if not m:
             continue
         entries = declared(m)
-        base = name + (f'@{profile}' if name in recipe_change else '')
+        overrides = _variant_overrides(root, name, available.get(profile, {}), measures, named)
+        recipe_profile = profile if any(level_of(m, k, root, concepts) == CONVENTION for k in overrides) else None
         kinds, why = id_part_values(m, values)
         dropped = not_applying(m, kinds)   # applies_with: not in the id, the reason in why
         why += [f'{q} {r}' for q, r in dropped.items()]
+        changed = {}
+        for key, entry in (entries or {}).items():
+            if entry['level'] != CONVENTION or key in dropped:
+                continue
+            param = next((n for n in reversed(parameter_names(root, m, key, concepts)) if n in values), None)
+            if param in call_changes:
+                changed[key] = param
+            if '.' in key:
+                changed.update({n: n for n, row in call_changes.items() if row.get('operator_parameter') == key})
+        matched = _matching_variant(root, m, available, named, measures, changed, concepts, values) \
+            if changed and not recipe_profile else None
+        variant = matched or recipe_profile
+        base = f'{name}@{variant}' if variant else name
+
         quals = [next(iter(q)) if isinstance(q, dict) else q for q in m.get('qualifiers') or []]
         sweeps = []
         group = group_of(library.root, m) if quals else None
@@ -1132,6 +2013,8 @@ def recipe_rows(library, query, values, profile=None):
             sweeps.append((q, v if isinstance(v, list) else [v]))
         items = [(q, [json.dumps(v) for v in vs if v is not None]) for q, vs in sweeps]
         items += [(part, [kind]) for part, kind in kinds.items()]
+        if not matched:
+            items += [(key, [json.dumps(values[param], sort_keys=True)]) for key, param in changed.items()]
         ids = [base]
         for q, vs in sorted(items):
             ids = [f'{i}{"," if "[" in i else "["}{q}={v}' for i in ids for v in vs] or ids
@@ -1140,7 +2023,7 @@ def recipe_rows(library, query, values, profile=None):
                   if entries is not None else dict(m.get('fixed_params') or {}))
         for rid in ids:
             rows.append({'id': rid, 'measure': name, 'family': m.get('family', name),
-                         'profile': profile if name in touched else None,
+                         'profile': profile if overrides else None, 'changed': sorted(changed),
                          'parameters': 'declared' if entries is not None else 'legacy',
                          **({'params': [k for k in entries if '.' not in k]} if entries else {}),
                          **({'locked': locked} if locked else {}),

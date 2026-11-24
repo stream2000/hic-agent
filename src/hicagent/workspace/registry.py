@@ -100,7 +100,7 @@ def _validate(root, revision):
 
     manifest = documents['assetset.yaml']
     _inside(root, root, manifest['environment'])
-    for field, symbol in (('composer', 'compose'), ('cards', 'cards'), ('response', None), ('listing', 'listing')):
+    for field, symbol in (('cards', 'cards'), ('response', None), ('listing', 'listing')):
         entry = manifest.get(field)
         if entry:
             name, function = (entry, symbol) if symbol else entry.rsplit(':', 1)
@@ -129,11 +129,15 @@ def _validate(root, revision):
     for name in library.queries:
         # Resolves operator/include dependencies and hashes scripts without executing any jobs.
         library.query_version(name)
-    if manifest.get('composer'):
-        # The composer checks the library it composes (`<composer> --check`), planning against this staged revision in
+    if manifest.get('build'):
+        # The set's build-time checker (`<build> --check`) checks the library, planning against this staged revision in
         # disposable workspaces. Its workers may read the candidate, while publication waits for this check.
         env = dict(os.environ, **{_RENDER_CANDIDATE: dumps([str(root), revision])})
-        subprocess.run([sys.executable, '-B', root / manifest['composer'], '--check'], check=True, env=env)
+        subprocess.run([sys.executable, '-B', root / manifest['build'], '--check'], check=True, env=env)
+    if manifest.get('composition'):
+        # The engine's checks of what composes and compiles (library/check.py), in the same disposable way
+        env = dict(os.environ, **{_RENDER_CANDIDATE: dumps([str(root), revision])})
+        subprocess.run([sys.executable, '-B', '-m', 'hicagent.library.check', str(root)], check=True, env=env)
 
 
 def _revision_path(store, revision):

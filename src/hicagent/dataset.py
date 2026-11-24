@@ -1,52 +1,15 @@
 """Read the existing registry; build matrix identities without opening matrices."""
+import functools
 import os
 from pathlib import Path
 import yaml
 
 from hicagent_config import registry_file
 
+from hicagent import contract
+from hicagent import readers
+from hicagent.contract import matrix_format
 from hicagent.schema import make_object_id, recorded_size, sha256_json
-
-
-def matrix_chroms(dataset):
-    """{name: length} of the chromosomes every sample's matrix has, as the registry spells them ({} when none are
-    listed): the spelling a run writes chromosome names in (hicagent/chromnames)."""
-    names = None
-    for record in getattr(dataset, "samples", {}).values():
-        for kind in ("mcool", "juicer_dense", "hic"):
-            file = record.get("files", {}).get(kind, {})
-            sizes = file.get("chromsizes") or next(
-                (r.get("chromsizes") for r in file.get("resolutions", {}).values() if isinstance(r, dict)
-                 and r.get("chromsizes")), None) if file else None
-            if sizes:
-                names = dict(sizes) if names is None else {n: l for n, l in names.items() if n in sizes}
-                break
-    return {str(n): int(l) for n, l in (names or {}).items()}
-
-
-# A sample's contact map can be registered in three formats (data/registry/FIELDS.md): files.mcool (cooler), files.juicer_dense
-# (Juicer's dense intra-chromosomal text matrices, one file per chromosome) or files.hic (Juicer .hic). A matrix object
-# is made from the first of them that has the asked resolution, in this order, so a registry that already had an mcool
-# gives the objects it always gave.
-MATRIX_FORMATS = ('mcool', 'juicer_dense', 'hic')
-
-
-def sample_resolutions(sample):
-    """{format: sorted resolutions} a sample registers a contact map at."""
-    out = {}
-    files = (sample or {}).get('files') or {}
-    for kind in ('mcool', 'juicer_dense'):
-        if kind in files:
-            out[kind] = sorted(int(r) for r in (files[kind].get('resolutions') or {}))
-    if 'hic' in files:
-        out['hic'] = sorted(int(r) for r in files['hic'].get('resolutions') or [])
-    return out
-
-
-def matrix_format(sample, bin_size):
-    """The format a sample's matrix at bin_size is read from (the first of MATRIX_FORMATS that has it), or None."""
-    have = sample_resolutions(sample)
-    return next((kind for kind in MATRIX_FORMATS if int(bin_size) in have.get(kind, ())), None)
 
 
 def library_facts(sample):
@@ -105,59 +68,28 @@ class RegistryError(ValueError):
     """A registry that cannot be read as a dataset: which field of which sample is missing (data/registry/FIELDS.md)."""
 
 
-def _nan(value):
-    return isinstance(value, float) and value != value
-
-
-def unbalanced_layers(samples):
-    """{(sample, bin_size): [weight columns]} whose registered balancing cannot be used: NaN scalar attributes such as
-    scale or var. The NaN attributes are set to None in place: they are facts of a matrix written as JSON, and JSON has
-    no NaN.
-
-    A scalar converged: false with finite attributes does not flag the layer (D114, 11-20): cooler balance's default
-    --convergence-policy store_final stores the final weights with an error log, and cooltools reads them without
-    looking at converged, so the run goes on and says it (unconverged_notes), as for one chromosome below.
-
-    A cis-only balance (cooler balance --cis-only, as nf-core/hic writes it) stores converged, scale and var as one
-    value per chromosome, in the file's chromosome order (asset-test B6, GSE246947). A NaN inside such a list is set to
-    None too; it is not a sign of non-convergence there: cooler leaves the scale of a chromosome with too few valid
-    bins NaN (chrY of a female line), the other chromosomes converged. A False in that converged list does not flag the
-    layer either (coordinator 11-20, D110): cooler balance --convergence-policy store_final stores such weights with a
-    warning and cooltools uses them without checking, so the run goes on and says which chromosomes did not converge
-    (unconverged_notes)."""
-    out = {}
-    for name, sample in samples.items():
-        for size, layer in ((sample.get('files') or {}).get('mcool') or {}).get('resolutions', {}).items():
-            for column, attrs in ((layer or {}).get('weight_attributes') or {}).items():
-                bad = any(_nan(v) for v in attrs.values())
-                for key, value in attrs.items():
-                    if _nan(value):
-                        attrs[key] = None
-                    elif isinstance(value, list):
-                        attrs[key] = [None if _nan(v) else v for v in value]
-                if bad:
-                    out.setdefault((name, int(size)), []).append(column)
-    return out
-
-
-def unconverged_notes(store, object_ids, chroms=None):
+def unconverged_notes(store, object_ids, chroms=None, *, read_chroms=None):
     """One line per selected matrix whose per-chromosome balancing did not converge on some chromosomes (a False in a
     weight column's converged list, in the order of the matrix's chromosomes): which sample, bin size, column and
-    chromosomes. The run goes on (cooler store_final, cooltools: unbalanced_layers). When every chromosome the request
-    reads (chroms) is one of them, the line starts by saying so."""
-    lines, asked = [], [str(c) for c in chroms or []]
+    chromosomes. The run goes on (cooler store_final, cooltools: Contract.usable_weights). When every chromosome the
+    request reads is one of them, the line starts by saying so. A run supplies the scope of each input in read_chroms."""
+    from .chromnames import spell
+    lines = []
     for object_id in dict.fromkeys(object_ids):
         try:
-            facts = (store.get(object_id) or {}).get('facts') or {}
+            one = contract.of(store, object_id)
         except Exception:
             continue
-        names = [c for c, _ in (facts.get('reference') or {}).get('value', {}).get('chroms') or []]
-        for column, attrs in ((facts.get('weights') or {}).get('value') or {}).items():
-            converged = (attrs or {}).get('converged')
-            sample = (facts.get('sample') or {}).get('value', object_id)
-            size = (facts.get('binning') or {}).get('value', {}).get('bin_size')
+        scope = read_chroms[object_id] if read_chroms is not None else chroms
+        if scope is not None and not scope:
+            continue
+        axis = one.sizes()
+        asked = set(spell(scope or [], axis)) if read_chroms is None else scope
+        for column, labels in one.unconverged().items():
+            sample = one.sample if one.sample is not None else object_id
+            size = one.bin_size
             where = f'for sample {sample}' + (f' at {size} bp' if size else '')
-            if converged is False:
+            if labels == ['*']:
                 # one balance over the whole genome (D114): it covers every chromosome the request reads
                 lines.append(f'EVERY CHROMOSOME THIS REQUEST READS IS AMONG THEM: balancing did not converge {where} '
                              f'(weight column {column}, one balance over the whole genome: converged false); the run '
@@ -165,11 +97,10 @@ def unconverged_notes(store, object_ids, chroms=None):
                              'read every result of this sample with that in mind, or use another bin size or leave '
                              f'{sample} out (exclude_samples)')
                 continue
-            if not isinstance(converged, list) or False not in converged:
+            bad = [c for c in labels if not asked or c in asked]
+            if not bad:
                 continue
-            labels = names if len(names) == len(converged) else [f'#{i + 1}' for i in range(len(converged))]
-            bad = [c for c, v in zip(labels, converged) if v is False]
-            only = asked and all(c in bad for c in asked)
+            only = asked and asked <= set(bad)
             lines.append(('EVERY CHROMOSOME THIS REQUEST READS IS AMONG THEM: ' if only else '')
                          + f'balancing did not converge on {", ".join(bad)} {where}'
                          + f' (weight column {column}, cis-only balance: converged '
@@ -197,14 +128,87 @@ def check_registry(name, raw):
     if labelled and len(labelled) < len(samples):
         problems.append('these samples have no condition: ' + ', '.join(s for s in samples if s not in labelled)
                         + ' (the other samples have one; give every sample a condition, or none)')
+    problems += contig_base_problems(raw, samples)
+    problems += series_problems(raw, samples)
     if problems:
         raise RegistryError(f'registry {name} cannot be read: ' + '; '.join(problems)
                             + '. Fields: data/registry/FIELDS.md')
 
 
+# Sample fields the engine reads or shows on its own pages (data/registry/FIELDS.md, the lineage facts of _lineage)
+# and the GEO accession (geo, also spelled geo_accession). Every other sample field is a fact the registry records
+# for people: other_facts shows it as written and nothing reads it.
+OWN_SAMPLE_FIELDS = frozenset({
+    'condition', 'replicate', 'paired_control', 'files', 'alignment_stats', 'batch', 'cohort', 'table',
+    'perturbation_target', 'perturbation_agent', 'perturbation_target_evidence',
+    *contract.LINEAGE_FIELDS, 'geo', 'geo_accession'})
+# A fact's value longer than this is cut on the pages; the registry file holds it whole (the page names the file).
+FACT_CHARS = 300
+
+
+def fact_text(value):
+    """A registered value on one line, as written: mappings {key: value, ...}, lists [a, b], null, true/false."""
+    if isinstance(value, dict):
+        return '{' + ', '.join(f'{k}: {fact_text(v)}' for k, v in value.items()) + '}'
+    if isinstance(value, (list, tuple)):
+        return '[' + ', '.join(fact_text(v) for v in value) + ']'
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    return ' '.join(str(value).split())
+
+
+def series_problems(raw, samples):
+    """What is wrong with a registry's `series: {by, time, source}` (data/registry/FIELDS.md): how the time series were made,
+    said by two sample fields (`by` groups the samples of one series, `time` orders them) and where the registry's author took
+    it from (`source`: the GSE/GSM records or the paper's Methods section). Every sample of a group that has any time has one."""
+    declared = raw.get('series')
+    if declared is None:
+        return []
+    if not isinstance(declared, dict) or not all(isinstance(declared.get(k), str) and declared.get(k) for k in ('by', 'time', 'source')):
+        return ['series must be {by: <sample field>, time: <sample field>, source: <the GSE/GSM records or the Methods section>}'
+                f', got {declared!r}']
+    by, field = declared['by'], declared['time']
+    if by == field:
+        return [f'series: by and time are both {by}']
+    out = [f'series: no sample has the field {k}' for k in (by, field) if not any(k in (r or {}) for r in samples.values())]
+    groups = {}
+    for name, record in samples.items():
+        if (record or {}).get(by) is not None:
+            groups.setdefault(str(record[by]), []).append((name, record.get(field)))
+    for group, members in groups.items():
+        if any(t is not None for _, t in members):
+            out += [f'series {by}={group}: sample {n} has no {field}' for n, t in members if t is None]
+    return out
+
+
+def contig_base_problems(raw, samples):
+    """What is wrong with a registry's contig_base ({contig: assembly chromosome}, data/registry/FIELDS.md) that the
+    registry alone shows: not a mapping of names, a contig that is its own base, a contig no registered matrix has.
+    Whether the base is in the assembly table with the contig's length is checked at compile, where the table is."""
+    from types import SimpleNamespace
+    declared = raw.get('contig_base')
+    if declared is None:
+        return []
+    if not isinstance(declared, dict) or not declared or not all(
+            isinstance(c, str) and isinstance(b, str) and c and b for c, b in declared.items()):
+        return [f'contig_base must map each contig to its assembly chromosome by name, e.g. '
+                f'{{chrXmat: chrX, chrXpat: chrX}}; got {declared!r}']
+    out = [f'contig_base gives {c} itself as its base' for c, b in declared.items() if c == b]
+    chroms = contract.dataset_chroms(SimpleNamespace(samples=samples))
+    if chroms:
+        absent = [c for c in declared if c not in chroms]
+        if absent:
+            out.append(f'contig_base names {", ".join(absent)}, which not every registered matrix has '
+                       f'(their chromosomes: {", ".join(list(chroms)[:10])})')
+    return out
+
+
 class Dataset:
     def __init__(self, name, registry_dir):
         self.name = name
+        self.registry_location = Path(registry_dir)
         self.path = registry_file(registry_dir, name)
         self.raw = yaml.safe_load(self.path.read_text())
         check_registry(name, self.raw)
@@ -218,29 +222,107 @@ class Dataset:
                 record['condition'] = sample
             self.notes.append('the registry annotates no condition (samples.<name>.condition): each sample is its own '
                               'group, so nothing has replicates; give groups={group: [samples]} to name conditions')
-        self.unbalanced = unbalanced_layers(self.samples)
+        # which registered layers' balancing cannot be used, by the contract's one predicate (Contract.usable_weights)
+        self.unbalanced, self.nan_weights = contract.unusable_layers(self)
         self.external_sets = self.raw.get('external_sets', {})
         self.conditions = self.raw.get('conditions', {s['condition']: {'aliases': []} for s in self.samples.values()})
         self.defaults = self.raw.get('defaults', {})
         # Optional experimental time axis: which sample field holds the time, and its unit.
         self.time_axis = self.raw.get('time_axis')
 
+    def reference_value(self, sizes):
+        """A matrix's reference fact: the assembly, the matrix's chromosomes and lengths, and (only when the registry
+        declares contig_base) {contig: base chromosome} for the contigs this matrix has: the operators that read an
+        assembly track read the base's rows for such a contig (chrom_scope.contig_base). Without the key the fact, and
+        every reuse key that reads it, is what it was."""
+        value = {'assembly': self.raw['assembly'], 'chroms': list(sizes.items()), 'lengths': 'exact'}
+        bases = {str(c): str(b) for c, b in (self.raw.get('contig_base') or {}).items() if c in sizes}
+        if bases:
+            value['contig_base'] = bases
+        return value
+
     def library_qc(self):
         """Whether any sample registers library-level statistics (alignment_stats) or a sequencing batch."""
         return any(library_facts(s) for s in self.samples.values())
 
-    def unbalanced_text(self, name, bin_size):
-        """One sentence for a selected layer whose balancing did not converge: which sample, which bin size, and the
-        bin sizes every sample of the dataset has with converged weights."""
-        columns = ', '.join(self.unbalanced[(name, bin_size)])
-        shared = sorted(set.intersection(*(
-            {int(r) for r in s['files'].get('mcool', {}).get('resolutions', {})} - {b for (n, b) in self.unbalanced if n == sample}
+    def rebalanceable(self, name, bin_size):
+        """Whether the engine can balance this layer at the caller's request: every unusable weight column of it is one
+        whose stored weights are all NaN (the counts are intact); NaN attributes alone say nothing about the weights."""
+        return set(self.unbalanced.get((name, bin_size), ())) <= set(self.nan_weights.get((name, bin_size), ()))
+
+    def usable_sizes(self):
+        """The bin sizes every sample of the dataset has usable weights at."""
+        return sorted(set.intersection(*(
+            {r for rs in contract.sample_resolutions(s).values() for r in rs} - {b for (n, b) in self.unbalanced if n == sample}
             for sample, s in self.samples.items())))
-        return (f'the balancing of sample {name} at {bin_size} bp cannot be used (its registered weight {columns} '
-                f'reads NaN attributes, as cooler leaves a balance it could not finish), so this layer cannot be used; '
-                + (f'resolutions where every sample converged: {", ".join(map(str, shared))}: give {PARAM} one of them'
-                   if shared else 'no resolution has converged weights for every sample')
+
+    def unbalanced_text(self, name, bin_size):
+        """One sentence for a selected layer whose balancing did not converge and that the engine cannot rebalance (its
+        weights are not all NaN, so its counts are in doubt): which sample, which bin size, and the bin sizes every
+        sample of the dataset has with converged weights."""
+        columns = ', '.join(self.unbalanced[(name, bin_size)])
+        shared = self.usable_sizes()
+        return (f'the balancing of sample {name} at {bin_size} bp cannot be used (its registered weight {columns} reads NaN '
+                'attributes, as cooler leaves a balance it could not finish), so this layer cannot be used; '
+                + (f'resolutions where every sample has usable weights: {", ".join(map(str, shared))}: give {PARAM} one of them'
+                   if shared else 'no resolution has usable weights for every sample')
                 + f', or leave {name} out with exclude_samples')
+
+    def other_datasets(self):
+        """The other datasets registered in the same registry directory, as [{name, assembly, species, samples,
+        conditions}] in file-name order: what a find page says exists beside this one, so a session that registers
+        several (two assemblies of one series, two species) does not show only the one the tool call defaults to.
+        Empty when the registry was given as one file. A file that is not a dataset registry (no samples) is left out;
+        only the summary fields are read, nothing is checked."""
+        if self.registry_location.suffix in ('.yaml', '.yml') and not self.registry_location.is_dir():
+            return []
+        loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+        rows = []
+        for path in sorted(p for p in self.registry_location.iterdir() if p.suffix == '.yaml' and p.is_file()):
+            if path.stem == self.name:
+                continue
+            try:
+                raw = yaml.load(path.read_text(), Loader=loader)
+            except (OSError, yaml.YAMLError):
+                continue
+            samples = raw.get('samples') if isinstance(raw, dict) else None
+            if not isinstance(samples, dict) or not samples:
+                continue
+            conditions = list(dict.fromkeys(r.get('condition') for r in samples.values()
+                                            if isinstance(r, dict) and r.get('condition')))
+            rows.append({'name': path.stem, 'assembly': raw.get('assembly'), 'species': raw.get('species'),
+                         'samples': len(samples), 'conditions': conditions})
+        return rows
+
+    def series(self):
+        """The registry's `series` fact as {<value of `by`>: {by, time, unit, conditions: [in time order], times: [...]}}, the
+        groups of samples that share a `by` value and have at least two times; {} when it declares none."""
+        fact = self.raw.get('series')
+        if not fact:
+            return {}
+        by, field = fact['by'], fact['time']
+        groups = {}
+        for record in self.samples.values():
+            if record.get(by) is not None and record.get(field) is not None:
+                groups.setdefault(str(record[by]), []).append((record[field], record.get('condition')))
+        out = {}
+        for name, rows in groups.items():
+            times = sorted({t for t, _ in rows})
+            if len(times) < 2:
+                continue
+            order = list(dict.fromkeys(c for _, c in sorted(rows, key=lambda r: r[0]) if c))
+            out[name] = {'by': by, 'time': field, 'unit': fact.get('unit') or (self.time_axis or {}).get('unit'),
+                         'conditions': order, 'times': times}
+        return out
+
+    def series_position(self, name):
+        """(series, time) of one sample under the registry's `series` fact: the value of its `by` field and of its `time`
+        field, or None when the registry declares no series or the sample has either missing."""
+        fact = self.raw.get('series')
+        record = self.samples.get(name) or {}
+        if not fact or record.get(fact['by']) is None or record.get(fact['time']) is None:
+            return None
+        return str(record[fact['by']]), record[fact['time']]
 
     def time(self, name):
         return self.samples[name].get(self.time_axis['field']) if self.time_axis else None
@@ -298,12 +380,9 @@ class Dataset:
         """True when every member of the condition is a registered pooled or derived map (pooled, or members /
         source_samples naming other samples): such a condition holds no biological measurement of its own, so it is
         not a default comparison condition."""
-        def derived(name):
-            sample = self.samples.get(name, {})
-            return bool(sample.get('pooled')) or any(
-                names and names != [name] for names in (sample.get('members') or [], sample.get('source_samples') or []))
         members = self.members(condition)
-        return bool(members) and all(derived(m) for m in members)
+        return bool(members) and all(
+            contract.is_pool_lineage(contract.lineage_of(self.samples.get(m, {})), m) for m in members)
 
     def grouping_columns(self):
         """{column: {value: [samples]}} for the columns of the registered sample table (samples.<name>.table.<column>)
@@ -330,6 +409,35 @@ class Dataset:
                              f'{", ".join(columns) or "none"}')
         return column, columns[column]
 
+    def other_facts(self, samples=None):
+        """The sample fields beyond the engine's own (OWN_SAMPLE_FIELDS and the time axis field), as the registry
+        records them, for the given samples (default all): one line per field, each distinct value once with the
+        samples that have it ("all samples" when every given sample has it, "all samples but ..." when most do), and a
+        field's `<field>_evidence` on the same line. A value longer than FACT_CHARS is cut and names the registry
+        file. Shown only; nothing reads these fields."""
+        names = list(self.samples) if samples is None else list(samples)
+        own = OWN_SAMPLE_FIELDS | ({self.time_axis['field']} if self.time_axis else set())
+        fields = list(dict.fromkeys(f for n in names for f in (self.samples[n] or {}) if f not in own))
+
+        def who(members):
+            if len(members) == len(names):
+                return 'all samples' if len(names) > 1 else members[0]
+            rest = [n for n in names if n not in members]
+            return f"all samples but {', '.join(rest)}" if len(rest) < len(members) else ', '.join(members)
+
+        def segment(field):
+            groups = {}
+            for n in names:
+                if field in (self.samples[n] or {}):
+                    text = fact_text(self.samples[n][field])
+                    if len(text) > FACT_CHARS:
+                        text = text[:FACT_CHARS] + f'… (whole in {self.path})'
+                    groups.setdefault(text, []).append(n)
+            return f'{field}: ' + '; '.join(f'{text} ({who(members)})' for text, members in groups.items())
+
+        return [segment(f) + (' | ' + segment(f + '_evidence') if f + '_evidence' in fields else '')
+                for f in fields if not (f.endswith('_evidence') and f.removesuffix('_evidence') in fields)]
+
     def groups(self, params):
         names = [params['reference_condition'], *params['conditions']]
         return {name: [s for s in self.members(name) if s not in params.get('exclude_samples', [])]
@@ -341,8 +449,7 @@ class Dataset:
         if type in ('sample', 'list[sample]'):
             return list(self.samples)
         if type in ('shared_bin_sizes', 'bin_size'):
-            sizes = [{r for rs in sample_resolutions(s).values() for r in rs} for s in self.samples.values()]
-            return sorted(set.intersection(*sizes))
+            return contract.shared_resolutions(self.samples.values())
         return []
 
     def select(self, spec, params, store):
@@ -365,6 +472,9 @@ class Dataset:
         if names is None:
             conds = selection.get('conditions', list(self.conditions))
             conds = [conds] if isinstance(conds, str) else conds
+            # a control the template allows to be absent (reference_condition: [condition, null], default null) and the
+            # call did not give selects nothing of its own: the other conditions are the whole selection
+            conds = [c for c in conds if c is not None]
             groups = params.get('confirmed_groups') or params.get('groups')
             names = list(dict.fromkeys(name for c in conds for name in (groups[c] if groups else self.members(c))))
         # A caller's grouping is the condition every verb reads: each member carries its group name.
@@ -391,8 +501,9 @@ class Dataset:
                 raise ValueError(f'none of the selected samples {chosen} registers a .hic (data registry files.hic); '
                                  + (f'samples that register a .hic: {registered}' if registered else f'no sample of dataset {self.name} registers a .hic'))
             return [self.hic(name, store, label.get(name)) for name in with_hic]
-        return [self.matrix(name, selection['bin_size'], store, label.get(name)) for name in dict.fromkeys(names)
-                if name not in excluded]
+        return [self.matrix(name, selection['bin_size'], store, label.get(name),
+                            **({'require_balance': False} if selection.get('require_balance') is False else {}))
+                for name in dict.fromkeys(names) if name not in excluded]
 
     def hic(self, name, store, condition=None):
         """A sample's registered .hic file (files.hic), read-only, for operators that run Juicer tools."""
@@ -403,7 +514,7 @@ class Dataset:
         declared['sample'] = name
         # Keep declared lineage for independent-unit analyses: a registered pool
         # must never masquerade as an additional biological replicate.
-        for field in ('members', 'source_samples', 'pooled', 'biological_replicate_status'):
+        for field in contract.IDENTITY_LINEAGE_FIELDS:
             if field in sample:
                 declared[field] = sample[field]
         if condition is not None:
@@ -413,8 +524,7 @@ class Dataset:
         # By content (sha256, size), not by path or mtime, as for matrices.
         oid = make_object_id('hic_file', content_hash, {'size': file['size']}, declared)
         facts = {k: {'value': v, 'source': 'declared'} for k, v in declared.items()}
-        facts.update(reference={'value': {'assembly': self.raw['assembly'], 'chroms': list(file['chromsizes'].items()),
-                                          'lengths': 'exact'}, 'source': 'data'},
+        facts.update(reference={'value': self.reference_value(file['chromsizes']), 'source': 'data'},
                      resolutions={'value': file['resolutions'], 'source': 'data'},
                      normalizations={'value': file['normalizations'], 'source': 'data'})
         identity = {'format': 1, 'object_id': oid, 'type': 'hic_file', 'content': {'hash': content_hash, 'files': [],
@@ -429,7 +539,7 @@ class Dataset:
         declared['sample'] = name
         # map_kind (merged | single) and merged_from come from the dataset's samples table: a merged map registered as
         # a sample is the unit measured, not a pool the engine made (members / pooled would mark that).
-        for field in ('members', 'source_samples', 'pooled', 'biological_replicate_status', 'map_kind', 'merged_from'):
+        for field in contract.LINEAGE_FIELDS:
             if field in sample:
                 declared[field] = sample[field]
         if condition is not None:
@@ -478,7 +588,7 @@ class Dataset:
             internal = f'juicer_dense:{bin_size}:{file["normalization"]}'
         oid = make_object_id('matrix', content_hash, {'internal': internal}, identity_content(declared))
         facts = {k: {'value': v, 'source': 'declared'} for k, v in declared.items()}
-        facts.update(reference={'value': {'assembly': self.raw['assembly'], 'chroms': list(sizes.items()), 'lengths': 'exact'}, 'source': 'data'},
+        facts.update(reference={'value': self.reference_value(sizes), 'source': 'data'},
                      binning={'value': {'bin_size': bin_size, 'digest': sha256_json([sizes, bin_size])}, 'source': 'data'},
                      weights={'value': {}, 'source': 'data'})
         identity = {'format': 1, 'object_id': oid, 'type': 'matrix', 'content': {'hash': content_hash, 'files': [], 'external': external},
@@ -486,7 +596,10 @@ class Dataset:
                     'label': {'origin': 'dataset', 'checks': None}}
         return store.register(identity)
 
-    def matrix(self, name, bin_size, store, condition=None):
+    def matrix(self, name, bin_size, store, condition=None, require_balance=True):
+        """A layer whose registered weights are all NaN (nan_weights) is selected as registered, and the compiler puts the
+        engine's rebalance step in front of every step that reads it (planner.converters.insert_triggered) without the
+        caller asking for it (D149). Raw matrix selections may use the layer regardless of weights."""
         sample = self.samples[name]
         kind = matrix_format(sample, bin_size)
         if kind in ('juicer_dense', 'hic'):
@@ -495,17 +608,10 @@ class Dataset:
         res = file['resolutions'].get(bin_size, file['resolutions'].get(str(bin_size)))
         if res is None:
             raise ValueError(f'{name} has no resolution {bin_size}')
-        if (name, int(bin_size)) in self.unbalanced:
+        if require_balance and (name, int(bin_size)) in self.unbalanced and not self.rebalanceable(name, int(bin_size)):
             raise UnbalancedLayer(self.unbalanced_text(name, int(bin_size)))
         # Each layer can carry its own file record; legacy mcool layers inherit the file.
-        # A single-resolution .cool registers its layer with a uri that names no group (`uri: <path>.cool`): it has no
-        # /resolutions/<size> inside, and cooler reads it at its root.
-        if 'internal' in res:
-            internal = res['internal']
-        elif res.get('uri') and '::' not in str(res['uri']) and str(res['uri']).endswith('.cool'):
-            internal = None
-        else:
-            internal = f'/resolutions/{bin_size}'
+        internal = readers.layer_group(res, bin_size, file)
         if 'path' in res:
             file = res
         content_hash = 'sha256:' + file['sha256'].removeprefix('sha256:')
@@ -513,7 +619,7 @@ class Dataset:
         declared['sample'] = name
         # Retain source lineage on cooler pointers as on .hic pointers, so a
         # registered pooled map cannot count as an independent sample.
-        for field in ('members', 'source_samples', 'pooled', 'biological_replicate_status'):
+        for field in contract.IDENTITY_LINEAGE_FIELDS:
             if field in sample:
                 declared[field] = sample[field]
         if condition is not None:
@@ -546,9 +652,10 @@ class Dataset:
                                    for role, f in content['features'].items()}
         oid = make_object_id('matrix', content_hash, {'internal': internal}, content)
         facts = {k: {'value': v, 'source': 'declared'} for k, v in declared.items()}
-        facts.update(reference={'value': {'assembly': self.raw['assembly'], 'chroms': list(res['chromsizes'].items()), 'lengths': 'exact'}, 'source': 'data'},
+        facts.update(reference={'value': self.reference_value(res['chromsizes']), 'source': 'data'},
                      binning={'value': {'bin_size': bin_size, 'digest': sha256_json([res['chromsizes'], bin_size])}, 'source': 'data'},
-                     weights={'value': {k: res.get('weight_attributes', {}).get(k, {}) for k in res.get('weight_columns', [])}, 'source': 'data'})
+                     weights={'value': {k: readers.clean_attributes(res.get('weight_attributes', {}).get(k))[0]   # JSON has no NaN
+                                       for k in res.get('weight_columns', [])}, 'source': 'data'})
         identity = {'format': 1, 'object_id': oid, 'type': 'matrix', 'content': {'hash': content_hash, 'files': [],
                     'external': {'path': file['path'], 'internal': internal, 'size': file['size'], 'mtime_ns': file['mtime_ns']}},
                     'facts': facts, 'unknown': {}, 'provenance': {'kind': 'dataset', 'dataset': self.name},
@@ -557,7 +664,7 @@ class Dataset:
 
     def external(self, name, store):
         from .importing import import_set
-        return import_set(name, self.external_sets[name], store, dataset=self.name, spelling=matrix_chroms(self),
+        return import_set(name, self.external_sets[name], store, dataset=self.name, spelling=contract.dataset_chroms(self),
                           assembly=self.raw.get('assembly'), candidates=getattr(self, 'assembly_check', None))
 
     def file_errors(self, ids, store):

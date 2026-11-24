@@ -2,7 +2,6 @@
 show against the conditions, registered alignment statistics in four report formats and the batch layout, the replicate pooling rule,
 per-chromosome consistency statistics, and external weights that keep the standard diagonal mask."""
 import itertools
-import math
 import shutil
 
 import cooler
@@ -14,7 +13,7 @@ import yaml
 
 from assets.operators._common import read_table, write_table
 from hicagent.schema import StepContext, StepInput
-from tests.helpers.library import ROOT, SET, SYNTH, SYNTH1, context as fresh, defaults as _defaults, operator_module, shipped
+from tests.helpers.library import ROOT, SYNTH, SYNTH1, context as fresh, defaults as _defaults, operator_module, shipped
 
 LAYERED = shipped()
 matrix_qc, batch_check = LAYERED.operators['matrix_qc'], LAYERED.operators['library_batch_check']
@@ -242,7 +241,7 @@ def agreement_of(tmp_path, values, bins=1):
     return status('sample', 'sample'), status('condition', 'condition')
 
 
-def test_the_pooling_rule_calls_an_outlier_only_when_a_replicate_is_farther_from_its_partner_than_from_another_condition_and_chromosomes_are_read_by_a_sign_test(tmp_path):
+def test_the_pooling_rule_calls_an_outlier_only_when_a_replicate_is_farther_from_its_partner_than_from_another_condition(tmp_path):
     conditions = {'C_R1': 'C', 'C_R2': 'C', 'T_R1': 'T', 'T_R2': 'T', 'W_R1': 'W'}
     base = {pair: 0.80 for pair in itertools.combinations(conditions, 2)}
     # replicate pairs equally alike; C_R1 and T_R1 closer to each other: neither an outlier, but not poolable outright (a symmetric label swap)
@@ -257,13 +256,7 @@ def test_the_pooling_rule_calls_an_outlier_only_when_a_replicate_is_farther_from
     _, groups = agreement_of(tmp_path / 'd', {'C1': ('C', 1.0), 'C2': ('C', 1.01), 'T1': ('T', 1.005), 'T2': ('T', 1.015), 'W1': ('W', 1.5), 'W2': ('W', 1.56)}, bins=2)
     assert groups == {'C': 'not_distinct', 'T': 'not_distinct', 'W': 'poolable'}            # unchanged by treatment: C and T interleave, W is apart
     assert agreement_of(tmp_path / 'e', {'C1': ('C', 1.0), 'C2': ('C', 1.2)})[1] == {'C': 'not_evaluable'}
-    # per-chromosome consistency: the two-sided sign test and per-chromosome tables that use each chromosome alone
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('science_under_test', SET / 'tools' / 'science.py')
-    science = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(science)
-    assert science.sign_test(6, 6) == 2 / 64 and science.sign_test(5, 5) == 2 / 32 and science.sign_test(0, 6) == science.sign_test(6, 6)
-    assert science.sign_test(10, 20) == 1.0 and math.isnan(science.sign_test(0, 0))
+    # per-chromosome tables that use each chromosome alone (the card's sign test went with the card arithmetic, S3-20)
     rows = [dict(sample='S', condition='C', region=chrom, distance_bp=d, n_total=100, n_valid=100, raw_sum=scale * 1000.0 / (1 + d / 10_000))
             for chrom, scale in (('19', 1.0), ('20', 2.0)) for d in range(0, 2_000_001, 10_000)]
     curve = pd.DataFrame(rows)

@@ -8,7 +8,7 @@ source: "docs/JUDGING.md:1-83 (freeze, rule version judging-decisions-stability/
 
 Rule version: `judging-decisions-stability/v1`. This page is the general rule for writing questions, judging deliveries and reviewing trajectories. Each question's frozen scientific criteria and each batch's protocol are kept on the evaluation side and refer to this version.
 
-Judging asks three things of every question, for each arm and each run, and reports them side by side. They are not merged into one weighted score.
+Judging asks three things of every question, for each arm and each run, and reports them side by side. How these become one overall score, and what must be reported beside it, is on [scoring.md](scoring.md) (2026-11-21); read that page first. It replaces the earlier rule that the aspects are never merged into one score.
 
 | Aspect | What is verified | What it does not license |
 | --- | --- | --- |

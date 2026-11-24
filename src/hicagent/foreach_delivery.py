@@ -67,6 +67,10 @@ def write_manifests(groups, located, destination, delivery, copied):
                     files.append(file)
             entries.append(dict(object_id=entry['object_id'], sample=entry['sample'], label=entry['label'],
                                 paths=paths, sha256=entry['sha256']))
+        if not files:
+            # Every table of this output was empty (recorded in not_produced): no file is delivered in its
+            # folder, so the folder gets no manifest either; a folder of records alone has nothing to describe.
+            continue
         name = (Path(group['base']) / 'manifest.json').as_posix()
         if delivery.write_json(destination / name, entries):
             copied[name] = dict(object_id=entries[0]['object_id'], sha256=sha256_file(destination / name),

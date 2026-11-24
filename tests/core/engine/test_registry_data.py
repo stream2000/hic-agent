@@ -16,7 +16,7 @@ from hicagent.importing import declare_sets
 from hicagent.library import load
 from hicagent.schema import make_object_id, sha256_file
 from hicagent.workspace.store import Store
-from tests.helpers.engine import env
+from tests.helpers.engine import env, shipped_rules
 
 
 from tests.helpers.library import SET as ASSETS  # the library tree: core + lab + the test set
@@ -150,7 +150,7 @@ def test_a_condition_of_only_pooled_maps_is_not_a_default_comparison_condition(t
     dataset = Dataset('toy', tmp_path)
     assert dataset.derived_only('C0_merged') and dataset.derived_only('C1_sum') and not dataset.derived_only('C0') and not dataset.derived_only('C1')
     spec = {'type': 'list[condition]', 'default_from': 'dataset.other_conditions'}
-    assert parameter_default(SimpleNamespace(), dataset, 'conditions', spec, {'reference_condition': 'C0'}) == (['C1'], 'data')
+    assert parameter_default(SimpleNamespace(rules=shipped_rules()), dataset, 'conditions', spec, {'reference_condition': 'C0'}) == (['C1'], 'data')
 
 
 # ---- registered files ------------------------------------------------------------------------------------------------------
@@ -203,7 +203,10 @@ def test_external_tables_keep_their_coordinates_columns_and_type_and_a_changed_s
     frame = pd.read_parquet(obj.path)
     assert list(frame) == list(columns) and frame.iloc[0].tolist() == ['chr1', 10, 20, 'chr1', 50, 60]
     assert pd.read_parquet(obj.path.with_name('annotations.parquet')).to_dict('list') == {'source_row': [0, 1], 'number collapsed': [2, 1], 'centroid1': [12.5, 2.5]}
-    assert obj.facts['cell'] == 'another cell' and obj.facts['reference'] == {'assembly': 'hg38'} and store.get(obj.object_id)['facts']['reference']['source'] == 'declared'
+    assert obj.facts['cell'] == 'another cell'
+    # the loop anchors give lower bounds of the lengths (the furthest start + 1), from the data
+    assert obj.facts['reference'] == {'assembly': 'hg38', 'chroms': [['chr1', 51], ['chrX', 21]], 'lengths': 'lower_bound',
+                                      'lengths_source': 'interval starts'}
     assert dataset.external('loops', store) == obj.object_id and not dataset.file_errors(ids, store)
     changed = deepcopy(dataset.external_sets['loops'])
     changed['options']['columns']['start1'] = 'x2'
@@ -351,8 +354,30 @@ def test_a_chromosome_that_did_not_converge_is_named_and_the_layer_stays_usable(
     assert only.startswith('EVERY CHROMOSOME THIS REQUEST READS')
     [mixed] = unconverged_notes(store, [matrix], chroms=['chr1', 'chr2'])
     assert not mixed.startswith('EVERY')
+    assert unconverged_notes(store, [matrix], chroms=['chr1']) == []
     converged = per_chromosome_registry(tmp_path / 'ok', [True, True]) if (tmp_path / 'ok').mkdir() is None else None
     assert unconverged_notes(Store(tmp_path / 'ok' / 'ws'), [converged.matrix('Control_1', 25000, Store(tmp_path / 'ok' / 'ws'))]) == []
+
+
+def test_weight_notes_follow_each_steps_resolved_chromosomes(env):
+    library, dataset, store, _ = env
+    for sample in ('c1', 'c2'):
+        store.add('mat-' + sample, 'matrix', sample, 'Control',
+                  reference={'chroms': [['chr1', 100000], ['chr2', 100000]]},
+                  weights={'weight': {'converged': [True, False]}})
+    library.operators['score'].spec['params']['chroms'] = {'type': 'list[string]'}
+    query = {
+        'name': 'scoped',
+        'parameters': {},
+        'inputs': {slot: {'type': 'matrix'} for slot in ('first', 'second')},
+        'steps': [{'id': slot + '_read', 'operator': 'score', 'in': [slot], 'params': {'chroms': [chrom]}}
+                  for slot, chrom in [('first', 'chr1'), ('second', 'chr2')]],
+        'outputs': {slot: {'type': 'track', 'from': slot + '_read'} for slot in ('first', 'second')},
+    }
+    plan = compile_query(library, dataset, store, query, provide={'first': ['mat-c1'], 'second': ['mat-c2']})
+    assert not plan['errors'], plan['errors']
+    [note] = plan['unconverged_notes']
+    assert 'c2' in note and 'chr2' in note and 'c1' not in note
 
 
 def scalar_registry(tmp_path, **attrs):
@@ -381,6 +406,61 @@ def test_nan_balancing_attributes_still_refuse_the_layer(tmp_path):
     assert dataset.unbalanced == {('Control_1', 25000): ['weight']}
     with pytest.raises(ValueError, match='cannot be used'):
         dataset.matrix('Control_1', 25000, Store(tmp_path / 'workspace'))
+
+
+def store_nan_registry(tmp_path, weights):
+    """A tiny mcool with two layers: 25 kb whose whole-genome balance did not converge (finite scale and var, as
+    cooler writes them) with the given weights, and 50 kb that converged."""
+    import cooler
+    import h5py
+    import numpy as np
+    path = tmp_path / 'tiny.mcool'
+    resolutions = {}
+    for size, converged in ((25000, False), (50000, True)):
+        n = 100000 // size
+        bins = pd.DataFrame({'chrom': ['chr1'] * n, 'start': [i * size for i in range(n)],
+                             'end': [(i + 1) * size for i in range(n)]})
+        pixels = pd.DataFrame({'bin1_id': list(range(n)), 'bin2_id': list(range(n)), 'count': [3] * n})
+        cooler.create_cooler(f'{path}::/resolutions/{size}', bins, pixels, mode='a')
+        with h5py.File(path, 'r+') as f:
+            column = f[f'resolutions/{size}/bins'].create_dataset(
+                'weight', data=np.asarray(weights if not converged else np.ones(n), float))
+            column.attrs.update(cis_only=False, converged=converged, scale=2.5, var=1e-3)
+        resolutions[size] = {'chromsizes': {'chr1': 100000}, 'weight_columns': ['weight'],
+                             'weight_attributes': {'weight': {'cis_only': False, 'converged': converged,
+                                                              'scale': 2.5, 'var': 1e-3}}}
+    sample = {'condition': 'Control', 'replicate': 1, 'files': {'mcool': {**file_record(path), 'resolutions': resolutions}}}
+    (tmp_path / 'toy.yaml').write_text(yaml.safe_dump({'assembly': 'hg38', 'samples': {'Control_1': sample}}))
+    return Dataset('toy', tmp_path)
+
+
+def test_unconverged_weights_stored_as_nan_are_selected_as_registered_and_the_compiler_rebalances_them(tmp_path):
+    # cooler --convergence-policy store_nan: converged false with finite attributes, every weight NaN (Q12,
+    # GSE163548 FLS_Unstim_420 10-100 kb); every step reading it failed at run time (cooltools "no track values",
+    # an all-NaN insulation track). The layer is no longer refused (D149): it is selected as registered, and the compiler
+    # puts rebalance_matrix in front of its readers (test_hic_conversion, test_ifull_b2) without rebalance_samples
+    dataset = store_nan_registry(tmp_path, [float('nan')] * 4)
+    store = Store(tmp_path / 'workspace')
+    assert dataset.unbalanced == {('Control_1', 25000): ['weight']} and dataset.rebalanceable('Control_1', 25000)
+    assert dataset.matrix('Control_1', 25000, store) and dataset.matrix('Control_1', 50000, store)
+    spec = {'select': {'samples': ['Control_1'], 'bin_size': 25000}}
+    assert len(dataset.select(spec, {}, store)) == 1
+    assert dataset.usable_sizes() == [50000]
+
+
+def test_a_layer_whose_balance_attributes_are_nan_is_not_rebalanced_by_default(tmp_path):
+    # NaN attributes (var NaN) say nothing about whether the counts were balanced: not the store_nan case, still refused
+    dataset = scalar_registry(tmp_path, converged=False, var=float('nan'))
+    assert dataset.unbalanced and not dataset.nan_weights
+    with pytest.raises(ValueError, match='did not converge|no finite|NaN'):
+        dataset.matrix('Control_1', 25000, Store(tmp_path / 'workspace'))
+
+
+def test_unconverged_weights_with_finite_values_stay_usable(tmp_path):
+    # D114: store_final keeps the final weights; a layer with any finite weight is not refused
+    dataset = store_nan_registry(tmp_path, [1.0, float('nan'), 2.0, 1.5])
+    assert not dataset.unbalanced
+    dataset.matrix('Control_1', 25000, Store(tmp_path / 'workspace'))
 
 
 def test_the_refusal_of_an_unusable_layer_names_the_parameter_the_request_selects_it_by(env, tmp_path, monkeypatch):

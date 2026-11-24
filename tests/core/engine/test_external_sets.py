@@ -1,6 +1,7 @@
 """C-CHECK-2 (declared files): a file the caller declares through `run` is imported by its adapter, identified by content
 (so a moved file reuses and a changed one recomputes), and every error of the declarations comes back together without
 importing anything."""
+import gzip
 import json
 
 import pandas as pd
@@ -99,6 +100,70 @@ def test_require_imports_only_the_rows_with_a_value_and_counts_the_rest(tmp_path
     assert default_type('nothing') is None and set(ADAPTERS) >= {'loop_bedpe', 'peak_bed', 'gene_bed', 'motif_bed'}
 
 
+def test_declared_gtf_preserves_strand_values_and_source_rows_while_converting_coordinates(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ws = external_set_workspace(tmp_path, type_='gene_set')
+    path = tmp_path / 'genes.gtf.gz'
+    with gzip.open(path, 'wt') as source:
+        source.write(
+            '1\tlab\tgene\t1\t10\t.\t+\t.\tgene_id "a.1"; gene_name "Alpha"; RPKM1 "1.5"; RPKM2 "NA";\n'
+            '1\tlab\ttranscript\t2\t10\t.\t+\t.\tgene_id "a.1";\n'
+            '1\tlab\tgene\t11\t20\t.\t-\t.\tgene_id "b.2"; gene_type "coding"; RPKM1 "0"; RPKM2 "2";\n'
+            '1\tlab\tgene\t21\t30\t.\t+\t.\tgene_id "c.3"; RPKM1 "";\n'
+        )
+    record = declaration(path, adapter='gene_gtf')
+    record.pop('type')
+    record['declare']['coordinate_system'] = '1-based closed'
+    record['options'] = {'attributes': ['RPKM1', 'RPKM2']}
+    result = run_file(ws, tmp_path, path, record)
+    assert result['status'] == 'completed', result
+    imported = result['external_sets'][0]
+    assert imported['rows_left_out'] == imported['rows_other_features'] == 1
+    assert imported['sha256'] == sha256_file(path)
+    payload = ws.store.resolve(imported['object_id']).path
+    table = pd.read_parquet(payload)
+    extra = pd.read_parquet(payload.with_name('annotations.parquet'))
+    assert table.to_dict('list') == {
+        'chrom': ['chr1'] * 3, 'start': [0, 10, 20], 'end': [10, 20, 30], 'source_chrom': ['1'] * 3,
+    }
+    assert extra[['name', 'strand', 'source_row']].to_dict('list') == {
+        'name': ['a.1', 'b.2', 'c.3'], 'strand': ['+', '-', '+'], 'source_row': [0, 2, 3],
+    }
+    assert extra.loc[0, 'gene_name'] == 'Alpha' and extra.loc[1, 'gene_type'] == 'coding'
+    assert extra.RPKM1.iloc[:2].tolist() == [1.5, 0.0] and pd.isna(extra.RPKM1.iloc[2])
+    assert extra.RPKM2.iloc[1] == 2.0 and extra.RPKM2.isna().tolist() == [True, False, True]
+    assert pd.api.types.is_float_dtype(extra.RPKM2)
+    assert set(imported['columns']) == set(table) | (set(extra) - {'source_row'})
+
+
+@pytest.mark.parametrize('options, directive', [({}, '##gff-version 3\n'), ({'format': 'gff3'}, '')])
+def test_gff3_import_decodes_attributes_and_rejects_duplicate_selected_keys(tmp_path, options, directive):
+    path = tmp_path / 'genes.gff3'
+    row = 'chr1\tsrc\tpseudogene\t7\t12\t.\t-\t.\tID=gene%3Ax;gene_name=Name%3Balias;TPM=1.5\n'
+    opts = {**options, 'feature': 'pseudogene', 'id_attribute': 'ID', 'attributes': ['TPM']}
+    path.write_text(directive + row + '##FASTA\n>chr1\nACGT\n')
+    _, table, side = plan_import(path, {}, opts, 'gene_gtf')
+    assert table.to_dict('records') == [{'chrom': 'chr1', 'start': 6, 'end': 12}]
+    assert side[['name', 'strand', 'gene_name', 'TPM']].to_dict('records') == [
+        {'name': 'gene:x', 'strand': '-', 'gene_name': 'Name;alias', 'TPM': 1.5}
+    ]
+    path.write_text(directive + row * 2)
+    with pytest.raises(ValueError, match='gene:x'):
+        plan_import(path, {}, opts, 'gene_gtf')
+
+
+
+def test_gtf_keeps_one_gene_id_on_two_chromosomes_and_counts_it(tmp_path):
+    """GENCODE v19 gives a pseudoautosomal gene one gene_id on chrX and chrY: one gene placed twice, both loci kept."""
+    path = tmp_path / 'par.gtf'
+    path.write_text('chrX\tg\tgene\t60001\t61000\t.\t+\t.\tgene_id "ENSG1.1";\n'
+                    'chrY\tg\tgene\t10001\t11000\t.\t+\t.\tgene_id "ENSG1.1";\n'
+                    'chrX\tg\tgene\t70001\t71000\t.\t-\t.\tgene_id "ENSG2.1";\n')
+    _, table, side = plan_import(path, {}, {}, 'gene_gtf')
+    assert table.chrom.tolist() == ['chrX', 'chrY', 'chrX'] and side.name.tolist() == ['ENSG1.1', 'ENSG1.1', 'ENSG2.1']
+    assert side.attrs['ids_on_several_chromosomes'] == 1
+
+
 def test_a_registered_loop_set_is_chosen_only_when_a_measure_reads_the_fixed_positions(tmp_path):
     """R4/R11 (11-19): with only each sample's own calls asked for, the registered loop set was filled in as the fixed
     positions, loaded and checked (185 loops nothing read). Now it is left out; a strength measure still takes it."""
@@ -129,3 +194,144 @@ def test_a_plan_that_still_needs_input_narrows_no_registered_set():
     """B review (11-19): a needs-input compose showed a registered peak set as [] (its plan has no steps to read it)."""
     from hicagent.compiler import sets_unread
     assert sets_unread({'needs': [{'input': 'peak_sets'}], 'steps': []}, None, None) == {}
+
+
+def test_preview_refuses_gtf_attribute_absent_from_gene_rows(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ws = external_set_workspace(tmp_path, type_='gene_set')
+    path = tmp_path / 'genes.gtf'
+    path.write_text(
+        'chr1\tlab\tgene\t1\t10\t.\t+\t.\tgene_id "a"; RPKM1 "2"; RPKM2 "4";\n'
+        'chr1\tlab\tgene\t11\t20\t.\t+\t.\tgene_id "b"; RPKM1 "0";\n'
+        'chr1\tlab\tgene\t21\t30\t.\t-\t.\tgene_id "c";\n'
+        'chr1\tlab\ttranscript\t1\t10\t.\t+\t.\tgene_id "a"; FPKM "8";\n'
+    )
+    record = declaration(path, 'gene_set', 'gene_gtf')
+    record['declare']['coordinate_system'] = '1-based closed'
+    record['options'] = {'attributes': ['FPKM']}
+    result = run_file(ws, tmp_path, path, record, plan_only=True)
+    assert result['status'] == 'needs_input', result
+    message = result['errors'][0]['what']
+    assert 'FPKM' in message and message.index('RPKM1') < message.index('RPKM2')
+    record['options']['attributes'] = ['RPKM1']
+    result = run_file(ws, tmp_path, path, record)
+    assert result['status'] == 'completed', result
+    payload = ws.store.resolve(result['external_sets'][0]['object_id']).path
+    values = pd.read_parquet(payload.with_name('annotations.parquet')).RPKM1
+    assert values.iloc[:2].tolist() == [2.0, 0.0] and pd.isna(values.iloc[2])
+
+
+def test_failed_batch_explains_why_the_selected_signal_was_held_back(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ws = external_set_workspace(tmp_path, type_='signal_track')
+    genes = tmp_path / 'genes.gtf'
+    genes.write_text('chr1\tlab\tgene\t1\t10\t.\t+\t.\tgene_id "a"; TPM "2";\n')
+    gene_set = declaration(genes, 'gene_set', 'gene_gtf')
+    gene_set['declare']['coordinate_system'] = '1-based closed'
+    gene_set['options'] = {'attributes': ['missing_attribute']}
+    signal = tmp_path / 'signal.bedGraph'
+    signal.write_text('chr1\t0\t10\t2\n')
+    signal_set = declaration(signal, 'signal_track', 'signal_bedgraph')
+    signal_set['declare'].update(coordinate_system='0-based-half-open', sample='Control_1',
+                                 signal_unit='count', signal_normalization='raw')
+    external_sets = {'track': signal_set, 'genes': gene_set}
+    call = dict(flow=tmp_path / 'flow.yaml', params={'sets': ['track']}, external_sets=external_sets, plan_only=True)
+
+    result = ws.run(**call)
+    assert result['status'] == 'needs_input', result
+    error, = result['errors']
+    assert error['where'] == 'external_sets.genes.path'
+    assert all(field in error['what'] for field in ('missing_attribute', 'TPM', 'options.attributes'))
+    # F1 item 5: the refused declaration refuses itself only; the signal set that was declared beside it is registered
+    assert "'track'" in error['then'] and 'Declare the files' not in str(error)
+    assert set(json.loads((ws.store.root / 'external_sets.json').read_text())) == {'track'}
+
+    gene_set['options']['attributes'] = ['TPM']
+    result = ws.run(**call)
+    assert result['status'] == 'completed', result
+    assert {entry['name'] for entry in result['external_sets']} == {'track', 'genes'}
+
+
+@pytest.mark.parametrize('column', ['name', 'score'])
+def test_bed_refuses_explicit_mapping_to_empty_annotation_column(tmp_path, column):
+    path = tmp_path / 'intervals.tsv'
+    path.write_text('chrom\tstart\tend\tlabel\tblank\nchr1\t0\t10\tC1\t\n')
+    options = {'columns': dict(chrom='chrom', start='start', end='end', **{column: 'blank'})}
+    with pytest.raises(ValueError, match="blank.*label"):
+        plan_import(path, {}, options, 'peak_bed')
+
+
+@pytest.mark.parametrize('line', ['chr1\t0\t10\n', 'chr1\t0\t10\tNA\n'])
+def test_bedgraph_refuses_when_no_row_has_a_signal_value(tmp_path, line):
+    path = tmp_path / 'track.bedGraph'
+    path.write_text(line)
+    with pytest.raises(ValueError, match="No row has.*options.columns.value"):
+        plan_import(path, {}, {}, 'signal_bedgraph')
+
+
+@pytest.mark.parametrize(('adapter', 'text', 'attributes'), [
+    ('gene_gtf', 'chrA\tlab\tgene\t1\t10\t.\t+\t.\tgene_id "a"; RPKM1 "2";\n', []),
+    ('gene_bed', 'chrom\tstart\tend\tname\tstrand\tRPKM1\nchrA\t0\t10\ta\t+\t2\n', []),
+])
+def test_expression_preview_refuses_a_missing_gene_value_column(tmp_path, adapter, text, attributes):
+    from tests.helpers.engine import toy_workspace
+    ws = toy_workspace(tmp_path)
+    path = tmp_path / 'genes.tsv'
+    path.write_text(text)
+    record = declaration(path, 'gene_set', adapter, assembly='synth1')
+    record['options'] = {'attributes': attributes} if attributes else {}
+    result = ws.compose(['expression_by_compartment'], params={'gene_table_sets': ['genes'], 'gene_value_column': 'FPKM'},
+                        external_sets={'genes': record}, plan_only=True)
+    assert result['status'] == 'needs_input', result
+    assert any(e['where'] == 'params.gene_value_column' and all(c in str(e) for c in ('FPKM', 'RPKM1'))
+               for e in result['errors'])
+
+
+def test_interval_class_preview_refuses_a_column_with_no_labels(tmp_path):
+    from tests.helpers.engine import toy_workspace
+    ws = toy_workspace(tmp_path)
+    path = tmp_path / 'classes.tsv'
+    path.write_text('chrom\tstart\tend\tlabels\tother\nchrA\t0\t10\t\tC1\n')
+    record = declaration(path, 'domain_set', 'peak_bed', assembly='synth1')
+    record['options'] = {'columns': dict(chrom='chrom', start='start', end='end', label='labels')}
+    # Bind the file directly to bin_signal so preview can check its selected labels.
+    flow = {'format': 1, 'name': 'class-labels', 'inputs': {
+        'intervals': {'type': 'domain_set', 'select': {'external_sets': ['classes']}}},
+        'steps': [{'id': 'bin', 'operator': 'bin_signal', 'in': {'intervals': 'intervals'}, 'params': {'interval_class_column': 'label'}}],
+        'outputs': {'bins': {'type': 'metric_table', 'from': 'bin.bins'}}}
+    result = ws.run(flow=flow, external_sets={'classes': record}, plan_only=True)
+    assert result['status'] == 'needs_input', result
+    assert any(all(c in str(e) for c in ('labels', 'other')) for e in result['errors'])
+
+
+def test_external_selection_refusal_names_same_call_and_reusable_matching_ids(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ws = external_set_workspace(tmp_path)
+    path = tmp_path / 'loops.bedpe'
+    path.write_text('chr1\t0\t10\tchr1\t40\t50\n')
+    first = run_file(ws, tmp_path, path)
+    oid = first['external_sets'][0]['object_id']
+    result = ws.run(flow=tmp_path / 'flow.yaml', params={'sets': ['missing']}, plan_only=True)
+    assert result['status'] == 'needs_input', result
+    hint = next(e['hint'] for e in result['errors'] if e.get('external_set') == 'missing')
+    assert 'same call' in hint and 'provide' in hint and oid in hint
+    rebound = ws.run(flow=tmp_path / 'flow.yaml', provide={'source': oid}, plan_only=True)
+    assert rebound['status'] == 'completed', rebound
+
+
+def test_class_comparison_preview_refuses_missing_values_in_an_imported_table(tmp_path):
+    from tests.helpers.engine import toy_workspace
+    ws = toy_workspace(tmp_path)
+    path = tmp_path / 'groups.tsv'
+    path.write_text('group\tobserved\nA\t1\nB\t2\n')
+    record = declaration(path, 'metric_table', 'processed_table', assembly='synth1')
+    record['options'] = {'header': True}
+    flow = {'format': 1, 'name': 'compare-imported-values', 'inputs': {
+        'table': {'type': 'metric_table', 'select': {'external_sets': ['groups']}}},
+        'steps': [{'id': 'compare', 'operator': 'class_comparison', 'in': {'table': 'table'},
+                   'params': {'value_column': 'unobserved', 'class_column': 'group'}}],
+        'outputs': {'results': {'type': 'metric_table', 'from': 'compare.comparison'}}}
+    result = ws.run(flow=flow, external_sets={'groups': record}, plan_only=True)
+    assert result['status'] == 'needs_input', result
+    assert any(e['where'].endswith('.value_column') and "No row has 'unobserved'" in e['what']
+               and "'observed'" in e['what'] for e in result['errors'])

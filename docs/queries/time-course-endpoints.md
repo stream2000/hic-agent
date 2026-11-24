@@ -101,7 +101,7 @@ result:
 | `view` | the assembly's preferred view | `arms` or `chrom` |
 | `saddle_groups`, `corner_bins` | 50, 10 | no domain standard exists; strength changes with them, so compare only within one setting |
 | `compartment_method` | `cooltools` | `custardpy_juicer` runs CustardPy's PC1 on each sample's `.hic` (whole chromosomes, so `view` must be `chrom`); samples without a `.hic`, equal-depth draws, halves and the pooled control are reported unavailable under it |
-| `compartment_axis` | `E1` | `gc` takes the eigenvector most correlated with GC in each region |
+| `compartment_axis` | `e1_unless_off_axis` | E1 is the first eigenvector, unless its absolute Spearman ρ with the orientation track is below 0.1 and another vector beats it by 0.1 (the switch is named). `gc` selects the vector with the largest absolute ρ whatever its size; `E1` never switches. CustardPy’s Juicer route uses PC1 |
 | `boundary_bin_size` | dataset value, else the shared resolution closest to 25 kb | |
 | `windows` | 200 kb and 500 kb | one analysis per window |
 | `threshold` | `Li` | rule for calling boundaries (Li, Otsu or a number) |
@@ -114,8 +114,8 @@ result:
 | `measures` | all | name measures to compute only those and what they need |
 | `registered_sample_loops` | on when every selected sample has registered loop calls | `[]` calls loops on every sample with cooltools dots instead |
 
-The same-depth seeds are not a parameter of the call. The plan sets them by the depth rule (below); a call may
-only give `[]` to leave same depth out.
+Set `depth_seeds` or a family's seeds parameter to `[]` to keep full depth, or `[0, 1, 2]`
+to request the draws.
 
 ## Outputs and verdict rules
 
@@ -164,13 +164,11 @@ mean is positive):
 
 ### Depth
 
-Counts of loops and boundaries and the saddle strength follow sequencing depth; the P(s) slope of the balanced
-curve and the strength of fixed loops mostly do not (`depth_rule` in the query). The plan computes a family at
-equal depth, with seeds 0, 1 and 2, only when a measure declared depth-sensitive compares samples whose depth
-ratio is larger than the depth ratio between the control's own replicates; otherwise differences in depth are
-already inside the ruler and the main number reads full depth (`src/hicagent/depth_rule.py`). Each delivered
-number says which branch it reads. When seeds disagree the verdict is `uncertain`. Seeds are not biological
-replicates.
+Loop counts, boundary counts and saddle strength follow the [shared depth rule](index.md#how-the-queries-share-their-rules).
+A time-course step with one sample per condition uses the control's replicate pairs as its depth baseline when
+available. If the comparison has a measured depth gap and no replicate baseline, equal-depth draws run by default.
+The card names the branch it reads. Seeds measure variation between draws of the same samples. When seeds disagree,
+the verdict is `uncertain`.
 
 ### Delivered tables
 
@@ -192,9 +190,8 @@ Checks run before results are used (assets in `assets/sets/core/checks`):
   the group.
 - `rebalance_like`: pooled and downsampled maps are rebalanced with the parameters recorded on the original
   weight column.
-- `pc1_orientation`: E1 correlates positively with GC in every region and not less strongly than E2. If E2
-  is the GC axis, the run stops after the compartment call; give `compartment_axis: gc` to use the best-correlated
-  eigenvector per region, or accept the check and the regions are named at the top of the answer.
+- `pc1_orientation` reports Spearman ρ with the orientation track, the chosen axis and the weakest region.
+  The computed regions remain available.
 - `expected_matches` and `loop_expected_matches`: the expected table used by the saddle and by loop calling
   was computed from the matrix, weight column, view and diagonal mask in use.
 - `bins_consistent`, `reference_consistent`: inputs share a resolution and an assembly.

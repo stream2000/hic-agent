@@ -72,8 +72,11 @@ def mcool_record(path):
 | `samples.<name>.files.features` | Optional annotation files the dataset brings, by role (`tad`, `loop`), each a file record; registered calls are used where a measure can read them. |
 | `samples.<name>.alignment_stats` | Optional mapping and pairing reports (pairtools stats, Juicer `inter.txt`, HiC-Pro `.mpairstat`, CustardPy `mapping_stats.txt`), as a file record or a list. |
 | `samples.<name>.batch` | Optional sequencing or library batch, one value or a list. |
+| `samples.<name>.cohort` | Optional: the cohort, patient group or sequencing study a sample belongs to (one value, text or number). A comparison whose samples show two or more cohorts is tested within each cohort and the cohorts are combined (a stratified test), and the summary also gives one row per cohort; a sample without one is its own stratum and the row says so. |
 | `samples.<name>.perturbation_target`, `perturbation_agent` | Optional: what was perturbed (gene symbols, `[none]` for a control) and with what; `perturbation_target_evidence` records where it comes from. |
 | `samples.<name>.<time field>`, top-level `time_axis` | Optional time axis: `time_axis: {field: treatment_duration_hours, unit: h}` names the sample field that holds each sample's time. Only samples with a value lie on the axis. |
+| top-level `series` | Optional: how the registry's time courses were made. `series: {by: <sample field>, time: <sample field>, source: <the GSE/GSM records or the Methods section>}`. Samples that share a `by` value and have two or more different `time` values form one series; the conditions of a series, in time order, are what a `series` target of a part binds. Every sample of a group that has any time must have one. States how the data were made only; it carries no analysis or result. |
+| `contig_base` | Optional: `{<contig>: <assembly chromosome>}` for contigs of the matrices that lie on an assembly chromosome's coordinates, as the haplotype contigs of an allele-resolved map do (`{chrXmat: chrX, chrXpat: chrX}`). Every step that reads an assembly track (GC, arms, chromosome sizes) reads the base chromosome's rows for the contig, relabelled to its name. Declared, not guessed from a suffix (pipelines spell homologs mat/pat, _A/_B, .1/.2). The compile refuses a contig whose registered length differs from its base's in the assembly table, naming both. Without it such a contig is analysed as the matrices have it, with no assembly track. |
 | `conditions.<name>` | `aliases` used in requests, and optionally `members` (which may overlap other groups). Without `conditions`, each sample's `condition` is used without aliases. |
 | `defaults` | Defaults for template parameters, by name: `reference_condition`, `bin_size`, `exclude_samples`, `chroms`, …; `accept: [<check>]` accepts a check for this dataset. A caller's value always wins, and the plan says where each value came from. |
 | `external_sets.<name>` | Preregistered external files (peaks, sites, tracks); the declaration format is on `describe(names=["external_sets"])`. |
@@ -87,9 +90,15 @@ def mcool_record(path):
   cooltools reads them, and the plan and run say which sample, bin size and chromosomes did not converge.
 - A NaN scalar attribute (`scale`, `var`): the layer is refused with the bin sizes that work. A NaN inside a
   per-chromosome list is a chromosome with too few valid bins (chrY of a female line) and is not a refusal.
-- Known limitation: a weight column balanced with `--convergence-policy store_nan` looks converged in its attributes;
-  its NaN weights show up at run time as empty results. The registry does not read matrix bytes, so this is not
-  checked; a run-time check is built when a real file hits it.
+- `converged: false` for the whole genome and every weight NaN (`--convergence-policy store_nan` stores NaN weights
+  with finite `scale` and `var`; GSE163548 FLS_Unstim_420 at 10–100 kb): the layer is refused with the bin sizes that
+  work, as for NaN attributes. Only for a layer whose scalar `converged` is false does the engine read that weight
+  column, once per file version, to tell it from store_final. The counts are intact, so a call may name the sample in
+  `rebalance_samples` (default `[]`: the refusal): the plan then puts one `rebalance_matrix` step (cooler balance
+  defaults, final weights kept as store_final does) in front of every step that reads that layer, the readers take the
+  rebalanced copy (the swap the .hic conversion uses), and the plan and run say which layer was rebalanced and
+  whether it converged. The registered file is not changed. A per-chromosome (`--cis-only`) store_nan is not checked
+  yet: no real file has shown one.
 
 A matrix is made from the first format that has the asked resolution, in the order mcool, juicer_dense, hic. Every
 file the engine reads must have its `sha256`. At compile the engine compares each used file's size and modification
@@ -102,4 +111,6 @@ one NFS file has another device number on each host. Otherwise the file is hashe
 file of 1 MiB or more is kept in the user cache by its full stat key, so each machine hashes it once). Records without
 `ctime_ns`/`ino` keep working; registering again fills them. Stat the file when its `sha256` is taken, so the two
 describe the same version. Other fields (where the data came from, how the
-files were made) are records for people; the engine does not read them.
+files were made) are records for people; the engine does not read them. find and describe(names=[condition]) show
+them as written ("Other registered facts": one line per field, a value shared by several samples once with the
+samples it applies to, `<field>_evidence` beside its field, a value over 300 characters cut with the registry file named).

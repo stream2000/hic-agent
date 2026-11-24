@@ -15,6 +15,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import pytest
+
 # Settings read by hicagent_config.Config, and model credentials no test may use; cleared unless HICAGENT_TEST_KEEP_ENV=1.
 CLEARED = ('HICAGENT_CONFIG', 'HICAGENT_HOME', 'HICAGENT_REGISTRY', 'HICAGENT_REFERENCES', 'HICAGENT_IMAGES',
            'HICAGENT_RUNS', 'HICAGENT_WORKSPACES', 'HICAGENT_SCRATCH', 'HICAGENT_CACHE', 'HICAGENT_ASSETS', 'HICAGENT_ASSET_SETS',
@@ -53,3 +55,16 @@ def pytest_configure(config):
 def pytest_unconfigure(config):
     if _private is not None:
         shutil.rmtree(_private, ignore_errors=True)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(config, items):
+    yield
+    if not config.getoption('loadgroup', False):
+        return
+    # xdist 3.8 appends group suffixes to _nodeid. Pytest 9.2 reads nodeid
+    # from the structured id, so copy the suffix before xdist sends the list.
+    for item in items:
+        grouped_nodeid = getattr(item, '_nodeid', '')
+        if grouped_nodeid.startswith(item.nodeid + '@'):
+            item._id = type(item.id).parse(grouped_nodeid)

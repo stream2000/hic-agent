@@ -4,6 +4,8 @@ million on the chromosome, and .hic replicates are not merged (said, not compute
 import cooler
 import numpy as np
 import pandas as pd
+import pytest
+from matplotlib.colors import LogNorm, Normalize
 
 from hicagent.schema import StepContext, StepInput
 
@@ -11,6 +13,7 @@ from tests.core.library.test_region_matrix import operator_module
 
 maps_op = operator_module('condition_region_maps')
 plot_op = operator_module('plot_region_map')
+plotting = operator_module('_plotting')
 
 
 def make_cool(path, seed, scale=200):
@@ -87,6 +90,159 @@ def test_hic_replicates_are_not_merged_and_have_no_ratio(tmp_path):
     assert result.facts['pixels']['normalization'] == 'SCALE' and result.facts['pixels']['source_format'] == 'hic'
     # the plot reads the same pixel table, whichever format it came from
     ctx = StepContext(tmp_path / 'plot', tmp_path / 'ptmp', 1, {})
-    fig = plot_op.run(ctx, {'pixels': [StepInput('px', 'metric_table', result.files['pixels'], None, {})], 'ratios': []},
-                      {'values': 'observed', 'ratio_limit': 1.0, 'name': 'm', 'formats': ['png']})
-    assert (tmp_path / 'plot/result/plots/m.png').exists() and fig.stats['panels'] == 3
+    params = {'values': 'observed', 'ratio_limit': 1.0, 'name': 'm', 'formats': ['png', 'pdf']}
+    fig = plot_op.run(ctx, {'pixels': [StepInput('px', 'metric_table', result.files['pixels'], None, {})]}, params)
+    trunk = _trunk_plot(StepContext(tmp_path / 'old', tmp_path / 'old-tmp', 1, {}),
+                        pixels, pd.DataFrame(), params)
+    _assert_plot_bytes(fig, trunk)
+    assert fig.stats['panels'] == 3
+
+
+def _trunk_grid(part):
+    """Dense matrix (rows: first region bins, columns: second region bins) from a pixel table; symmetric for one region."""
+    rows = np.sort(part.start1.unique())
+    cols = np.sort(part.start2.unique())
+    same = part.chrom1.iloc[0] == part.chrom2.iloc[0] and len(np.intersect1d(rows, cols)) > 0
+    if same:
+        rows = cols = np.union1d(rows, cols)
+    step = int((part.end1 - part.start1).max())
+    rows = np.arange(rows.min(), rows.max() + step, step)
+    cols = np.arange(cols.min(), cols.max() + step, step)
+    mat = np.full((len(rows), len(cols)), np.nan)
+    i = ((part.start1.to_numpy() - rows[0]) // step).astype(int)
+    j = ((part.start2.to_numpy() - cols[0]) // step).astype(int)
+    mat[i, j] = part.value.to_numpy(dtype=float)
+    if same:
+        lower = np.isnan(mat) & ~np.isnan(mat.T)
+        mat[lower] = mat.T[lower]
+    return mat, rows, cols, step
+
+
+def _trunk_panels(frame):
+    keys = [k for k in ['branch', 'depth_seed', 'condition', 'sample'] if k in frame]
+    return keys, list(frame.groupby(keys, sort=False, dropna=False)) if keys else [((), frame)]
+
+
+def _trunk_draw(ax, part, cmap, norm, title):
+    mat, rows, cols, step = _trunk_grid(part)
+    cmap = cmap.copy()
+    cmap.set_bad('#cccccc')
+    im = ax.imshow(mat, cmap=cmap, norm=norm, interpolation='nearest',
+                   extent=(cols[0], cols[-1] + step, rows[-1] + step, rows[0]))
+    plotting.mb_ticks(ax, cols[0], cols[-1] + step, 'x', n=4)
+    plotting.mb_ticks(ax, rows[0], rows[-1] + step, 'y', n=4)
+    ax.set_title(title, fontsize=8)
+    return im
+
+
+def _trunk_plot(ctx, pixels, ratios, params):
+    """The eager rendering and evidence path before streaming."""
+    oe = params['values'] == 'oe'
+    pearson = params['values'] == 'pearson'
+    panels = []
+    if not pixels.empty:
+        keys, parts = _trunk_panels(pixels)
+        values = pixels.value.to_numpy(dtype=float)
+        if oe:
+            norm = LogNorm(0.2, 5.0)
+        elif pearson:
+            norm = Normalize(-1.0, 1.0)
+        else:
+            positive = values[np.isfinite(values) & (values > 0)]
+            norm = LogNorm(positive.min(), positive.max())
+        for key, part in parts:
+            label = ' '.join(plotting.show(v) for v in (key if isinstance(key, tuple) else (key,)) if plotting.show(v))
+            panels.append((part, plotting.SIGNED if pearson else plotting.CONTACTS, norm, label))
+    if not ratios.empty:
+        limit = float(params['ratio_limit'])
+        norm_r = Normalize(-limit, limit)
+        keys, parts = _trunk_panels(ratios)
+        for key, part in parts:
+            k = dict(zip(keys, key if isinstance(key, tuple) else (key,)))
+            ref = part.reference_condition.iloc[0] if 'reference_condition' in part else ''
+            label = f"log2 {k.get('condition', '')} / {ref} ({k.get('branch', '')})"
+            panels.append((part, plotting.SIGNED, norm_r, label))
+    cols = min(len(panels), 3)
+    nrows = -(-len(panels) // cols)
+    fig, axes = plotting.plt.subplots(nrows, cols, figsize=(3.6 * cols, 3.4 * nrows), squeeze=False)
+    for ax in axes.ravel()[len(panels):]:
+        ax.set_axis_off()
+    last = {}
+    for ax, (part, cmap, norm, label) in zip(axes.ravel(), panels):
+        last[cmap.name] = (_trunk_draw(ax, part, cmap, norm, label), ax)
+    for name, (im, ax) in last.items():
+        bar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+        bar.set_label('Pearson r' if pearson and name == plotting.SIGNED.name else
+                      ('log2 ratio' if name == plotting.SIGNED.name else ('O/E' if oe else 'contacts')), fontsize=7)
+    region = pixels if not pixels.empty else ratios
+    fig.suptitle(f"{params.get('region') or ''} {params.get('region2') or ''} at "
+                 f"{int((region.end1 - region.start1).max())} bp".strip(), fontsize=9)
+    plotting.caption(fig, 'Maps share one colour scale; grey = no balancing weight or no contacts. Ratio maps: log2((a+p)/(b+p)) '
+            f'on a fixed symmetric scale ±{params["ratio_limit"]}.' if not ratios.empty else
+            'Maps share one colour scale; grey = no balancing weight or no contacts.')
+    data = pd.concat([pixels.assign(layer='map'), ratios.assign(layer='ratio')], ignore_index=True)
+    return plotting.figure(ctx, params.get('name') or 'region_map', fig, data, params['formats'],
+                           facts={'region': params.get('region'), 'region2': params.get('region2')},
+                           stats={'panels': len(panels)})
+
+
+def _assert_plot_bytes(actual, trunk):
+    for suffix in ('.png', '.pdf', '.tsv'):
+        actual_path = actual.files['figure'].with_suffix(suffix)
+        trunk_path = trunk.files['figure'].with_suffix(suffix)
+        assert actual_path.read_bytes() == trunk_path.read_bytes(), suffix
+
+
+@pytest.mark.parametrize('second_chrom', ['chr1', 'chr2'], ids=['intra-region', 'region-pair'])
+def test_plot_streams_the_same_evidence_and_draws_the_same_figure(tmp_path, monkeypatch, second_chrom):
+    monkeypatch.setattr(plot_op, 'BATCH_ROWS', 2)
+    starts = dict(start1=[10000, 0, 10000, 20000, 0], start2=[0, 10000, 10000, 20000, 20000])
+    pixels = pd.DataFrame(dict(chrom1='chr1', **starts, chrom2=second_chrom))
+    pixels.insert(2, 'end1', pixels.start1 + 10000)
+    pixels['end2'] = pixels.start2 + 10000
+
+    first = pixels.assign(value=[1.0, np.nan, 3.7, 5.0, 6.0], branch='main', sample='first', condition='control')
+    first['set_id'] = 'sample-set'
+    second = pixels.assign(value=[7.0, 5.0, np.nan, 4.3, 0.0])
+    ratios = pixels.assign(value=[0.125, np.nan, -0.99, 0.0, np.nan], value_a=second.value, value_b=first.value,
+                           branch='depth', depth_seed=0, reference_condition='control')
+    first_path, second_path, ratio_path = tmp_path / 'a.parquet', tmp_path / 'b.tsv', tmp_path / 'ratio.parquet'
+    first.to_parquet(first_path, index=False, row_group_size=2)
+    second.to_csv(second_path, sep='\t', index=False)
+    ratios.to_parquet(ratio_path, index=False, row_group_size=2)
+    labels = {'sample': 'second', 'condition': 'treated'}
+    inputs = {'pixels': [StepInput('a', 'metric_table', first_path, None, {}),
+                         StepInput('b', 'metric_table', second_path, None, labels)],
+              'ratios': [StepInput('ratio', 'metric_table', ratio_path, None, labels)]}
+    params = {'values': 'observed', 'ratio_limit': 1.0, 'region': 'chr1', 'region2': second_chrom,
+              'name': 'map', 'formats': ['png', 'pdf']}
+    old_pixels = pd.concat([pd.read_parquet(first_path), pd.read_csv(second_path, sep='\t', float_precision='round_trip',
+                                                                    dtype={'chrom1': str, 'chrom2': str}).assign(**labels)],
+                           ignore_index=True)
+    old_ratios = pd.read_parquet(ratio_path).assign(**labels)
+    expected = pd.concat([old_pixels.assign(layer='map'), old_ratios.assign(layer='ratio')], ignore_index=True)
+
+    actual = plot_op.run(StepContext(tmp_path / 'plot', tmp_path / 'temp', 1, {}), inputs, params)
+    trunk = _trunk_plot(StepContext(tmp_path / 'old', tmp_path / 'old-tmp', 1, {}), old_pixels, old_ratios, params)
+    # Parquet represents a missing object cell as None when read back.
+    expected = expected.where(expected.notna(), None)
+    actual_data = pd.read_parquet(actual.files['figure'])
+    pd.testing.assert_frame_equal(actual_data, expected, check_exact=True)
+    pd.testing.assert_frame_equal(actual_data, pd.read_parquet(trunk.files['figure']), check_exact=True)
+    _assert_plot_bytes(actual, trunk)
+    assert actual.stats['panels'] == 3
+
+
+def test_plot_legend_accounts_for_sparse_zero_contacts_and_masked_bins(tmp_path, monkeypatch):
+    captions = []
+    monkeypatch.setattr(plot_op, 'caption', lambda fig, text: captions.append(text))
+    pixels = tmp_path / 'pixels.tsv'
+    pixels.write_text('chrom1\tstart1\tend1\tchrom2\tstart2\tend2\tvalue\n'
+                      'chr1\t0\t10\tchr1\t0\t10\t1\n'
+                      'chr1\t10\t20\tchr1\t10\t20\t\n'
+                      'chr1\t20\t30\tchr1\t20\t30\t2\n')
+    ctx = StepContext(tmp_path / 'plot-sparse', tmp_path / 'scratch', 1, {})
+    plot_op.run(ctx, {'pixels': [StepInput('p', 'metric_table', pixels, None, {})]},
+                {'values': 'observed', 'ratio_limit': 1.0, 'name': 'map', 'formats': ['png']})
+    assert len(captions) == 1
+    assert 'no contacts' in captions[0] and 'no balanc' in captions[0]

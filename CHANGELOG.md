@@ -4,12 +4,173 @@
 
 ### Measures
 
+- New measure `insulation_differential` (J, general): where along the genome insulation changed between conditions with
+  replicates. Every bin of the insulation tracks is tested per condition against the control on the replicates' own
+  insulation depth (-log2 insulation score): a Welch t-test, or a paired t-test when the registry's paired control (or
+  batch) pairs every sample, then Benjamini-Hochberg over all tested bins of the comparison (genome-wide). It reports the
+  count of positions at q below `fdr` (default 0.05), their split into stronger and weaker, and how many are a control
+  boundary; the position table has delta, t, df, p, q, n per side and the reason a bin was not tested. Fewer than two
+  replicates (two pairs when paired) is a row with `n` / `min_n` / `not_evaluable`, not a crash. It runs beside the
+  boundary family and gives no verdict; `boundary_per_boundary_change` is unchanged and joins by `control_boundary_id`.
+  The source and its limits (no published method states this test for insulation scores; the plain per-feature test of
+  limma without variance moderation) are in the measure. A class check lists every track type of the library with its
+  per-position differential reading or the reason it has none.
+
+### Compartments
+
+- The compartment axis default no longer takes a noise axis (lane AXIS). `compartment_axis` is now `e1_unless_off_axis`: E1 is the
+  first eigenvector in cooltools order (cooltools 0.7.0 `sort_metric=None`), unless its absolute Spearman ρ with the orientation
+  track is below `axis_floor` (0.1, the library's PC1 floor) and another vector beats it by `axis_margin` (0.1); the switch is
+  named ("axis E2 taken: E1 |rho| 0.021 < floor 0.1"). Before, `gc` took the largest absolute ρ among E1–E3 whatever its size, so a
+  weak track (pig gene density, |ρ| 0.2–0.37) moved the axis off E1 on chromosomes where E1 was the compartment (Q01: fetal chr2, 7,
+  9, 18; E70→6M switching 12.0 % → 15.2 %, 147 of 196 fetal A→B genes). `gc` and `E1` stay as named options. The orientation
+  table reports the vectors by eigenvalue rank (`abs_rho_e1..3`), the rank taken (`chosen_index`), `strongest_index`, `axis_reason`
+  and `axis_note`; `axis_index`, `r_e1_gc`, `r_e2_gc`, `r_e1_gene_density` and `r_e2_gene_density` are removed (they held the chosen
+  axis and the other axis, not E1 and E2). A library lint (`test_weak_choice_lint.py`) reviews every pick of the largest of several
+  scores in the operators.
+- One E1 recipe for every input format (N4, NL-4 option ii). `compartment_method` and `reference_e1_method` are plain
+  defaults, `cooltools`, instead of rules that followed the matrix format (`dataset.matrix_format_choice`, `reference_e1_method`):
+  a `.hic` is converted to a cooler first, carrying the file's stored vector (lane G), and cooltools reads it as it reads a
+  cooler. Before, a `.hic`-only selection ran CustardPy's PC1 (the first PC only) and a cooler the best of three eigenvectors
+  by absolute Spearman correlation with the phasing track, so the same E1 question had two answers by file format (Q13's own
+  reading: 0.77 on the `.hic` main branch against 3.40 on the equal-depth cooler draws). `custardpy_juicer` stays as a named
+  choice with its own id (`e1_recipe=juicer_pc1`) and the measures' limits under it. The rule `reference_e1_method` and the
+  engine input `reference_matrix_formats` that only it read are removed. A library lint
+  (`test_one_recipe_per_format_lint.py`) fails when a recipe parameter takes its default from the matrix format.
+
+### Pages
+
+- A measure's describe page and the not-runnable page say how each file a caller gives is matched to the Hi-C maps
+  (`inputs_matched`): by its declared condition (and assembly), by its declared sample, or applied to every sample, derived
+  from the measure's compiled flow (`input_matching.py`: the step where the file meets the maps, its `match`, the operator's
+  `match_condition`) and never written by hand. Pilot Q12: four of five answers dropped the expression part on the premise
+  that only one culture was shared with the Hi-C cultures, though the gene tables are matched by condition.
+- A measure YAML may carry `applies: {when, not_needed}`, shown on its describe page as given. A core test
+  (`test_inputs_matched.py`) requires every measure that reads a caller's file or names a sample sheet column to have the
+  derived lines or an `applies`, and every file parameter to derive to a known binding.
+- The same `applies` may sit once on a vocabulary input (`vocabulary/inputs/<slot>.yaml`), for a class of file that every
+  measure reading it handles alike (the subcompartment reference partition is read by position, not matched by sample).
+  The measure page shows it for each measure that reads the input, the lint counts it, and a measure's own `applies`
+  overrides it.
+
+### Reproducibility
+
+- Byte-identical products for every run that balances a cooler. `hic_to_cooler` now balances with an ordered parallel
+  map (`balance_ordered.py`: `cooler.balance_cooler` with the command's defaults and `Pool.imap`), so the weights are the
+  same bits on every run and at any number of cores; `cooler balance -p N` summed the chunk marginals in completion order
+  and differed in the last bits (up to 1.6e-15 relative) from run to run. The operator version moves, so old reuse keys
+  and object ids of converted coolers move once.
+- The object id of a cooler or mcool output hashes a canonical digest of the file's content (every group, dataset and
+  attribute) instead of its bytes, leaving out the `creation-date` attribute and the HDF5 object-header times the writers
+  stamp. Other outputs still hash their bytes. Identity records keep the byte hash of each file and add a `content` field
+  for a digested one; ids of existing cooler outputs differ from before.
+
+### Operators
+
+- subcompartment_mapping (new): one row per class of a subcompartment partition: its side, A or B, from the class's mean E1 and the Spearman
+  correlation of E1 with its membership (blank when they disagree or there is no E1 track), and, only when a reference partition is registered for
+  the assembly (an external set declared with the role `subcompartment_reference`), the name of the greatest Jaccard overlap of bases with the score
+  and the runner-up. `class_segments` carries the mapped name; interval_class_enrichment reads it, so its classes are named where a reference is
+  registered and are the same C labels otherwise. trans_gaussian_hmm: the fits table gets a `reported` column (the fit that stands for its k).
+- The subcompartment model-selection sweep (AIC and BIC at k = 2 to 14, one restart each besides the requested k) is on by default: it adds about
+  1.5 times the wall time of the five-state step on one genome-wide map. `subcompartment_model_sweep=[]` leaves it out. The five-state states do not change.
+- Planner rule `external_sets.role:<role>`: the registered external sets declared with that role for the dataset's assembly.
+
+- site_stripe_profile: the profiles table gets a reach per sample and direction, `reach_bp` (the first distance after the
+  profile's peak where a centred running mean of O/E falls to a declared level) and `reach_flag` (`reached`,
+  `censored` for a profile that never falls, with the last supported distance as a lower bound, `not_above_level`,
+  `no_finite_profile`; the last two give no distance). The level (`site_reach_level`, default 1.0) and the window
+  (`site_reach_window_bins`, default 5) are declared runtime parameters, named in the plan record and on the card. The
+  operator version moves, so its reuse keys move once; the profile values and every other table are unchanged.
+  site_stripe_difference leaves the two new columns out of its table.
+- site_pair_contacts and adjacent_domain_contacts: a `pooling` axis in `readings:`. site_pair_contacts judges the equal-weight
+  centre O/E (center_oe_over_shifted_control) beside the pooled coolpup.py enrichment, by the same replicate rule: one more
+  pair table and one more `pair_contrast` verdict (`site_pair_contacts_equal_weight`); the pooled reading stays the
+  default. adjacent_domain_contacts keeps its equal-block mean as the default and gets the pooled reading (every finite
+  pixel of every block once) beside it, from the new operator `pooled_feature_mean` (the per-block values weighted by
+  their valid pixels) and the verdict `adjacent_domain_contacts_pooled`. Only new steps and new rows: no old table, step
+  or reuse key moves.
+
+- boundary_insulation_change, held-out boundaries (S3-10): a new operator `held_out_boundary_depth` reads the insulation
+  depth of every sample at boundaries called in another sample, so that no sample is measured where it took part in
+  calling (a boundary is strongest in the map it was selected in). A reference sample's callers are the other samples of
+  the reference condition and, with a registry `series:` fact, the samples of other series at the same time (their maps
+  are read by their own insulation and call_boundaries steps, as measured nowhere); with neither, the boundaries stay
+  self-called and the row carries `self_called_boundaries`. New readings axis `boundary_source` (kind sensitivity,
+  `computed: beside`), concept `boundary_sources` (default `[self_called, held_out]`: the self-call primary and the held-out
+  companion beside), plan rules `dataset.held_out_callers` and `dataset.held_out_samples`, and two delivered tables
+  (`held_out_boundary_depth/summary.tsv`, `by_caller.tsv`). The existing tables are unchanged; the plan record names the
+  calling samples.
+
+- boundary_insulation_change, pileup and variance at a fixed boundary set (S3-11): the family also reads the on-diagonal
+  Hi-C pileup of every sample at its fixed boundary set (site_pileup, +-500 kb, O/E over each sample's own expected) and
+  gives, per sample and per condition, the insulation strength of the mean pileup and the variance across the boundaries
+  of the per-site strength, with both against the reference condition (new operators `boundary_fixed_set`, the
+  union of the evaluable calls of the calling samples, and `boundary_pileup_table`). One reading for each source named in
+  `boundary_sources`: the pooled control map's boundaries (self-called; the control samples are flagged
+  `self_called_boundaries`) and the held-out boundaries of S3-10. New switch `boundary_pileup` (default `[enabled]`),
+  `boundary_pileup_flank` (default 500 kb, named a library choice with 250 kb and 1 Mb as alternatives) and
+  `boundary_pileup_shift_controls` (default 0); delivered table `boundary_pileup_table/summary.tsv` (both sources, told apart by its `boundary_source`
+  column). The existing tables are unchanged.
+
+- fixed_loops, match_loops, loop_pair_retention, loop_list_check (all through interval_relations.loop_pairs): the pairing
+  of loops is a windowed join on the first anchor start instead of a join on the chromosome pair followed by the
+  distance filter, so memory follows the loops that are near, not the square of the loops on a chromosome pair. The
+  pairs, their order and distances are unchanged (tested against the old join). With per-sample HiCCUPS lists of 16,000-37,000
+  loops, fixed_loops went from 4-21 GB per job (7 jobs at once were killed by the memory watchdog) to 0.4 GB, and
+  declares `peak_gb: 1.0`.
+
+- Port 2 (release line t3/cleanup 7cdc9f106 and assets t3/cleanup-d3 bddcb19 carried into the dev line: 28 rows of
+  `PORT.tsv`, assets merge A1 and the dev-line rules A2): a run states what a loop caller or an Arrowhead call could not do
+  (Juicer pre heap sized from the input, every KR skip, HiCCUPS "data not available", Arrowhead with 0 domains) on the run
+  page, in `detail(section='limits')` and in the card Trust list; the multifactor DE enrichment gives both nulls side by
+  side with `p_floor`, `q_bh` and one random stream per (class, feature set, null); motif position sets are labelled by
+  caller and size; the juicer_eigenvector cost rows (23 chromosomes measured) are in the lab costs.
+
+- loop_domains: the summary table (`summary.tsv`) names the caller of the loops its corners were matched to (`caller`,
+  from the loop set's `detector`, its derivation or its source; `unknown` when none says) and the loops given and the loop
+  domains found (`n_calls`, `n_domains`), on every row. The operator version moves, so its reuse keys move once. Two
+  loop-domain sets of one run from different callers (Q03: 722 domains matched to dots calls, 661 to HiCCUPS calls) are
+  different sets of domains; the summary step's `cross_source` row (stage 3) names the two counts and their overlap.
+
+- library_stats: one more row per sample in `library.tsv`, `bins_kept_fraction` (format `matrix`): the bins with a finite
+  value in the matrix's balancing weight column over all its bins, at the resolution the step was given, with the kept
+  and total bins as numerator and denominator and the column named in `source`. New parameter `weight` (default
+  `weight`, the column cooler balance writes). It is a level: no pass mark is set on it. A matrix that cannot be opened
+  or has no such column gets NaN with the reason in `source` and in the README. The operator version moves, so its reuse
+  key moves once; the rows of the report metrics are unchanged.
+
+### Measures
+
+- decay_curve: the selected derivative peak goes through its reliability (Q05 c). `peaks.tsv` now reports the highest RELIABLE
+  local maximum of the P(s) derivative (prominence at least 3 times the slope noise); when none is reliable it reports the
+  highest one and writes `selected_reliability = not_reliable`, and the card line says so. Numbers move only for a sample whose
+  highest maximum is not reliable while another one is (Q05: the 60-minute headline was a 0.45 Mb bump at ratio 0.2 while the
+  reliable 6.28 Mb maximum was not selected). `peak_selection=highest` restores the earlier rule. `peaks.tsv` gains `prominence`,
+  `noise`, `prominence_over_noise`, `reliable`, `selected_reliability`, `selected_by`. The same helper no longer writes an
+  infinite `prominence_over_noise` for a curve with no scatter (NaN: an infinite value stopped the summary step that reads it).
+- decay_curve: the second diagonal as a local peak of P(s) itself (the reading of Gibcus et al. 2018), delivered beside the
+  derivative peak: `ps_curve.tsv` (P(s) in geometric bins of ratio 1.12), `ps_maxima.tsv` (every strict interior local maximum of
+  log P(s) with its prominence over the local scatter) and `ps_peaks.tsv` (the most prominent reliable one, or the reason there is
+  none). `ps_counts=raw` reads raw counts over possible pairs. New class check
+  `test_selected_through_reliability.py`: a selected or headline value must go through the reliability computed beside it.
+
 - decay_slope, decay_ratio, decay_range_share (and the lab decay_slope_recovery): the default resolution moves from
   the finest shared cooler layer to the shared cooler layer nearest 1 kb, the resolution of the cooltools
   contacts_vs_distance tutorial. Numbers move only on data with a cooler layer finer than 1 kb (GSE162617: 500 bp
   becomes 1 kb); pass `decay_bin_size` for the old value.
 
 - Decay now defaults to the coarsest shared cooler layer with enough diagonal spacing for the lowest requested range (cooltools 0.7.0 logbin_expected). Results can move wherever this selects a different layer (GSE162617 moves from 1 kb to 20 kb). Pass the previous layer as `decay_bin_size` to reproduce it.
+
+- reference_drf_transition_profiles and the other measures of the lab reference-DRF chain: both PC1 steps (the reference
+  track and the sample tracks) now use `compartment_call` method `juicer_eigenvector` with VC_SQRT, the producer and
+  normalization of the saved Fig. 7 vectors (Juicer `eigenvector -p VC_SQRT`, the manuscript's makeEigen.sh), instead of
+  the default h1d with the SCALE/KR fallback. On the original 25 kb maps the new method equals the saved vectors byte
+  for byte (10 of 10 completed vectors); h1d matched none. It reads a `.hic` only and is slow: about 34.5 core-hours per map at 25 kb (all 23
+  chromosomes measured; chr2 alone 6.9 h and chr1 5.8 h with 6 chromosomes at once on guitar, and about 6.2 h per whole
+  map in the Q04 runs on cornet with 12 per map and 16 maps; a wall time depends on its load), against about 30 core-minutes
+  for the h1d recipe, and a `.hic` without VC_SQRT is refused at compile. General compartment calls keep their methods. The explicit fine-bin
+  h1d cost line now names omitting `compartment_bin_size` as the way out.
 
 ## 0.1.0
 

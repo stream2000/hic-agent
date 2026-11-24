@@ -10,7 +10,6 @@ import argparse
 import ast
 from collections import defaultdict, deque
 import csv
-import importlib.util
 import json
 from pathlib import Path
 import posixpath
@@ -23,7 +22,7 @@ import yaml
 
 STRUCTURAL_TERMS = (
     'layer', 'kind', 'family', 'switch', 'dataset', 'provenance', 'verdict',
-    'card_value', 'primary', 'secondary', 'not_primary', 'limits', 'bias',
+    'primary', 'secondary', 'not_primary', 'limits', 'bias',
     'baselines', 'term.preset', 'parameter_sets', 'reference_condition',
 )
 TOKEN = re.compile(r'[\w-]+')
@@ -59,10 +58,10 @@ def strings(value):
 
 
 def renderer(root):
-    spec = importlib.util.spec_from_file_location('closure_render', root / 'tools/render.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """The engine's composer over the set at `root` (it reads the registry, the families and the completion of a measure list)."""
+    from hicagent.library import load
+    from hicagent.planner.compose import Composer
+    return Composer(load(root))
 
 
 def build_graph(root, showcase, calls=None):
@@ -178,6 +177,9 @@ def build_graph(root, showcase, calls=None):
                 graph[entry].update(e for e in content if e[0] == 'group_class')
         elif kind == 'operator':
             graph[entry].update(references[name])
+            if reference_set := data.get('reference_set'):
+                for manifest in (root / 'references' / reference_set['name']).glob('*.yaml'):
+                    file_edge(entry, manifest.relative_to(root))
             from hicagent.library.load import registration_files
             for source in registration_files(data):
                 file_edge(entry, posixpath.normpath('operators/' + source.partition(':')[0]))
@@ -199,7 +201,8 @@ def build_graph(root, showcase, calls=None):
             for key in ('alongside', 'side_evidence'):
                 for measure in data.get(key, ()):
                     edge(entry, 'measure', measure)
-            if data.get('status') != render.UNIMPLEMENTED and render._family_of_measure(name, measures) != render.NO_FAMILY:
+            from hicagent.planner.compose.consts import NO_FAMILY, UNIMPLEMENTED
+            if data.get('status') != UNIMPLEMENTED and render._family_of_measure(name, measures) != NO_FAMILY:
                 families = render.families_of({'measures': [{'measure': name}]}, measures)
                 for family in families:
                     scale = next(row for row in vocab['scales'] if row['family'] == family)
@@ -214,12 +217,10 @@ def build_graph(root, showcase, calls=None):
             edge(entry, 'fragment', data['family'])
 
     manifest = read_yaml(root / 'assetset.yaml')
-    for key in ('environment', 'composer', 'cards', 'response'):
+    for key in ('environment', 'build', 'composition', 'cards', 'response'):
         file_edge(('file', 'assetset.yaml'), manifest[key].partition(':')[0])
     # Registered engine resources and tool modules loaded by file path.
     owners = {
-        'tools/render.py': ['tools/plots.py'],
-        'tools/cards.py': ['tools/science.py'],
         'references/assemblies/hg38.yaml': ['references/hg38/arms.tsv'],
     }
     owners.update({p: [] for p in runtime_files if p.startswith('references/') and p not in owners})

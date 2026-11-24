@@ -61,7 +61,7 @@ has two samples there is no threshold; the cross-sample number is then read agai
    that carry no peak of the treated condition.
 3. **A/B transitions** (`boundary-transition-relation`): each sample's boundaries are matched to the control
    boundaries as retained, lost or gained, and the share of retained and gained boundaries at an A/B
-   transition of the same sample's PC1 (within `transition_tolerance_bins`) is given against a random
+   transition of the same sample's PC1 (within `transition_tolerance_bp`) is given against a random
    baseline. The share of the named subset (`subset_name`) at transitions is read against the other control
    boundaries and against all.
 4. **Loops** (`loop-positions`, `loop-family`): strength at fixed loop positions, with the HiCCUPS-donut and
@@ -93,17 +93,18 @@ Defaults and their basis are in `assets/sets/lab/queries/structure-change-recove
 | `boundary_peak_replicates` | `reproducible` | how a condition's peak replicates combine (`reproducible`, `union`, `each`); reproducible = overlap by half the length of either |
 | `boundary_peak_flank_bins` | 1 | bins added to each side of a boundary before looking for a peak |
 | `position_sets`, `subset_name` | `retained_no_peak`, `retained_no_peak` | `[]` leaves the set out |
-| `transition_tolerance_bins` | 1 | a boundary whose start is within this many compartment bins of a transition is at it |
+| `transition_tolerance_bp` | 100000 | a boundary whose start is within this many bp of a transition is at it: a distance in bp, not in compartment bins, so it does not follow `compartment_bin_size` (the source pads each compartment edge by 100 kb on 25 kb compartments) |
 | `compartment_bin_size` | dataset value, else the shared resolution closest to 100 kb | |
 | `saddle_groups`, `corner_bins` | 50, 10 | no domain standard; compare only within one setting |
-| `compartment_method`, `compartment_axis`, `view` | `cooltools`, `E1`, assembly view | see [time course endpoints](time-course-endpoints.md#parameters) |
+| `compartment_method`, `compartment_axis`, `view` | `cooltools`, `e1_unless_off_axis`, assembly view | see [time course endpoints](time-course-endpoints.md#parameters) |
 | `loop_bin_size`, `min_distance`, `max_distance`, `center_window`, `flank`, `shift_controls` | as in the time course query | |
 | `slope_ranges` | 100 kb–1 Mb and 1–10 Mb | one verdict per range |
 | `split_half_samples` | none | |
 | `chroms` | the assembly's autosomes | |
 | `measures` | all | `boundary_peak_fraction` is computed only with peaks |
 
-The same-depth seeds are set by the plan, not by the call.
+Set `depth_seeds` or a family's seeds parameter to `[]` to keep full depth, or `[0, 1, 2]`
+to request the draws.
 
 ## Outputs and verdict rules
 
@@ -143,19 +144,18 @@ retained); the tables give both directions.
 `recovery_status/status.tsv`, `recovery_range/summary.tsv`, `pair_contrast/contrast.tsv` (one row per
 condition and analysis), and the saddle, loop and P(s) tables of the other two queries.
 
-**Depth.** A family is computed at equal depth (seeds 0, 1, 2) only when a measure declared depth-sensitive
-compares samples whose depth ratio exceeds that of the control's own replicates (`depth_rule` in the query;
-`src/hicagent/depth_rule.py`). Boundary retention, boundary number, compartment strength and compartment
-switching are declared depth-sensitive; insulation change, loop strength, loop recovery and the P(s)
-slope are not. For a recovery verdict the treated replicates against treated × recovery pairs are also compared.
+**Depth.** Boundary retention, boundary number, compartment strength and compartment switching are
+declared depth-sensitive. The [shared depth rule](index.md#how-the-queries-share-their-rules) uses the control's
+replicate pairs for comparisons with the control, and the treated condition's replicate pairs for comparisons
+with recovery. A measured depth gap with no replicate baseline for the comparison starts the same-depth draws.
 
 ## Checks that guard it
 
 - `depth_draw_thinned`, `depth_draw_common_target`: the equal-depth branch really downsamples, and every sample
   is drawn to the same target.
 - `rebalance_like`: pooled and downsampled maps are rebalanced with the parameters recorded on the original weight column.
-- `pc1_orientation`: E1 is the GC axis in every region (positive correlation with GC and not weaker than E2).
-  Otherwise the run stops; `compartment_axis: gc` or accepting the check are the ways on.
+- `pc1_orientation` reports Spearman ρ with the orientation track, the chosen axis and the weakest region.
+  The computed regions remain available.
 - `expected_matches`, `loop_expected_matches`: the expected tables match the matrix, weights, view and diagonal mask.
 - `reference_consistent`, `bins_consistent`: inputs share an assembly and a resolution. A peak file gives
   only lower bounds of chromosome lengths, so this check cannot tell two builds that differ by about 1% in

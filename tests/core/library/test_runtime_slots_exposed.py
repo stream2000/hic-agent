@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from hicagent import measure_schema as ms
+from hicagent.planner.compose.consts import NO_FAMILY
 from tests.helpers.library_tree import library_tree
 
 SETS = {'core': (), 'core+lab': ('lab',)}     # every shipped set: core alone must stand by itself, the lab set adds its own measures
@@ -26,10 +27,9 @@ def tree(request):
 
 @pytest.fixture(scope='module')
 def render(tree):
-    spec = importlib.util.spec_from_file_location(f'hicagent_assets_render_{abs(hash(str(tree)))}', tree / 'tools' / 'render.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    from hicagent.library import load
+    from hicagent.planner.compose import Composer
+    return Composer(load(tree))
 
 
 @pytest.fixture(scope='module')
@@ -49,8 +49,9 @@ def runtime_slots(tree, registry, concepts, name):
     for key, entry in (ms.declared(measure) or {}).items():
         if '.' in key or entry.get('level', ms.SLOT) != ms.SLOT or ms.is_selection(key, concepts):
             continue
-        scale = ms.scale_of(tree, measure) if key == 'bin_size' else None
-        out[key] = ms.template_names(key, concepts) + ([scale] if scale else [])
+        # the names the engine accepts for it: the template name, the scale name, and each with its group's prefix (a measure that
+        # reads a reference from another family runs beside it, and the clash renames the two bin sizes <family>_bin_size)
+        out[key] = ms.parameter_names(tree, measure, key, concepts)
     return out
 
 
@@ -65,7 +66,7 @@ def not_accepted(tree, render, registry, concepts, group):
 def strict_measures(render, registry):
     """The strict measures a call can name; one without a family (same_depth: the equal-depth definition the families
     read) is not composable by name."""
-    return sorted(n for n, m in registry.items() if ms.declared(m) is not None and render._family_of_measure(n, registry) != render.NO_FAMILY)
+    return sorted(n for n, m in registry.items() if ms.declared(m) is not None and render._family_of_measure(n, registry) != NO_FAMILY)
 
 
 def test_every_strict_measure_composed_alone_accepts_its_runtime_slots(tree, render, registry, concepts):
@@ -79,7 +80,7 @@ def families(render, registry):
     out = {}
     for name in registry:
         out.setdefault(render._family_of_measure(name, registry), []).append(name)
-    return {f: sorted(names) for f, names in out.items() if f != render.NO_FAMILY}
+    return {f: sorted(names) for f, names in out.items() if f != NO_FAMILY}
 
 
 def test_every_family_composed_whole_accepts_the_runtime_slots_of_its_strict_measures(tree, render, registry, concepts):

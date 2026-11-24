@@ -305,24 +305,39 @@ def test_a_condition_with_one_sample_is_judged_against_the_distance_between_its_
     assert row['status'] == 'back_to_reference' and row['strength'] == 'weak'
 
 
-def test_the_two_halves_of_a_sample_hold_every_contact_once_are_balanced_like_the_source_and_repeat_for_a_seed(tmp_path):
-    bins = pd.DataFrame([(c, i * 50000, (i + 1) * 50000) for c in ('chr1', 'chr2') for i in range(20)], columns=['chrom', 'start', 'end'])
-    pixels = pd.DataFrame([(i, j, 20 + (i * 7 + j) % 13) for i in range(40) for j in range(i, 40)], columns=['bin1_id', 'bin2_id', 'count'])
+@pytest.mark.parametrize(('cis_only', 'trans_only', 'recorded'), [(True, False, True), (False, True, False)])
+def test_the_two_halves_of_a_sample_hold_every_contact_once_are_balanced_like_the_source_and_repeat_for_a_seed(
+        tmp_path, cis_only, trans_only, recorded):
+    chrom_bins = {'chr1': 20, 'chr2': 20, 'chr3': 1 if cis_only else 20}
+    bins = pd.DataFrame([(c, i * 50000, (i + 1) * 50000) for c, size in chrom_bins.items() for i in range(size)],
+                        columns=['chrom', 'start', 'end'])
+    pixels = pd.DataFrame([(i, j, 20 + (i * 7 + j) % 13) for i in range(len(bins)) for j in range(i, len(bins))],
+                          columns=['bin1_id', 'bin2_id', 'count'])
     source = tmp_path / 'source.cool'
     cooler.create_cooler(str(source), bins, pixels, ordered=True)
-    facts = dict(sample='S1', condition='T', replicate=1, binning={'bin_size': 50000}, reference={'assembly': 'synth1', 'chroms': [('chr1', 1000000), ('chr2', 1000000)]},
-                 weights={'weight': {'ignore_diags': 1, 'mad_max': 5.0, 'min_nnz': 2}})
+    settings = dict(cis_only=cis_only, trans_only=trans_only, ignore_diags=1, mad_max=5.0, min_nnz=2,
+                    min_count=0, tol=1e-5, max_iters=500, rescale_marginals=False)
+    clr = cooler.Cooler(str(source))
+    cooler.balance_cooler(clr, **settings, store=True)
+    with clr.open('r+') as group:
+        group['bins']['weight'].attrs.update(settings)
+    facts = dict(sample='S1', condition='T', replicate=1, binning={'bin_size': 50000},
+                 reference={'assembly': 'synth1', 'chroms': [(c, size * 50000) for c, size in chrom_bins.items()]})
+    if recorded:
+        facts['weights'] = {'weight': settings}
 
     def split(root, half, **extra):
         ctx = StepContext(root / f'staging{half}', root / f'scratch{half}', 1, {})
         params = dict(half=half, seed=0, chunksize=50, cis_only=False, trans_only=False, mad_max=5.0, ignore_diags=2, min_nnz=10, min_count=0, tol=1e-5,
                       max_iters=2000, rescale_marginals=True, weight='weight', **extra)
         return operator_module('split_half').run(ctx, {'matrix': [StepInput('mat-S1', 'matrix', source, None, facts)]}, params)
-    one, two = split(tmp_path, 1), split(tmp_path, 2)
+    one, two = split(tmp_path, 1, chroms=list(chrom_bins)), split(tmp_path, 2, chroms=list(chrom_bins))
     pix = lambda r: cooler.Cooler(str(r.files['matrix'])).pixels()[:].set_index(['bin1_id', 'bin2_id'])['count']
     whole = cooler.Cooler(str(source)).pixels()[:].set_index(['bin1_id', 'bin2_id'])['count']
     a, b = pix(one).reindex(whole.index, fill_value=0), pix(two).reindex(whole.index, fill_value=0)
     assert (a + b).astype('int64').equals(whole.astype('int64')) and (a > 0).any() and (b > 0).any() and not a.equals(b)    # complementary, not the same draw
     assert abs(a.sum() - whole.sum() / 2) < 0.05 * whole.sum()
-    assert np.isfinite(cooler.Cooler(str(one.files['matrix'])).bins()[:]['weight']).any()                               # balanced, so measurable like the source
-    assert pix(split(tmp_path / 'again', 1)).equals(pix(one))                                                          # the same seed and chunk size give the same halves
+    balanced = cooler.Cooler(str(one.files['matrix']))
+    expected, _ = cooler.balance_cooler(balanced, **settings, chunksize=50)
+    np.testing.assert_allclose(balanced.bins()[:]['weight'], expected)
+    assert pix(split(tmp_path / 'again', 1, chroms=list(chrom_bins))).equals(pix(one))                                  # the same seed and chunk size give the same halves

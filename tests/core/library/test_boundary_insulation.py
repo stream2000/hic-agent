@@ -133,7 +133,30 @@ class StandInImage:
             starts = np.arange(len(mat)) * int(fields['resolution'])
             pd.DataFrame({'c': fields['chrom'], 's': starts, 'e': starts + int(fields['resolution']), 'v': scores}).to_csv(
                 f"{fields['prefix']}.{fields['resolution']}.bedGraph", sep='\t', header=False, index=False)
+        elif name == 'multi_insulation':
+            # the asset script itself, with the image program's functions replaced by calceach
+            script = operator_module('custard_multi_insulation')
+            assert Path(fields['script']).name == 'custard_multi_insulation.py'
+            self.matrices.append(pd.read_csv(fields['matrix'], sep='\t', index_col=0).to_numpy())
+            original, script.program = script.program, stand_in_program
+            try:
+                script.main(str(fields['matrix']), str(fields['prefix']), fields['chrom'], int(fields['resolution']),
+                            [int(w) for w in fields['windows'].split(',')])
+            finally:
+                script.program = original
         return log, ['stand-in', name]
+
+
+def stand_in_program():
+    """InsulationScore.py's loadDenseMatrix and MultiInsulationScore.getInsulationScore, computed by calceach."""
+    class Multi:
+        def __init__(self, mat, max_sqsize, step, resolution):
+            self.mat, self.resolution = mat, resolution
+
+        def getInsulationScore(self, *, distance):
+            return pd.DataFrame({distance: calceach(self.mat, distance // self.resolution)},
+                                index=np.arange(len(self.mat)) * self.resolution)
+    return SimpleNamespace(loadDenseMatrix=lambda path: pd.read_csv(path, sep='\t', index_col=0), MultiInsulationScore=Multi)
 
 
 def test_a_juicer_dense_map_is_scored_by_the_image_program_and_the_edges_are_marked(tmp_path):
@@ -148,6 +171,20 @@ def test_a_juicer_dense_map_is_scored_by_the_image_program_and_the_edges_are_mar
     # a window the program cannot give is refused
     with pytest.raises(ValueError, match='multiples of 100000'):
         custard(tmp_path, 'odd', obj, window=450000)
+
+
+def test_a_list_of_custardpy_windows_is_one_pass_with_one_track_per_window_each_equal_to_its_own_run(tmp_path):
+    # Nakato 2023 multi-scale insulation (100 kb to 1 Mb) beside the 500 kb single-window score
+    obj = dense_samples(tmp_path)
+    image, out, track = custard(tmp_path, 'many', obj, window=[500000, 200000])
+    assert [name for name, _ in image.calls] == ['multi_insulation']   # one program pass for the chromosome
+    assert out.facts['track']['window'] == [200000, 500000]
+    for w in (200000, 500000):
+        _, single, alone = custard(tmp_path, f'w{w}', obj, window=w)
+        assert single.facts['track']['window'] == w and (alone.window_bp == w).all()
+        pd.testing.assert_frame_equal(track[track.window_bp == w].reset_index(drop=True), alone)
+    with pytest.raises(ValueError, match='multiples of 100000'):
+        custard(tmp_path, 'odd-list', obj, window=[500000, 450000])
 
 
 SIZES_WINDOW, BIN = 30000, 10000
@@ -188,6 +225,53 @@ def test_registered_boundary_calls_are_evaluable_exactly_where_the_calls_made_he
     assert int(registered.evaluable.sum()) == 4                          # 15 (support), 20 (bad bin) and 38 (edge) are not evaluable
 
 
+
+def test_a_two_bin_window_keeps_evaluable_boundaries_as_cooltools_does(tmp_path):
+    # Q05: a 200 kb window on 100 kb maps. At ignore_diags 2 the 2-bin diamond is one pixel, and the evaluable rule asked
+    # for 0.66 * (2^2 - 1) = 1.98 of them, so no call was ever evaluable; cooltools find_boundaries asks for
+    # min_frac_valid_pixels times the track's full diamond.
+    n, res, block = 60, 100000, 6
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    same = np.equal.outer(np.arange(n) // block, np.arange(n) // block)
+    rng = np.random.default_rng(5)
+    counts = np.where(same, 400.0, 100.0) / (1 + d) * rng.uniform(0.9, 1.1, (n, n))   # no flat minima: ties make no peak
+    counts = np.triu(counts) + np.triu(counts, 1).T
+    path = write_cooler(tmp_path / 'm.cool', {'chrA': n}, lambda i, j, b: counts[i, j], resolution=res, internal=False)
+    lib = shipped()
+    built = lib.operators['insulation'].run(context(tmp_path, 'ins'), {'matrix': [matrix_input(path, internal=False)]},
+                                            defaults(lib, 'insulation', window=2 * res, ignore_diags=2))
+    track = StepInput('S1', 'insulation_track', built.files['track'], None,
+                      {'sample': 'S1', 'condition': 'Control', 'window': 2 * res, 'reference': {'assembly': 'toy'}})
+    assert pd.read_parquet(built.files['track'])[f'n_valid_pixels_{2 * res}'].max() == 1
+    out = lib.operators['call_boundaries'].run(
+        context(tmp_path, 'calls', references={'toy': {'chromsizes_lengths': {'chrA': n * res}}}), {'track': [track]},
+        {'window': 2 * res, 'threshold': 'Li', 'support_fraction': 0.66})
+    called = operator_module('_common').read_table(out.files['boundaries'])[0]
+    inner = called[(called.start >= 2 * res) & (called.end + 2 * res <= n * res)]
+    assert len(inner) and called.evaluable.tolist() == called.index.isin(inner.index).tolist()
+    assert set((inner.start // res) % block) <= {block - 1, 0}          # at the block edges
+
+@pytest.mark.parametrize('threshold', ['Li', 'Otsu', 0.5])
+def test_a_track_with_no_finite_strength_is_refused_with_a_sentence_and_writes_no_facts(tmp_path, threshold):
+    # Q12 (a balance stored as NaN: every bin bad) and Darrow phased 500 kb: Li gave a NaN cutoff, which crashed the
+    # JSON facts; any rule would call no boundary and read as "every boundary lost"
+    common = operator_module('_common')
+    bins = pd.DataFrame({'chrom': 'a', 'start': range(0, 400000, BIN)})
+    bins['end'] = bins.start + BIN
+    nan = np.full(len(bins), np.nan)
+    track = bins.assign(is_bad_bin=True, **{f'log2_insulation_score_{SIZES_WINDOW}': nan,
+                                            f'n_valid_pixels_{SIZES_WINDOW}': 0, f'boundary_strength_{SIZES_WINDOW}': nan})
+    common.write_table(SimpleNamespace(staging=tmp_path), 'track.parquet', track, {})
+    track_obj = SimpleNamespace(path=tmp_path / 'track.parquet', facts={'sample': 's1', 'condition': 'c', 'window': SIZES_WINDOW},
+                                object_id='t', type='insulation_track')
+    ctx = context(tmp_path, 'called')
+    with pytest.raises(Exception, match='no finite boundary strength') as refused:
+        operator_module('call_boundaries').run(ctx, {'track': [track_obj]}, {'window': SIZES_WINDOW, 'threshold': threshold})
+    assert getattr(refused.value, 'data_unavailable', False)   # a limit of the data: said in full, the rest runs
+    assert 's1' in str(refused.value) and 'exclude_samples' in str(refused.value)
+    assert not list(ctx.staging.rglob('*.parquet'))
+
+
 def test_boundary_count_comparison_delivers_both_counts_and_uses_the_selected_count(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     ws = toy_workspace(tmp_path)
@@ -197,8 +281,8 @@ def test_boundary_count_comparison_delivers_both_counts_and_uses_the_selected_co
     window = SIZES_WINDOW
     bins = pd.DataFrame({'chrom': 'a', 'start': np.arange(40) * BIN, 'end': (np.arange(40) + 1) * BIN})
     table = bins.assign(is_bad_bin=False, **{f'log2_insulation_score_{window}': -0.5,
-                                           f'n_valid_pixels_{window}': 6})
-    table.loc[10, f'n_valid_pixels_{window}'] = 5
+                                           f'n_valid_pixels_{window}': 6})   # the full 3-bin diamond at ignore_diags 2
+    table.loc[10, f'n_valid_pixels_{window}'] = 3                       # below 0.66 of the full diamond
     table.loc[15, 'is_bad_bin'] = True
     table.loc[20, f'log2_insulation_score_{window}'] = np.nan
     calls = []

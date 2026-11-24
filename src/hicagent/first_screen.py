@@ -16,6 +16,8 @@ DETAIL_BUDGET = 40000
 LEVELS = ((170, 60), (110, 25))   # (line width, longest parenthesis kept) of a cut card line: the fuller form first
 HEADER_WIDTH = 190      # a cut card header (title, branch it reads, file the numbers are in)
 FLOOR = 260             # the least a cut card gets: header, a marker, a line
+POINTER = '→ table: '   # cards.py POINTER: a line that names the delivered table beside the numbers it refines
+COVERAGE_PREFIX = 'Not shown here '  # cards.py's "not shown here" line (its delivered tables beyond the card's numbers) follow the readings and use spare reply room
 
 
 def _shorten(line, width, keep=60):
@@ -70,28 +72,39 @@ def _size(lines):
     return sum(len(x) + 1 for x in lines)
 
 
+def is_pointer(line):
+    """A pointer line of a card: `  → table: <path> (<what it holds>)`, the delivered table that refines the numbers above it
+    (cards.py POINTER)."""
+    return line.lstrip().startswith(POINTER)
+
+
 def cut_block(block, room, name, run_id):
     """A card cut to `room` characters: header, then lines in order, then where the rest is. Two forms of the lines
     are tried, the fuller first (LEVELS); the one that shows more of the card's lines wins, so a card whose verdict
-    lines are long still shows every condition's verdict when it cannot show their reasons."""
+    lines are long still shows every condition's verdict when it cannot show their reasons. A pointer line (the delivered
+    table that refines a block of numbers) is never cut: the lines before it are, so the room of the pointers is taken first."""
     if _size(block) <= room:
         return block
+    pointers = {i for i, line in enumerate(block) if i and is_pointer(line)}
     marker = lambda left: (f'  … {left} more lines of this card; complete: detail(run_id={run_id!r}, section="cards", measure="{name}")'
                            if name else f'  … {left} more lines')
     best = None
     for width, keep in LEVELS:
-        out = [_shorten(block[0], HEADER_WIDTH, keep)]
-        left_room = room - _size(out) - len(marker(len(block))) - 1
-        taken = 0
-        for line in block[1:]:
+        head = [_shorten(block[0], HEADER_WIDTH, keep)]
+        left_room = room - _size(head) - len(marker(len(block))) - 1 - _size([block[i] for i in pointers])
+        kept = []
+        for i, line in enumerate(block[1:], 1):
+            if i in pointers:
+                continue
             short = _shorten(line, width, keep)
             if _size([short]) > left_room:
                 break
-            out.append(short)
+            kept.append((i, short))
             left_room -= _size([short])
-            taken += 1
+        taken = len(kept)
+        lines = [line for _, line in sorted(kept + [(i, block[i]) for i in pointers])]
         if best is None or taken > best[0]:
-            best = (taken, out + [marker(len(block) - 1 - taken)])
+            best = (taken, head + lines + [marker(len(block) - 1 - taken - len(pointers))])
     return best[1]
 
 
@@ -104,6 +117,9 @@ def first_screen(page, run_id, cards_file=None, budget=None, priority=()):
     head, blocks, tail = split_page(page)
     if not blocks:
         return page      # no card to cut: the page's own text is all there is
+    coverage = [{i: line for i, line in enumerate(block) if line.startswith(COVERAGE_PREFIX)} for block in blocks]
+    blocks = [[line for i, line in enumerate(block) if i not in extra] if extra else block
+              for block, extra in zip(blocks, coverage)]
     room = max(budget - _size(head) - _size(tail), FLOOR * len(blocks))
     weight = [2 if '(primary)' in block[0].split(' | ')[0] or card_name(block) in priority else 1 for block in blocks]
     # water-filling: a card shorter than its share keeps its size and leaves the rest to the longer ones
@@ -122,6 +138,15 @@ def first_screen(page, run_id, cards_file=None, budget=None, priority=()):
             open_.discard(i)
     cut = [cut_block(block, share[i], card_name(block), run_id) for i, block in enumerate(blocks)]
     shortened = sum(1 for block, new in zip(blocks, cut) if new is not block)
+    spare = max(0, budget - _size(head) - _size(tail) - sum(map(_size, cut)))
+    for i, extra in enumerate(coverage):
+        block = cut[i]
+        kept = len(block) - (block is not blocks[i])
+        for at, line in extra.items():
+            if at <= kept and _size([line]) <= spare:
+                block = [*block[:at], line, *block[at:]]
+                spare -= _size([line])
+        cut[i] = block
     where = (f'the whole page is the file {cards_file}; ' if cards_file else '') + \
         f'one complete card: detail(run_id={run_id!r}, section="cards", measure="<name>") (a name or a list; without measure, the index of the cards and their sizes)'
     notice = [f'First screen: the card page is {len(page):,} characters; {shortened} of its {len(blocks)} cards are cut below to their header '

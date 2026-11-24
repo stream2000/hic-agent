@@ -19,7 +19,7 @@ canonical ids, so their results are never presented as comparable. Native recipe
 
 | Analysis | Native `.hic` recipe | Beside it |
 | --- | --- | --- |
-| A/B compartments (E1/PC1) | CustardPy Juicer PC1 (`compartment_method: custardpy_juicer`, id part `e1_recipe=juicer_pc1`) | cooltools `eigs_cis` (`cooltools_e1`) |
+| A/B compartments (E1/PC1) | CustardPy Juicer PC1 (`compartment_method: custardpy_juicer`, id part `e1_recipe=juicer_pc1`), only where the call names it | cooltools `eigs_cis` (`cooltools_e1`), the default, on the cooler a `.hic` is converted to |
 | Insulation | CustardPy `InsulationScore.py` (`insulation` method `custardpy_image`) | cooltools insulation (method `cooltools`) |
 | Loop calls | Juicer HiCCUPS | cooltools dots |
 | Domain calls | Juicer Arrowhead | — |
@@ -47,7 +47,10 @@ compiler inserts one `hic_to_cooler` step per sample and bin size before the ste
 - `hictk convert` writes the cooler; `cooler balance` with its defaults (genome-wide, `mad_max` 5, `min_nnz` 10,
   `ignore_diags` 2) writes the `weight` column. This is ICE, the normalization a cooler from mcool already carries,
   so a comparison that mixes `.hic`- and mcool-sourced samples stays on one normalization.
-- The `.hic` file's own KR vector is kept for the record as `juicer_kr_mult` (1/KR, multiplicative). The normalization
+- The `.hic` file's own KR vector is kept as `juicer_kr_mult` (1/KR, multiplicative), and its genome-wide KR as
+  `juicer_gw_kr_mult` (1/GW_KR), each only when the `.hic` lists that vector at the bin size; a step reads one by
+  naming it as its weight (an inter-chromosomal analysis on Juicer's genome-wide KR, as Rao 2014 did). They are listed
+  in the map's `carried_weights` fact and the receipt's conversion line. The normalization
   is a `profile_overridable` parameter: default ICE, KR a registered alternative that no variant sets yet.
 - A weight column named KR, VC, VC_SQRT or SCALE, or one marked as divisive, is never handed to a step that multiplies
   counts by it.
@@ -61,16 +64,17 @@ compiler inserts one `hic_to_cooler` step per sample and bin size before the ste
 
 ## Which recipe a request gets
 
-The default follows the input format. For compartments, `compartment_method` is a runtime slot whose default is
-derived from the selected samples' formats at the bin size: every sample has a cooler → `cooltools`; the samples are
-`.hic` (or dense) only → `custardpy_juicer`. A call may give `compartment_method` to choose the other recipe; a `.hic`
-sample is then converted for cooltools.
-
-A selection that mixes the two (some samples cooler only, some `.hic` only) gets `cooltools` for compartments: one
-comparison is computed by one recipe, and the cooler recipe can read every sample once the `.hic`-only ones are
-converted (DESIGN 10.2 route 2). The rule is the mapping's `mixed=cooltools`; the plan's `how.params` row shows it and
-the receipt lists the conversions. A mapping without a `mixed` key refuses such a selection and names the samples in
-each format.
+A recipe never depends on the input format. For compartments, `compartment_method` is a plain default, `cooltools`, for
+every format: a `.hic`-only sample is converted to a cooler first (`hic_to_cooler`, DESIGN 10.2 route 2), carrying the
+file's own stored vector (SCALE, then KR) when it holds one, so the same E1 recipe (the best of three eigenvectors by
+absolute Spearman correlation with the phasing track) runs on a cooler sample and on a `.hic` sample, and a selection that
+mixes the two is read by one recipe. The pooled control's `reference_e1_method` is `cooltools` in the same way. A call may
+give `compartment_method: custardpy_juicer` to run CustardPy's Juicer PC1 (h1d, PC1 only, whole chromosomes) on the `.hic`
+itself; that recipe has its own id (`e1_recipe=juicer_pc1`), and its equal-depth draws, split halves and merged control are
+coolers, which the measures state as a limit under that value. A dense Juicer matrix cannot be converted, so the default
+refuses it, naming `custardpy_juicer` as the recipe that reads it. A library lint
+(`tests/core/library/test_one_recipe_per_format_lint.py`) fails when a recipe parameter takes its default from the matrix
+format.
 
 Other analyses with a native recipe choose it by method or by measure name; the measure's `describe` page says which
 format each recipe reads.

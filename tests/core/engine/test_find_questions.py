@@ -10,13 +10,15 @@ from pathlib import Path
 
 import pytest
 
+from hicagent import planning
 from hicagent.finding import LISTS_UNCHANGED, listing_module
 from hicagent.library import module_at
 from tests.helpers.engine import one_control, question_rows, timed, toy_workspace
+from tests.helpers.synthetic import dots_grid
 
 
 from tests.helpers.library import SET as ASSETS  # the library tree: core + lab + the test set
-SHIPPED = {'compartment-stratified-domains', 'boundary-multifactor-enrichment', 'reference-drf-segments',
+SHIPPED = {'compartment-stratified-domains', 'boundary-multifactor-enrichment', 'boundary-replicate-vote-enrichment', 'reference-drf-segments',
            'time-course-endpoints', 'structure-change-recovery', 'treatment-factor-comparison'}
 WORDINGS = ('Did the boundaries weaken after treatment?', 'what is the weather in Tokyo today?')
 PLAN_CALLS = re.compile(r'ask\(.*?query="([^"]+)"\), then explain\(request_id=<from ask>, query="([^"]+)", params=(\{.*?\}) ')
@@ -24,10 +26,18 @@ PLAN_CALLS = re.compile(r'ask\(.*?query="([^"]+)"\), then explain\(request_id=<f
 
 @pytest.fixture(scope='module')
 def ws(tmp_path_factory):
-    return toy_workspace(tmp_path_factory.mktemp('find-questions'), timed)
+    root = tmp_path_factory.mktemp('find-questions')
+    supported = dots_grid(root / 'supported.mcool')
+
+    def change(raw):
+        timed(raw)
+        supported(raw)
+
+    return toy_workspace(root, change)
 
 
-def test_the_first_page_lists_every_question_and_measure_in_the_catalog_order_and_no_wording_changes_it(ws):
+def test_the_first_page_lists_every_question_and_measure_in_the_catalog_order_and_no_wording_changes_it(ws, monkeypatch):
+    monkeypatch.setattr(planning, 'PAGE_BUDGET', 10 ** 7)     # whole lists, not folded by family (folding has its own test)
     pages = [ws.find(wording)['page'] for wording in WORDINGS]
     assert pages[0] == pages[1] or pages[0].replace(WORDINGS[0], '') == pages[1].replace(WORDINGS[1], '')   # never ranked by the words
     page = pages[0]
@@ -104,6 +114,9 @@ def test_the_first_page_offers_every_parameter_that_takes_a_kind_of_external_set
     chooses = find_short._set_params(ASSETS)
     assert {'peak_sets', 'annotation_density_sets'} <= set(chooses['peak_set'])
     assert {'anchor_sets', 'loop_sets'} <= set(chooses['loop_set'])
+    # an input that takes sets of several types is offered under each of them (a list type crashed every find, 11-21)
+    several = [kind for kind, params in chooses.items() if 'signal_class_sets' in params]
+    assert {'boundary_set', 'domain_set', 'peak_set'} <= set(several), several
     data = {'name': 'toy', 'assembly': 'hg38', 'chroms': ['chr1'], 'defaults': {'reference_condition': 'Control'},
             'conditions': {'Control': {'samples': ['c1']}}, 'external_sets': {'ctcf': {'type': 'peak_set'}}}
     line = next(l for l in find_short._dataset(data, ASSETS) if l.startswith('External sets'))

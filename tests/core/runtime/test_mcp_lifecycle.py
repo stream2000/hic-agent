@@ -39,7 +39,8 @@ def test_mcp_ask_explain_run_and_reopen(project, monkeypatch):
         assert plan['status'] == 'ready'
         assert not list((project.ws.store.root / 'objects').glob('*/identity.json'))
         details = await call('detail', plan_id=plan['plan_id'], section='parameters', page_size=1)
-        assert details['total'] == 2 and len(details['items']) == 1
+        # a parameter whose value and template default are both empty is left out of the page and named there
+        assert details['total'] == 1 and len(details['items']) == 1 and 'hidden_empty' in details
         assert plan['query']['limits'] == ['A number is not a measurement.']                             # the ones that always hold
         pointer = re.search(r"detail\(plan_id='([^']+)', section='limits'\)", plan['query']['conditional_limits'])
         assert pointer and pointer.group(1) == plan['plan_id']                                        # the conditional one is counted, with where to read it
@@ -62,7 +63,7 @@ def test_mcp_ask_explain_run_and_reopen(project, monkeypatch):
             text = long.content[0].text
             path = re.search(r' in (/\S+/pages/\S+\.md) ', text.split('\n', 1)[0])
             assert path and len(text) <= 2000 and not long.structured_content, args      # is kept whole in a file, with an index
-            assert ('Two is even.' if args['section'] == 'limits' else '"total": 2') in open(path.group(1)).read()
+            assert ('Two is even.' if args['section'] == 'limits' else '"total": 1') in open(path.group(1)).read()
         monkeypatch.setattr(planning, 'PAGE_BUDGET', budget)
         return request, plan, result
 
@@ -99,6 +100,7 @@ def test_explain_external_declarations_stay_private_until_confirmation(project):
     raw = yaml.safe_load(registry.read_text())
     raw['assembly'] = 'toy'
     raw['samples']['A']['files'] = {'hic': {'chromsizes': {'chrA': 100}, 'resolutions': []}}
+    raw['external_sets'] = {}   # a registry that declares its own sets (none here) holds them in raw as well
     registry.write_text(yaml.safe_dump(raw))
     ws = project.reopen()
     table = project.root / 'measurements.tsv'
@@ -116,6 +118,9 @@ def test_explain_external_declarations_stay_private_until_confirmation(project):
     assert 'measurements' in ws.dataset.external_sets
     assert (ws.store.root / 'external_sets.json').exists()
     assert table.read_text() == 'sample\tvalue\nA\t1\n'
+    # the next call in the same open workspace is not refused as a registry that changed under it (Q15, coverage wave)
+    again = ws.explain(query='toy', params={'choice': 2})
+    assert again['status'] == 'ready', again['decisions']
 
 
 @pytest.mark.parametrize('saved_status', ['running', 'completed'])
@@ -320,3 +325,18 @@ def test_the_question_block_keeps_the_limits_that_always_hold_and_counts_the_con
                                               {'text': 'Mapped, always.'}]}, 'detail(...)')
     assert head['limits'] == ['Always.', 'Mapped, always.'] and 'detail(...)' in head['conditional_limits']
     assert 'limits' not in query_head({'limits': ['(when x) A.']}, 'w') and 'conditional_limits' not in query_head({'limits': ['A.']}, 'w')
+
+
+def test_a_tool_call_on_a_database_locked_past_the_limit_says_so_instead_of_error_executing_tool(project, monkeypatch):
+    from hicagent.workspace import store as workspace_store
+    from tests.core.runtime.test_store import lock_from_another_process
+    server = create_server('toy', project.ws.store.root, project.repo, project.registry)
+    monkeypatch.setattr(workspace_store, 'LOCK_WAIT_LIMIT', 0.3)
+    monkeypatch.setattr(workspace_store, 'BUSY_TIMEOUT', 0.05)
+    holder = lock_from_another_process(project.ws.store.database)
+    try:
+        result = asyncio.run(server.call_tool('explain', {'query': 'toy', 'params': {'choice': 1}}))
+    finally:
+        holder.communicate('')
+    text = result.content[0].text
+    assert result.is_error and 'locked by process' in text and 'retry of the same call reuses' in text

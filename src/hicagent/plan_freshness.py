@@ -9,7 +9,6 @@ import stat as filemode
 
 from hicagent_config import Config
 
-from .compiler import input_refs
 from .runners import reference_paths
 from .schema import recorded_size, sha256_json
 
@@ -26,6 +25,19 @@ def _stat_key(stat):
 # Files at least this large keep their digest across processes (a plan of eight 2.4 GB .hic files otherwise
 # hashed 19 GB on every compile, B2). Smaller files are cheaper to hash than to look up.
 KEEP_DIGEST_BYTES = 1 << 20
+
+
+def input_stats(files):
+    """File versions for compilation checks that also use size or modification time."""
+    versions = {}
+    for name in files:
+        try:
+            stat = Path(name).stat()
+        except FileNotFoundError:
+            continue
+        if filemode.S_ISREG(stat.st_mode):
+            versions[name] = list(_stat_key(stat))
+    return versions
 
 
 def _kept(path, key):
@@ -68,6 +80,13 @@ def _digest(path, key):
     if keep:
         _remember(path, key, digest)
     return digest
+
+
+def file_digest(path, stat):
+    """Hash a regular file, sharing the same cache as the plan's freshness guard."""
+    if not filemode.S_ISREG(stat.st_mode):
+        raise OSError(f'Expected a regular file: {path}')
+    return _digest(path, _stat_key(stat))
 
 
 def _expected(record):
@@ -124,7 +143,7 @@ def content(path, *, record=None, exclude=None):
     key = _stat_key(stat)
     if record and (digest := _expected(record)) and stat_matches(record, key):
         return {'sha256': digest}
-    return {'sha256': _digest(path, key)}
+    return {'sha256': file_digest(path, stat)}
 
 
 def _path(value, base):
@@ -161,7 +180,7 @@ def _records(value, base):
             yield from _records(item, base)
 
 
-def _object_reads(identity, live_store, facts, registry_records, paths, base):
+def _object_reads(identity, store, live_store, facts, registry_records, paths, object_files, base):
     obj = identity['content']
     external = obj.get('external')
     if external:
@@ -169,35 +188,61 @@ def _object_reads(identity, live_store, facts, registry_records, paths, base):
                    else [{**external, 'sha256': obj['hash']}])
         for path, record in _records(records, base):
             paths[path] = registry_records.get(path, record)
-    else:
+    elif obj.get('files'):
         oid = identity['object_id']
-        # Preview-created imports are reconstructed from the source records below.
-        try:
-            live_store.get(oid)
-        except FileNotFoundError:
-            pass
-        else:
-            # The object directory includes any companion files used via the primary path.
-            paths.setdefault(live_store.root.absolute() / 'objects' / oid, {})
+        relative = Path('objects') / oid
+        live = live_store.root.absolute() / relative
+        # A registered annotation can move from the preview to the live store between
+        # explain and dispatch. Fingerprint the bytes under the same logical path.
+        owner = store.root.absolute() if store.resolve(oid).path.absolute().is_relative_to(
+            store.root.absolute() / relative) else live_store.root.absolute()
+        object_files[str(live / 'data')] = _reading(f'reading object {oid}', content, owner / relative / 'data')
     for path, record in _records(identity.get('provenance', {}).get('source_files', []), base):
         paths[path] = registry_records.get(path, record)
     for path, record in _records(facts, base):
         paths[path] = registry_records.get(path, record)
 
 
+def provided_object_ids(provide):
+    """The object ids a call's `provide` names: a string, a list of them, or an earlier-object reference ({'object': id}).
+    Any other value (a dict a caller wrote for a slot, {'external_set': name}; a number) names no object here: the compile
+    reports it, and this read must not fail on it (R2 Q14 r1: `TypeError: unhashable type: 'dict'` from a set of dicts)."""
+    found = {}
+    for value in (provide or {}).values():
+        for item in value if isinstance(value, (list, tuple, set)) else [value]:
+            if isinstance(item, dict) and isinstance(item.get('object'), str):
+                item = item['object']
+            if isinstance(item, str):
+                found[item] = None
+    return list(found)
+
+
+def _reading(what, action, *args, **kwargs):
+    """action(*args, **kwargs); an OSError that carries no text (a bare OSError() reached the caller as an empty message)
+    says what was being read."""
+    try:
+        return action(*args, **kwargs)
+    except OSError as exc:
+        if str(exc).strip():
+            raise
+        raise type(exc)(f'{what}: {type(exc).__name__} with no message') from exc
+
+
 def compiled_inputs(plan, dataset, library, store, live_store, provide, *, imported=()):
     """Read selected input identities while the disposable compiler store is still live."""
+    from .compiler import input_refs
+
     base = Path.cwd()
     by_slot = plan.get('inputs', {})
-    provided = {oid for ids in (provide or {}).values()
-                for oid in ([ids] if isinstance(ids, str) else ids)}
+    provided = set(provided_object_ids(provide))
     declared = {item['object_id'] for item in imported}
-    identities = {oid: store.get(oid) for oid in
+    identities = {oid: _reading(f'reading object {oid}', store.get, oid) for oid in
                   provided | declared | {oid for ids in by_slot.values() for oid in ids}}
-    paths, assemblies = {}, set()
+    paths, object_files, assemblies = {}, {}, set()
     derived_reference = False
     # Initial objects may be selected by several steps with different visible facts.
     read_facts = {oid: set() for oid in identities}
+    file_records = {}
     for step in plan.get('steps', []):
         for slot, binding in step['in'].items():
             reads = step['spec'].get('reads_facts', {}).get(slot, ())
@@ -207,8 +252,14 @@ def compiled_inputs(plan, dataset, library, store, live_store, provide, *, impor
                 for oid in by_slot.get(ref, ()):
                     fields = reads if 'operator' in step else identities[oid]['facts']
                     read_facts[oid].update(fields)
+        for records in step.get('reference_files', {}).values():
+            for record in records:
+                paths[Path(record['path'])] = record
         for path in _file_values(step['params'], base):
             paths.setdefault(path, {})
+        declarations = [step['params'][name] for name in step.get('file_parameters', [])]
+        declarations.extend(step.get('input_file_records', {}).values())
+        file_records.update(_records(declarations, base))
     for oid, identity in identities.items():
         facts = identity.get('facts', {})
         sample = facts.get('sample', {}).get('value')
@@ -217,7 +268,8 @@ def compiled_inputs(plan, dataset, library, store, live_store, provide, *, impor
             if assembly := (facts.get('reference', {}).get('value') or {}).get('assembly'):
                 assemblies.add(assembly)
         fields = facts if oid in provided else {key: facts[key] for key in read_facts[oid] if key in facts}
-        _object_reads(identity, live_store, fields, records, paths, base)
+        _object_reads(identity, store, live_store, fields, records, paths, object_files, base)
+    paths.update(file_records)
     selected = {name: library.references[name] for name in assemblies if name in library.references}
     for path in reference_paths(selected):
         paths.setdefault(base / path, {})
@@ -228,7 +280,7 @@ def compiled_inputs(plan, dataset, library, store, live_store, provide, *, impor
     registered = {}
     attested = {}
     for path, record in sorted(paths.items()):
-        result = content(path, record=record)
+        result = _reading(f'reading {path}', content, path, record=record)
         if (expected := _expected(record)) and result != {'sha256': expected}:
             raise InputChanged(f'File does not match its registered SHA-256: {path}')
         files[str(path)] = result
@@ -237,4 +289,5 @@ def compiled_inputs(plan, dataset, library, store, live_store, provide, *, impor
         if expected and None not in _registered_key(record):
             registered[str(path)] = {**dict(zip(REGISTERED_STAT, _registered_key(record))), 'sha256': expected}
     return {'inputs': sha256_json(identities),
-            'files': files, 'registered': registered, 'attested': attested}
+            'files': files, 'registered': registered, 'attested': attested,
+            **({'object_files': object_files} if object_files else {})}

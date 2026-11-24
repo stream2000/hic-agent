@@ -1,12 +1,18 @@
-"""Lower registered measures and comparisons to ordinary query steps."""
+"""Lower registered measures and comparisons to ordinary query steps: the compose stage of a plan.
+
+Moved from `hicagent/measure_plan.py` (stage 2.4-f). `lower_measure_plan` returns the `Lowering`; the planner reads what the composer
+filled in it (resolution slots, measure checks, ports, contexts, fixed values) from the `Plan` (compiler._compile_query sets them)."""
 
 from dataclasses import dataclass, field
 
-from .candidate_measures import expand_candidates
-from .composing import composer, errors
-from .param_use import default_reads, refs, rename_default
-from .schema import sha256_json
-from .value_expansion import available_name, included_name, replace_parameters, slot_kinds, walk_steps
+from ...candidate_measures import expand_candidates
+from ...composing import errors
+from ...delivers import merge_measure_delivers
+from ...param_use import refs, rename_default
+from ...schema import sha256_json
+from ...value_expansion import available_name, included_name, replace_parameters, slot_kinds, walk_steps
+from .. import rules
+from . import Composer
 
 
 @dataclass
@@ -27,6 +33,8 @@ class Lowering:
     fixed_params: dict = field(default_factory=dict)
     own_delivers: list | None = None
     delivered: dict = field(default_factory=dict)
+    resolution_slots: dict = field(default_factory=dict)
+    measure_bindings: dict = field(default_factory=dict)
 
 
 def _map_references(value, names):
@@ -53,7 +61,7 @@ def _parameter_bindings(plan, declarations, given, authored, prefix, settings):
     for key, spec in declarations.items():
         if key in renamed:
             continue
-        reads = default_reads(spec) | refs(spec.get("requires"))
+        reads = rules.all_reads_for(spec, plan.library) | refs(spec.get("requires"))
         dependencies = {p: renamed[p] for p in reads if p in renamed and renamed[p] != p}
         signature = (key, sha256_json([spec, dependencies]))
         if key in authored and not dependencies:
@@ -79,7 +87,7 @@ def _parameter_bindings(plan, declarations, given, authored, prefix, settings):
             spec["logbin_ranges"] = replace_parameters(declarations[key]["logbin_ranges"], expressions)
         if "default_from" in spec:
             spec["default_from"] = rename_default(declarations[key]["default_from"], renamed)
-            if default_reads(declarations[key]) & changed:
+            if rules.all_reads_for(declarations[key], plan.library) & changed:
                 plan.contexts[name] = renamed
     return expressions, renamed
 
@@ -103,7 +111,7 @@ def _input_bindings(inputs, authored, declarations, bound, expressions, path):
     return bindings
 
 
-def _lower_group(plan, authored, compose, fragments, settings, path, members, references, resolved, comparison):
+def _lower_group(plan, authored, compose, fragments, settings, path, members, references, resolved, comparison, caller):
     first = members[0]
     alias = first["as"]
     group_path = (*path, alias)
@@ -117,7 +125,7 @@ def _lower_group(plan, authored, compose, fragments, settings, path, members, re
             raise ValueError("Full measure delivery uses top-level includes with default bindings. "
                              "Export ports from a bound or conditional measure include.")
         entries = [step["include"].get("entry", included_name(step, 'measure')) for step in full]
-        request = {**request, **authored, "measures": entries}
+        request = {**request, **authored, **caller, "measures": entries}
     if comparison:
         request["comparison"] = comparison
     if bound:
@@ -134,6 +142,8 @@ def _lower_group(plan, authored, compose, fragments, settings, path, members, re
         if plan.delivered:
             raise ValueError("Full delivery requires one group with a common comparison. Export bound ports separately.")
         plan.delivered = fragment
+        plan.resolution_slots = result.get("resolution_slots") or {}
+        plan.measure_bindings = result.get("measure_bindings") or {}
         for field in ("parameters", "parameter_aliases", "inputs", "depth_rule"):
             plan.query[field] = {**(fragment.get(field) or {}), **plan.query[field]}
         for key, spec in fragment["parameters"].items():
@@ -219,7 +229,7 @@ def _lower_comparison(step, name, asset, resolved, references):
             "outputs": recipe["outputs"]}
 
 
-def _lower_steps(plan, authored, asset, fragments, settings, steps, outputs, path=()):
+def _lower_steps(plan, authored, asset, fragments, settings, steps, outputs, caller, path=()):
     groups, replacements, references, resolved = {}, {}, {}, {}
     comparisons = {}
     for step in steps:
@@ -234,12 +244,12 @@ def _lower_steps(plan, authored, asset, fragments, settings, steps, outputs, pat
     for members in groups.values():
         comparison = comparisons.get(members[0]["as"])
         steps_for_group, additional = _lower_group(plan, authored, asset.compose, fragments, settings,
-                                                    path, members, references, resolved, comparison)
+                                                    path, members, references, resolved, comparison, caller)
         replacements.update({step["as"]: [] for step in members})
         replacements[members[0]["as"]] = steps_for_group
         if additional:
             remaining, _ = _lower_group(plan, authored, asset.compose, fragments, settings,
-                                         path, additional, references, resolved, comparison)
+                                         path, additional, references, resolved, comparison, caller)
             replacements[additional[0]["as"]].extend(remaining)
 
     lowered = []
@@ -252,13 +262,16 @@ def _lower_steps(plan, authored, asset, fragments, settings, steps, outputs, pat
             if "steps" in step and original.get("as") not in replacements:
                 step["steps"], step["outputs"] = _lower_steps(
                     plan, authored, asset, fragments, settings, step["steps"], step.get("outputs", {}),
-                    (*path, step["id"]))
+                    caller, (*path, step["id"]))
             lowered.append(_rewrite_bindings(step, references))
     return lowered, {k: _map_references(v, references) for k, v in outputs.items()}
 
 
-def lower_measure_plan(library, query):
-    """Make the one lowering used to compile, version and deliver a request."""
+def lower_measure_plan(library, query, *, params=None, provide=None):
+    """Make the one lowering used to compile, version and deliver a request.
+
+    Explicit caller selectors and provided inputs take precedence over composed port bindings.
+    """
     query, candidates = expand_candidates(library, query)
     if not any(included_name(s, "measure") or included_name(s, "comparison") for s in walk_steps(query.get("steps", ()))):
         return Lowering(library, query, candidates=candidates)
@@ -272,8 +285,9 @@ def lower_measure_plan(library, query):
                     else query.get("delivers"))
     plan = Lowering(library, lowered, candidates=candidates, own_delivers=own_delivers)
     fragments = {}
-    lowered["steps"], lowered["outputs"] = _lower_steps(plan, query, composer(library), fragments, {},
-                                                         query["steps"], query.get("outputs", {}))
+    caller = {"selected": list(params or {}), "provided": list(provide or {})}
+    lowered["steps"], lowered["outputs"] = _lower_steps(plan, query, Composer(library), fragments, {},
+                                                         query["steps"], query.get("outputs", {}), caller)
     if full := plan.delivered:
         outputs = lowered["outputs"]
         lowered["outputs"] = dict(full["outputs"])
@@ -293,7 +307,8 @@ def lower_measure_plan(library, query):
             declaration["default"] = list(dict.fromkeys([*asked, *(c["name"] for c in candidates.values())]))
         lowered["measures"] = [*full["measures"], *lowered["measures"]]
         lowered["limits"] = full["limits"]
-        plan.own_delivers = lowered["delivers"] = [*(full.get("delivers") or []), *(plan.own_delivers or [])]
+        shared = merge_measure_delivers(full.get("delivers") or [])
+        plan.own_delivers = lowered["delivers"] = [*shared, *(plan.own_delivers or [])]
 
     inputs = lowered["inputs"]
     for name, spec in inputs.items():

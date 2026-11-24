@@ -36,7 +36,8 @@ def write_cool(path, matrix, binsize=BIN):
     np.add.at(m, (coarse_of[:, None], coarse_of[None, :]), matrix)
     i, j = np.triu_indices(k)
     keep = m[i, j] > 0
-    cooler.create_cooler(str(path), bins, pd.DataFrame({'bin1_id': i[keep], 'bin2_id': j[keep], 'count': m[i, j][keep]}))
+    cooler.create_cooler(str(path), bins, pd.DataFrame({'bin1_id': i[keep], 'bin2_id': j[keep], 'count': m[i, j][keep]}),
+                         mode='a')
     return str(path)
 
 
@@ -48,7 +49,8 @@ def matrix_input(tmp_path, name, condition, seed, mcool=False):
     else:
         path = tmp_path / f'{name}.cool'
         write_cool(path, counts(seed))
-    return StepInput(f'mat-{name}', 'matrix', path, None, {'sample': name, 'condition': condition})
+    internal = f'/resolutions/{BIN}' if mcool else None
+    return StepInput(f'mat-{name}', 'matrix', path, internal, {'sample': name, 'condition': condition})
 
 
 def ctx_of(tmp_path, sub):
@@ -102,6 +104,39 @@ def test_an_mcool_gives_the_same_sums_as_its_finest_resolution(tmp_path):
     _, fine, _ = pairs_of(tmp_path / 'x', [matrix_input(tmp_path, 'B', 'Ctl', 2)])
     assert coarse.observed.tolist() == fine.observed.tolist()
     np.testing.assert_allclose(coarse.oe, fine.oe, rtol=1e-12)
+
+
+def test_enrichment_reports_the_coarsest_layer_it_read_for_each_sample(tmp_path):
+    multi = matrix_input(tmp_path, 'A', 'Ctl', 2, mcool=True)
+    single = matrix_input(tmp_path, 'B', 'Ctl', 3)
+    assert cooler.Cooler(multi.uri).binsize == BIN
+    out, _, _ = pairs_of(tmp_path, [multi])
+    assert out.stats['read_bin_size'] == 2 * BIN
+    out, _, _ = pairs_of(tmp_path / 'mixed', [multi, single])
+    assert out.stats['read_bin_size'] == {'A': 2 * BIN, 'B': BIN}
+
+
+def test_cis_distance_bands_and_trans_baselines_use_the_same_bp_squared_scale(tmp_path):
+    raw = counts(1)
+    matrix = matrix_input(tmp_path, 'A', 'Ctl', 1, mcool=True)
+    result = operator_module('cis_trans_probability').run(
+        ctx_of(tmp_path, 'probabilities'), {'matrices': [matrix]},
+        {'chroms': [], 'cis_chroms': ['c1'], 'cis_distance_bin_width': 200},
+    )
+    curve = pd.read_parquet(result.files['probabilities'])
+    pair_counts = chrom_matrix(raw)
+    assert curve.chrom.tolist() == ['c1', 'c1']
+    assert curve.distance_mid_bp.tolist() == [100, 300]
+    first = int(np.diag(raw[:4, :4], 1).sum())
+    second = int(np.diag(raw[:4, :4], 2).sum() + np.diag(raw[:4, :4], 3).sum())
+    assert curve.cis_contacts.tolist() == [first, second]
+    assert curve.cis_probability.tolist() == pytest.approx([first / 60_000, second / 20_000])
+    baselines = pd.read_parquet(result.files['trans_baselines']).set_index('chrom')
+    pair_density = [pair_counts[0, 1] / 80_000, pair_counts[0, 2] / 80_000, pair_counts[1, 2] / 40_000]
+    assert baselines.loc['c2', 'trans_aggregate'] == pytest.approx((pair_counts[0, 1] + pair_counts[1, 2]) / 120_000)
+    assert curve.trans_min.tolist() == pytest.approx([min(pair_density[:2])] * 2)
+    assert curve.trans_max.tolist() == pytest.approx([max(pair_density[:2])] * 2)
+    assert curve.trans_mean.tolist() == pytest.approx([np.mean(pair_density)] * 2)
 
 
 def test_the_scope_sets_the_marginals_and_two_chromosomes_are_the_minimum(tmp_path):

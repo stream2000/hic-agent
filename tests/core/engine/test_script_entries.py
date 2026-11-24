@@ -2,6 +2,7 @@
 a file contract (job.json in; output files and result.json out). The image is a stand-in: under the image runner the
 transport is replaced by one that checks the apptainer command and runs the in-image part on this machine. What is
 tested is the contract: what enters the version, what the script is given, what comes back, refusals and failures."""
+from dataclasses import replace
 import json
 import subprocess
 import sys
@@ -110,7 +111,7 @@ def run_scripted(tmp_path, library, params, store=None):
         'facts': {'sample': {'value': 'S1', 'source': 'dataset'}}, 'unknown': {},
         'label': {'origin': 'dataset', 'checks': None}, 'provenance': {}})
     step = {'id': 'scripted', 'operator': 'scripted', 'in': {'items': 'initial'}, 'params': params, 'for_each': None,
-            'version': library.operators['scripted'].version,
+            'version': library.operators['scripted'].version, 'code': 'c1', 'runtime': 'r1',
             'spec': {'inputs': {'items': {'type': 'toy'}}, 'outputs': {'out': {'type': 'toy'}},
                      'reads_facts': {'items': ['sample']}}}
     plan = {'query': {'name': 'test', 'status': 'reviewed', 'version': 'q'}, 'params': {}, 'param_sources': {},
@@ -168,6 +169,9 @@ def scripted_job(tmp_path, environment, script=SCRIPT, **params):
 
 def test_the_image_runner_runs_the_script_in_the_operators_image_with_its_inputs_read_only(tmp_path):
     job = scripted_job(tmp_path, {'mode': 'image', 'path': '/images/tool.sif'}, k=2)
+    bundle = tmp_path / 'operator-bundle'
+    bundle.mkdir()
+    job = replace(job, source=job.source.rename(bundle / 'entry.py'), asset_root=tmp_path / 'assets')
     seen = []
 
     def launch(argv, stdout, **kwargs):
@@ -187,11 +191,11 @@ def test_the_image_runner_runs_the_script_in_the_operators_image_with_its_inputs
                                                            'hostfs,bind-paths,cwd']
     binds = {argv[i + 1] for i, arg in enumerate(argv) if arg == '-B'}
     assert f'{tmp_path / "input.txt"}:{tmp_path / "input.txt"}:ro' in binds
-    assert f'{tmp_path / "entry.py"}:{tmp_path / "entry.py"}:ro' in binds
+    assert f'{bundle}:{bundle}:ro' in binds
     assert {f'{p}:{p}:rw' for p in (tmp_path / 'staging', tmp_path / 'tmp')} <= binds
     assert not any(WORKER_CODE in bind for bind in binds)                    # the engine's code is not in the image
     assert set(argv[argv.index('--env') + 1].split(',')) == {f'{name}=1' for name in THREAD_LIMITS}
-    assert argv[argv.index('/images/tool.sif') + 1:] == [sys.executable, str(tmp_path / 'entry.py'),
+    assert argv[argv.index('/images/tool.sif') + 1:] == [sys.executable, str(bundle / 'entry.py'),
                                                          str(tmp_path / 'tmp/job.json')]
     job_file = json.loads((tmp_path / 'tmp/job.json').read_text())
     assert job_file['inputs']['items'][0]['facts'] == {'sample': 'S1'} and job_file['output_dir'] == str(tmp_path / 'staging')

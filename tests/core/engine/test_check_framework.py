@@ -24,7 +24,7 @@ def load(name):
     spec = spec_from_file_location(name, path / 'check.py')
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
-    return SimpleNamespace(judge=module.judge, manifest=yaml.safe_load((path / 'check.yaml').read_text()))
+    return SimpleNamespace(judge=module.judge, summary=getattr(module, 'summary', None), manifest=yaml.safe_load((path / 'check.yaml').read_text()))
 
 
 def judge(name, identities, objects, params=None):
@@ -99,12 +99,49 @@ def test_a_checker_error_or_an_empty_judgement_is_unchecked_and_an_unknown_check
     with pytest.raises(KeyError):
         run_check(library, 'unknown', {}, {}, None)
     store = Store(tmp_path)                                  # a fact of the wrong kind is unchecked too, with the error named
-    register(store, 'track', {'gc_correlation': {'chrToy': {'E1': 'not a correlation'}}}, 'pc1_track')
+    register(store, 'track', {'correlation_metric': 'spearman', 'gc_correlation': {'chrToy': {'E1': 'not a correlation'}}}, 'pc1_track')
     bad = run_check(SimpleNamespace(checks={'pc1_orientation': load('pc1_orientation')}), 'pc1_orientation', {'tracks': ['track']}, {}, store)
     assert bad['result'] == 'unchecked' and 'TypeError' in bad['line']
     ids = {'a': {'facts': {'novel': {'value': 3, 'source': 'declared'}}}}   # the fact view keeps every source and the missing
     view = FactView({'tracks': ['a']}, SimpleNamespace(get=ids.__getitem__))
     assert view.of('novel', 'tracks')['a'].source == 'declared' and view.get('novel', 'a').value == 3 and view.get('missing', 'a') is None
+
+
+@pytest.mark.parametrize("name", ["expected_matches", "loop_expected_matches"])
+def test_an_expected_table_made_from_the_same_data_under_another_matrix_id_matches_and_one_from_other_data_does_not(name):
+    """An object id carries the reuse key of the step that made the object: a rebalance recomputed under a new version
+    can make a matrix of identical content under a new id, and the expected table reused by content then names the old
+    id (found by r2i of a kept Q12 workspace: the run stopped with `expected_matches` mismatch). The check asks
+    FactView.same_object, not `==`."""
+    def matrix(content):
+        return {'content': {'hash': content}, 'facts': {'weights': {'value': {'weight': {'ignore_diags': 2}}, 'source': 'engine'}}}
+
+    def expected(source):
+        facts = {'source_matrix': source, 'weight_column': 'weight', 'view': 'arms', 'ignore_diags': 2}
+        return {'facts': {k: {'value': v, 'source': 'engine'} for k, v in facts.items()}}
+    ids = {'mat-new': matrix('sha256:a'), 'mat-old': matrix('sha256:a'), 'mat-other': matrix('sha256:b'),
+           'exp-old': expected('mat-old'), 'exp-other': expected('mat-other'), 'exp-same': expected('mat-new')}
+    params = {'weight': 'weight', 'view': 'arms'}
+    results = {e: judge(name, ids, {'matrix': ['mat-new'], 'expected': [e]}, params)['result'] for e in ('exp-same', 'exp-old', 'exp-other')}
+    assert results == {'exp-same': 'pass', 'exp-old': 'pass', 'exp-other': 'mismatch'}
+    view = FactView({'matrix': ['mat-new']}, SimpleNamespace(get=ids.__getitem__))
+    assert view.same_object('mat-new', 'mat-old') and not view.same_object('mat-new', 'mat-gone') and not view.same_object('mat-new', 'mat-other')
+
+
+def test_a_check_that_compares_a_fact_holding_an_object_id_asks_same_object():
+    """Class: a fact that names an object by id (source_matrix ...) goes stale in a reused object when the upstream
+    step is recomputed to identical content under a new id. A check that compares such a fact with the consuming object
+    must use FactView.same_object. Instances found: expected_matches, loop_expected_matches (fixed). Not a member:
+    depth_draw_common_target (groups the draws of one step by source_matrix, compares nothing with a consumer)."""
+    import re
+    id_facts = re.compile(r"""facts\.(?:get|of)\(\s*['"](source_matrix|sampled_matrix|measurement_object_before|measurement_object_after|set_id|left_set_id|right_set_id)['"]""")
+    wanted = re.compile(r"""['"](source_matrix|sampled_matrix|measurement_object_before|measurement_object_after)['"]\s*:\s*\w+""")
+    offenders = []
+    for path in sorted((SET / 'checks').glob('*/check.py')):
+        text = path.read_text()
+        if (id_facts.search(text) or wanted.search(text)) and 'same_object' not in text and path.parent.name != 'depth_draw_common_target':
+            offenders.append(path.parent.name)
+    assert offenders == [], offenders
 
 
 def test_mitochondrial_aliases_agree_and_a_partly_unknown_reference_is_pass_with_unchecked_parts():
@@ -134,15 +171,26 @@ def test_depth_draws_to_a_common_target_are_judged_per_region_and_relabelled_ref
     assert judge('depth_draw_common_target', ids, {'matrix': ['d1', 'd2']})['result'] == 'mismatch'
 
 
-def test_pc1_orientation_reads_partial_unknown_zero_and_the_stronger_e2_correlation_per_region(tmp_path):
+def test_pc1_orientation_reports_weak_positive_e1_and_leaves_missing_or_zero_unchecked(tmp_path):
     store = Store(tmp_path)
-    register(store, 'track', {'gc_correlation': {
+    register(store, 'track', {'correlation_metric': 'spearman', 'gc_correlation': {
         'positive': {'E1': .9, 'E2': .1}, 'e2_stronger': {'E1': .1, 'E2': -.9}, 'missing_e2': {'E1': .2, 'E2': None}, 'unknown': {'E1': None, 'E2': .2},
         'zero': {'E1': 0., 'E2': .5}, 'negative_e2_stronger': {'E1': -.1, 'E2': .9}}}, 'pc1_track')
     result = run_check(SimpleNamespace(checks={'pc1_orientation': load('pc1_orientation')}), 'pc1_orientation', {'tracks': ['track']}, {}, store)
     verdicts = {v['unit'].split(' × ')[1]: v['result'] for v in result['verdicts']}
-    assert verdicts == {'positive': 'pass', 'e2_stronger': 'mismatch', 'missing_e2': 'pass', 'unknown': 'unchecked',
-                        'zero': 'mismatch', 'negative_e2_stronger': 'mismatch'}
+    assert verdicts == {'positive': 'pass', 'e2_stronger': 'pass', 'missing_e2': 'pass', 'unknown': 'unchecked',
+                        'zero': 'unchecked', 'negative_e2_stronger': 'unchecked'}
+
+
+def test_pc1_orientation_names_why_a_region_has_no_e1(tmp_path):
+    store = Store(tmp_path)
+    reason = 'one bin at this resolution'
+    register(store, 'track', {'correlation_metric': 'spearman', 'gc_correlation': {'chrA': {'E1': .9, 'E2': .1}, 'MT': {'E1': None, 'E2': None}},
+                              'e1_not_computed': {'MT': {'reason': reason}}}, 'pc1_track')
+    result = run_check(SimpleNamespace(checks={'pc1_orientation': load('pc1_orientation')}), 'pc1_orientation', {'tracks': ['track']}, {}, store)
+    verdicts = {v['unit'].split(' × ')[1]: v for v in result['verdicts']}
+    assert verdicts['chrA']['result'] == 'pass' and verdicts['MT']['result'] == 'unchecked'
+    assert reason in str(verdicts['MT'])                                     # the step's reason, not only "unknown"
 
 
 # ---- the policy the executor applies to what a check says -----------------------------------------------------------------
@@ -227,3 +275,32 @@ def test_a_mismatch_submits_no_pending_job_and_a_parallel_after_mismatch_starts_
     each["checks_after"] = [spec]
     stopped = execute(setup, compiled([each, step("downstream", "first")], ["input-a", "input-b"]))
     assert stopped["status"] == "stopped" and len(stopped["steps"]) == 2 and all(row["id"] == "first" for row in stopped["steps"])
+
+
+def test_an_operator_receives_the_ids_of_its_inputs_where_a_reused_table_names_the_same_data_under_an_old_id():
+    """Item 0 of F1, the operator half of the class: the lookups `expected[o.object_id]` over `source_matrix`, the
+    `sampling.source_matrix == obj.object_id` and `made.inputs == {matrix: [obj.object_id]}` of the reuse tests in the core set compare
+    an id a reused table holds with the id of the input. The engine hands the operator the facts spelled with the ids of its
+    own inputs wherever a stale id names the same content (executor.same_data_ids, the rule of FactView.same_object)."""
+    from hicagent.schema import StepInput
+    from tests.helpers.executor import Store as TestStore
+
+    def identity(oid, content):
+        return {'object_id': oid, 'type': 'matrix', 'content': {'hash': content, 'files': []}, 'facts': {}}
+    store = TestStore(Path('/nonexistent'))
+    store.identities = {'mat-0000000000aa': identity('mat-0000000000aa', 'sha256:a'),     # the matrix of this run
+                        'mat-0000000000bb': identity('mat-0000000000bb', 'sha256:a'),     # the same data under the id the table names
+                        'mat-0000000000cc': identity('mat-0000000000cc', 'sha256:c'),     # another matrix
+                        'exp-0000000000ee': identity('exp-0000000000ee', 'sha256:e')}
+    matrix = StepInput('mat-0000000000aa', 'matrix', Path('m'), None, {})
+    expected = StepInput('exp-0000000000ee', 'expected_table', Path('e'), None, {
+        'source_matrix': 'mat-0000000000bb', 'computation': {'inputs': {'matrix': ['mat-0000000000bb']}},
+        'other': 'mat-0000000000cc', 'gone': 'mat-0000000000ff', 'sample': 'ES-0123456789ab'})
+    out = executor.same_data_ids(store, {'matrices': [matrix], 'expecteds': [expected]})
+    facts = out['expecteds'][0].facts
+    assert facts['source_matrix'] == 'mat-0000000000aa' and facts['computation']['inputs'] == {'matrix': ['mat-0000000000aa']}
+    assert facts['other'] == 'mat-0000000000cc' and facts['gone'] == 'mat-0000000000ff' and facts['sample'] == 'ES-0123456789ab'
+    assert out['matrices'][0].object_id == 'mat-0000000000aa' and expected.facts['source_matrix'] == 'mat-0000000000bb'   # the input is not changed
+    twin = StepInput('mat-0000000000bb', 'matrix', Path('t'), None, {})          # two inputs hold the data: no id is chosen
+    out = executor.same_data_ids(store, {'matrices': [matrix, twin], 'expecteds': [expected]})
+    assert out['expecteds'][0].facts['source_matrix'] == 'mat-0000000000bb'

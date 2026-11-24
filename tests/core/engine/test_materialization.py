@@ -53,7 +53,7 @@ def case(root, shape='same', count=3, after_check=None):
                               operators={'fixture': Operator({}, executor._load_run(script), 'fixed-operator')})
     store = Store(root / 'workspace')
     specs = {f'out{i}': {'type': 'toy'} for i in range(count)}
-    step = dict(id='produce', operator='fixture', version='fixed-operator', params=dict(shape=shape, count=count),
+    step = dict(id='produce', operator='fixture', version='fixed-operator', code='fixed-code', runtime='fixed-runtime', params=dict(shape=shape, count=count),
                 spec=dict(inputs={}, outputs=specs, reads_facts={}, report=[]), **{'in': {}})
     if after_check:
         library.checks['bundle-check'] = object()
@@ -123,11 +123,19 @@ def test_an_after_check_reads_all_staged_objects_before_any_is_registered_and_th
 
 
 def test_a_failed_after_check_publishes_no_object_and_records_no_reuse(tmp_path):
+    markers = []
+
     def after_check(store, library, name, objects, params, staged):
         assert all(staged.resolve(ids[0]).path.exists() for ids in objects.values())
+        [job_scratch] = (store.root.parent / "scratch").glob("run-cold-*/produce-0")
+        marker = job_scratch / "operator.log"
+        marker.write_text("stopped after the check")
+        markers.append(marker)
         return check_result('mismatch')
     store, cold, _ = case(tmp_path / 'stopped', 'same', 3, after_check)
     assert cold['status'] == 'stopped'
+    [marker] = markers
+    assert not marker.exists()          # the run's scratch is removed when execution ends, also when stopped
     assert not list((store.root / 'objects').iterdir())
     with store._connect() as db:
         assert db.execute('SELECT count(*) FROM reuse').fetchone()[0] == 0

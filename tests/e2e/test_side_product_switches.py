@@ -90,3 +90,36 @@ def test_retention_baseline_leaves_observed_pairs_and_verdict_byte_identical(tmp
         assert (disabled_output / table).read_bytes() == (enabled_output / table).read_bytes()
     card = (disabled_output / 'cards.md').read_text()
     assert 'random retention baseline was skipped' in card and '[enabled]' in card
+
+
+def test_sample_loop_counts_do_not_require_union_strength(tmp_path, monkeypatch):
+    # two real loop runs (about 120 s alone): integration tier, beside the plan-only switch tests in core
+    monkeypatch.chdir(tmp_path)
+    ws = toy_workspace(tmp_path)
+    requested = ['loop_count_per_sample', 'loop_strength']
+    params = {'sample_loop_calls': ['enabled'], 'registered_positions': ['enabled']}
+    off = ws.compose(requested, params=params, plan_only=True)
+    assert off['status'] == 'completed', off['errors']
+    receipt = ws.store.read_receipt(off['run_id'])
+    assert not any('union_strength' in step['id'] for step in receipt['expanded'])
+    assert 'loop_count_per_sample' in {step['id'] for step in receipt['expanded']}
+    assert receipt['switched_off_outputs']['loop_strength_union'] == ['union_strength']
+
+    on = ws.compose(requested, params={**params, 'union_strength': ['enabled'], 'side_evidence': ['enabled']},
+                    plan_only=True)
+    assert on['status'] == 'completed', on['errors']
+    steps = ws.store.read_receipt(on['run_id'])['expanded']
+    assert 'loop_strength_union' in {step['id'] for step in steps}
+    assert any('union_strength.measure' in step['id'] for step in steps)
+
+    def asked_tables(plan):
+        run = ws.run_plan(plan['plan_id'])
+        assert run['status'] == 'completed', (run['errors'], run.get('failed_steps'))
+        receipt = ws.store.read_receipt(run['run_id'])
+        keys = {step['id']: step['reuse_key'] for step in receipt['steps'] if step['id'] in requested}
+        tables = {output['name']: ws.store.resolve(output['object_id']).path.read_bytes()
+                  for output in receipt['outputs'] if output['name'] in requested}
+        assert keys.keys() == tables.keys() == set(requested)
+        return keys, tables
+
+    assert asked_tables(off) == asked_tables(on)

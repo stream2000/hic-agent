@@ -28,8 +28,12 @@ from tests.e2e.six_queries import QUERIES, prepare
 
 # a whole query (setup of the module fixture counts toward its first test) can take minutes on a loaded host
 pytestmark = pytest.mark.timeout(1800)
-SMOKE = 'reference-drf-segments'   # the smoke query: the cheapest, and it reaches the CustardPy image too
-FROM_SCRATCH = ('boundary-multifactor-enrichment', 'reference-drf-segments')   # the cheapest two (~35 s each)
+SMOKE = 'boundary-multifactor-enrichment'   # the smoke query: the cheapest
+FROM_SCRATCH = ('boundary-multifactor-enrichment',)   # computed again in a fresh workspace (~35 s)
+# The reference-DRF chain reads its PC1 from a .hic through the CustardPy image (Juicer eigenvector, D136) and the synthetic
+# registry is cooler-only, so the query cannot run on it; it needs a real .hic with VC_SQRT (tests/e2e/test_juicer_eigenvector_manuscript.py
+# runs the producer on one, the compile of the chain is in tests/core/library/test_reference_drf.py).
+NEEDS_HIC = {'reference-drf-segments': 'its PC1 is Juicer eigenvector on a .hic (D136); the synthetic maps are coolers'}
 MATCH_RANK = 3   # the keyword matcher's ranking is a hint for the agent, which picks; the query must be near the top
 IMAGE = yaml.safe_load((ASSETS / 'sets/core/references/images/hicagent-assets.yaml').read_text())
 
@@ -97,7 +101,13 @@ def one_run(case, root, label, workspace, registry, env, evidence):
     return got
 
 
-@pytest.fixture(scope='module', params=[q if q == SMOKE else pytest.param(q, marks=pytest.mark.full) for q in QUERIES])
+# Every query owns a workspace and a first run/rerun pair. Its assertions share that pair.
+@pytest.fixture(scope='module', params=[
+    pytest.param(query, marks=[pytest.mark.xdist_group(f'mcp-query-{query}')]
+                 + ([pytest.mark.full] if query != SMOKE else [])
+                 + ([pytest.mark.skip(reason=NEEDS_HIC[query])] if query in NEEDS_HIC else []))
+    for query in QUERIES
+])
 def query_runs(request, prepared, e2e_runner, e2e_evidence):
     root, registry, cases = prepared
     case = cases[request.param]

@@ -6,6 +6,7 @@ import shutil
 from hicagent.candidate_measures import _changed, _changed_dependencies, definition_identity
 from hicagent.library.load import load
 from hicagent.library.sets import assemble_sources
+from tests.helpers.library import reached_helper
 from tests.helpers.library_tree import REPO, SYNTH_SET
 
 MEASURE, ASSEMBLY = 'reference_pc1', 'synth1'
@@ -57,10 +58,12 @@ def test_the_pin_follows_the_parts_a_registered_measure_uses_and_nothing_else(tm
     refused = _changed_dependencies(reference, _doc(base))
     assert refused is not None and f'reference {ASSEMBLY}' in refused
 
+    helper, helper_edit = reached_helper(REPO / 'sets/core/operators', 'compartment_call.py')
     used = _copy(tmp_path, 'used', [
         ('core/checks/pc1_orientation/check.py', _append('\n# a used check edit\n')),
         ('core/fragments/reference-track/fragment.yaml', _append('\nnote: a used fragment edit\n')),
-        ('core/operators/_common.py', _append('\n# a used helper edit\n')),
+        # the code of an operator is what its closure reaches, not the bytes of a file: only a helper it reaches moves it
+        (f'core/operators/{helper}', helper_edit),
     ])
     changed = {part for part, digest in _identity(used).items() if base.get(part) != digest}
     assert {'check pc1_orientation', 'fragment reference-track', 'operator compartment_call'} <= changed

@@ -24,7 +24,7 @@ def defaults(name, **changes):
 ORDER = ['Control', 't20', 't40', 't60']
 
 
-def course(tmp_path, readings, difference='abs_difference', ruler='Control'):
+def course_outputs(tmp_path, readings, difference='abs_difference', ruler='Control'):
     tmp_path = tmp_path / f'run{len(list(tmp_path.glob("run*")))}'
     tmp_path.mkdir(parents=True)
     frame = pd.DataFrame([dict(sample=s, condition=c, value=v) for s, (c, v) in readings.items()])
@@ -32,7 +32,12 @@ def course(tmp_path, readings, difference='abs_difference', ruler='Control'):
     pairs = sample_pair_difference.run(fresh(tmp_path, 'p'), {'values': [StepInput('values', 'metric_table', tmp_path / 'values.parquet', None, {})]},
                                        defaults('sample_pair_difference', value='value', difference=difference))
     obj = StepInput('pairs', 'metric_table', pairs.files['pairs'], None, pairs.facts['pairs'])
-    out = trajectory_steps.run(fresh(tmp_path, 's'), {'pairs': [obj]}, defaults('trajectory_steps', order=ORDER, ruler_condition=ruler))
+    return trajectory_steps.run(fresh(tmp_path, 's'), {'pairs': [obj]},
+                                defaults('trajectory_steps', order=ORDER, ruler_condition=ruler))
+
+
+def course(tmp_path, readings, **kwargs):
+    out = course_outputs(tmp_path, readings, **kwargs)
     return (read_table(out.files['endpoints'])[0], read_table(out.files['endpoint_summary'])[0],
             read_table(out.files['sample_values'])[0])
 
@@ -45,6 +50,20 @@ def scales(tmp_path, readings, **kw):
 
 
 CONTROL = {'C1': ('Control', 4.0), 'C2': ('Control', 4.4), 'C3': ('Control', 3.8)}     # mean 4.0667, pairs 0.2 / 0.4 / 0.6
+
+
+def test_within_variation_steps_stay_inconclusive_even_when_the_endpoint_exceeds_the_reference_ruler(tmp_path):
+    readings = {f'{condition}-{i}': (condition, 4.0 + shift + spread)
+                for condition, shift in zip(ORDER, (0.0, 0.4, 0.8, 1.2))
+                for i, spread in enumerate((-0.3, 0.0, 0.3))}
+    course = course_outputs(tmp_path, readings)
+    steps, summary, endpoint = (read_table(course.files[name])[0]
+                                for name in ('steps', 'summary', 'endpoint_summary'))
+    assert steps.verdict.eq('within_replicate_variation').all()
+    assert steps.strength.eq('not_clear').all()
+    assert summary.iloc[0]['shape'] == 'no_clear_change'
+    assert summary.iloc[0]['strength'] == 'not_clear'
+    assert endpoint.endpoint_vs_ruler.eq('beyond_ruler_pairs').all()
 
 
 def _effect_onset_fraction_and_last_step_against_the_control_fluctuation(tmp_path):
@@ -453,6 +472,9 @@ def test_pc1_repeat_comparison_aligns_the_bins_by_coordinate_and_parameterizes_t
     assert result['r'] == np.corrcoef([-2., 0., 1., 3.], [-1., -1., 2., 4.])[0, 1] and result['n_valid'] == 4
     assert result['label_difference'] == .25                                      # the bin at exactly 0 is counted as A, so one of four differs
     assert pc1.compare(a, b, 'B')['label_difference'] == 0 and pc1.compare(a, b, 'exclude')['n_valid'] == 3
+    assert pc1.compare(a, b.assign(chrom='Toy')) == result
+    with pytest.raises(ValueError, match='chrToy.*chrOther'):
+        pc1.compare(a, b.assign(chrom='chrOther'))
     with pytest.raises(ValueError, match='Insufficient common'):
         pc1.compare(a.iloc[:2], b)
     with pytest.raises(ValueError, match='Insufficient common'):

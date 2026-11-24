@@ -72,13 +72,15 @@ def summarize(a):
                 first = (message[0] if message else '')[:160].replace('|', '/')
                 node = f"{c.get('classname', '').replace('.', '/')}.py::{c.get('name')}"
                 lines.append(f'| `{node}` | {kind(f.get("message") or f.text)} | {first} |')
-        # core stays short enough to run on every commit: name each test over the line
-        slow = sorted(((float(c.get('time') or 0), c) for c in cases), key=lambda x: -x[0]) if a.tier == 'core' else []
-        slow = [(t, c) for t, c in slow if t > SLOW_SECONDS]
+        slow = sorted(((float(c.get('time') or 0), c) for c in cases), key=lambda x: -x[0])
+        over_limit = sum(t > SLOW_SECONDS for t, _ in slow) if a.tier == 'core' else 0
         if slow:
-            lines += ['', f'**{len(slow)} test(s) over {SLOW_SECONDS} s in core**: make it smaller (less data, fewer steps) or move it to e2e.', '',
-                      '| seconds | test |', '|---:|---|']
-            lines += [f"| {t:.0f} | `{c.get('classname', '').replace('.', '/')}.py::{c.get('name')}` |" for t, c in slow]
+            if over_limit:
+                lines += ['', f'**{over_limit} test(s) over {SLOW_SECONDS} s in core**. Make them smaller or move them to e2e.']
+            lines += ['', '**Slowest tests (including setup and teardown)**', '', '| seconds | test |', '|---:|---|']
+            for t, c in slow[:max(10, over_limit)]:
+                node = f"{c.get('classname', '').replace('.', '/')}.py::{c.get('name')}"
+                lines.append(f'| {t:.2f} | `{node}` |')
     text = '\n'.join(lines) + '\n'
     (out / 'SUMMARY.md').write_text(text)
     print(text, end='')

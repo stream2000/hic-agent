@@ -23,7 +23,7 @@ overrides: []                   # paths of other sets' files this set replaces (
 
 - **`requires`.** List every set whose assets you use. A name you use must be defined in your set or in a set you
   require, directly or through another set. Registration refuses any other name, naming the file that uses it.
-- **Tool roles.** The roles are `environment`, `execution_environment`, `composer`, `cards`, `response` and
+- **Tool roles.** The roles are `environment`, `execution_environment`, `build`, `composition`, `cards`, `response` and
   `listing`. Exactly one enabled set declares each of them; in the standard repository that is `core`. Leave them out
   of your manifest unless your set is meant to replace core's tools.
 
@@ -87,4 +87,4 @@ template version depends only on content, so moving an asset between sets does n
 
 `tests/core/runtime/test_asset_sets.py::test_a_new_set_with_a_new_kind_of_definition_loads_without_an_engine_change`
 writes such a set from scratch and loads it. To check yours, register a workspace with it enabled
-(`ws.register_assets()`). Registration runs the scope check and the composer's `--check` over the whole library.
+(`ws.register_assets()`). Registration runs the scope check and the build tool's `--check` over the whole library.

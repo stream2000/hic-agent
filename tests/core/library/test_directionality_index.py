@@ -76,6 +76,34 @@ def test_raw_di_equals_the_dense_formula_on_every_chromosome_with_ends_and_empty
     assert got.upstream.iloc[5] == full[5, 2:5].sum() and got.downstream.iloc[5] == full[5, 6:9].sum()
 
 
+def test_cut_window_keeps_the_available_flanks_at_both_ends(tmp_path):
+    bins = pd.DataFrame({'chrom': ['c1'] * 6, 'start': np.arange(6) * BIN, 'end': np.arange(1, 7) * BIN})
+    pixels = pd.DataFrame([(0, 1, 2), (0, 2, 4), (1, 2, 2), (2, 3, 3), (3, 5, 5)],
+                          columns=['bin1_id', 'bin2_id', 'count'])
+    path = tmp_path / 'ends.cool'
+    cooler.create_cooler(str(path), bins, pixels)
+
+    full = run(tmp_path, path, di_window=20, ends='none')
+    cut = run(tmp_path, path, di_window=20, ends='cut_window')
+    np.testing.assert_allclose(full.di, [np.nan, np.nan, -1, 0.5, np.nan, np.nan])
+    np.testing.assert_allclose(cut.di, [6, 0, -1, 0.5, np.nan, -5])
+    np.testing.assert_array_equal(cut.upstream, [0, 2, 6, 3, 0, 5])
+    np.testing.assert_array_equal(cut.downstream, [6, 2, 3, 5, 0, 0])
+
+
+def test_both_di_fragments_hand_the_end_rule_to_the_operator():
+    # read, not composed (a compose costs about a minute): the DI step takes ends, and the family, which includes it
+    # and hands parameters on by name, declares it too
+    import yaml
+    from tests.helpers.library import SET
+    read = lambda name: yaml.safe_load((SET / f'fragments/{name}/fragment.yaml').read_text())
+    di, family = read('directionality-index'), read('directionality-family')
+    (step,) = [step for step in di['steps'] if step.get('operator') == 'directionality_index']
+    assert step['params']['ends'] == '$ends' and di['parameters']['ends']['default'] == 'none'
+    assert family['parameters']['ends'] == di['parameters']['ends']
+    assert any(step.get('include') == 'directionality-index' for step in family['steps'])
+
+
 def test_a_bin_with_an_empty_side_keeps_its_value_and_equal_sides_give_zero(tmp_path):
     path, full = make_cooler(tmp_path)
     full2 = full.copy()
@@ -229,3 +257,25 @@ outputs:
         assert receipt['status'] == 'needs_input', receipt
         assert not receipt.get('steps')
         assert any(row['check'] == check and row['result'] == 'mismatch' for row in receipt['checks'])
+
+
+def test_boundary_di_correlation_uses_aligned_offsets_and_independent_random_bins():
+    from scipy.stats import spearmanr
+
+    profile = operator_module('directionality_index_profile')
+    rng = np.random.default_rng(17)
+    a, b = rng.integers(0, 10, size=(2, 50)).astype(float)
+    start = np.arange(len(a)) * BIN
+    tracks = {name: pd.DataFrame({'chrom': 'c1', 'start': start, 'end': start + BIN, 'di': values})
+              for name, values in [('A', a), ('B', b)]}
+    sites = pd.DataFrame({'chrom': ['c1', 'c1'], 'start': [190, 20], 'end': [200, 30]})
+    mid = sites.assign(mid=(sites.start + sites.end) // 2)
+    observed, null = profile.boundary_correlations(tracks, sites, mid, {'A': 'C', 'B': 'T'}, draws=12, seed=9)
+    rng = np.random.default_rng(9)
+    expected_null = np.array([spearmanr(rng.choice(a, 20, replace=False),
+                                       rng.choice(b, 20, replace=False)).statistic for _ in range(12)])
+    expected = spearmanr(a[9:30], b[9:30]).statistic
+    np.testing.assert_allclose(null.spearman, expected_null, atol=1e-15)
+    assert observed.iloc[0].spearman == pytest.approx(expected)
+    assert observed.iloc[0].empirical_p == (expected_null >= expected).mean()
+    assert np.isnan(observed.iloc[1].spearman)

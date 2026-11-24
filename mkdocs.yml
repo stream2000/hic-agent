@@ -44,6 +44,7 @@ nav:
       - Glossary: queries/glossary.md
   - Evaluation:
       - What evaluation must read out: evaluation/index.md
+      - Scoring (read first): evaluation/scoring.md
       - Paired design: evaluation/paired-design.md
       - Metrics: evaluation/metrics.md
       - Reference answers and tolerances: evaluation/gold-and-tolerance.md

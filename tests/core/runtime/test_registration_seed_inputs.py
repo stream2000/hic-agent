@@ -15,7 +15,7 @@ def test_seed_revalidates_changed_external_payload(tmp_path, kind):
         (assets / directory).mkdir(parents=True)
     payload = tmp_path / 'external-payload'
     payload.write_text('valid')
-    (assets / 'assetset.yaml').write_text('name: core\nversion: test\nenvironment: env.yaml\ncomposer: tools/render.py\n')
+    (assets / 'assetset.yaml').write_text('name: core\nversion: test\nenvironment: env.yaml\nbuild: tools/render.py\n')
     (assets / 'env.yaml').write_text('name: synthetic\n')
     (assets / 'operators/_common.py').write_text('')
     (assets / 'tools/render.py').write_text(
@@ -50,7 +50,7 @@ def test_registration_validates_on_a_machine_without_the_worker_image(tmp_path, 
     assets = repository / 'sets/core'
     for directory in ('operators', 'tools'):
         (assets / directory).mkdir(parents=True)
-    (assets / 'assetset.yaml').write_text('name: core\nversion: test\nenvironment: env.yaml\ncomposer: tools/render.py\n')
+    (assets / 'assetset.yaml').write_text('name: core\nversion: test\nenvironment: env.yaml\nbuild: tools/render.py\n')
     (assets / 'env.yaml').write_text('name: synthetic\n')
     (assets / 'operators/_common.py').write_text('')
     (assets / 'tools/render.py').write_text(

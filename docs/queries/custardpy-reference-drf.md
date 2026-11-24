@@ -6,11 +6,11 @@ source: "assets/queries/reference-drf-segments/query.yaml; assets/measures/refer
 
 # CustardPy reference-relative DRF
 
-`reference-drf-segments` is the scientific query. It names five measures: `reference_relative_drf`,
-`reference_drf_selection`, `reference_drf_script_segments`, `reference_drf_transition_profiles` and
+`reference-drf-segments` is the scientific query. It names four measures: `reference_relative_drf`,
+`reference_drf_script_segments`, `reference_drf_transition_profiles` and
 `reference_drf_selected_cosine`. `reference-drf-family` and `reference-drf-chain` supply the generated engine wiring. The query computes DRF for
-every caller-selected sample, independent-unit group intervals, effect-selected bins and touching segments,
-reference PC1 transition relationships, aligned two-sided PC1/DRF profiles, and the descriptive cosine of local
+every caller-selected sample (the profiles and the cosine read it), the differential segments with the CustardPy script's own
+group intervals and touching bins, reference PC1 transition relationships, aligned two-sided PC1/DRF profiles, and the descriptive cosine of local
 relative-contact matrices.
 
 This measurement is separate from `directional_frequency`, which computes a single-sample log2 ratio of
@@ -49,10 +49,12 @@ intervals and requires `abs(treated group mean DRF) > 0.7`. The threshold is on 
 treatment-minus-baseline difference. The comparison target is the caller's `reference_condition`,
 distinct from the single reference matrix selected by `reference_samples`.
 
-`getBedfromList` merges directly adjacent selected bins regardless of sign. `merge_direction: any`
-preserves this; `same` additionally requires equal sign. Nonselected bins, genomic gaps and chromosome
-boundaries are never bridged. The segment peak is the selected-bin mean with largest absolute value,
-excluding the half-open segment end; the source `addmaxval` instead includes that end in its label slice.
+`getBedfromList` merges directly adjacent selected bins regardless of sign; nonselected bins, genomic gaps and
+chromosome boundaries are never bridged. The segment table is the script's own (`reference_drf_custardpy`): its
+`maxval` is the mean DRF at the bin of largest absolute value over the label slice `start:end`, which includes the
+bin that starts at the segment end (`addmaxval`). Since 4b the segments are computed once, by the script: the native
+re-implementation (per-bin intervals, screen and segments in the engine) was retired, with its `segment_calling`,
+`interval_samples`, `independent_units`, `merge_direction` and `min_segment_bins` parameters.
 
 The original CustardPy notebooks illustrate RPM relative matrices, DRF and PC1 in the same local regions. They use
 older `DirectionalFreqRatio`/`make3dmatrixRatio` imports. Their illustrated regions and sample names are not
@@ -61,11 +63,9 @@ defaults or expected results in this package.
 ## Standard roles
 
 The query carries the standard way of choosing the roles this question needs: which samples are the treated
-side, which the comparison side, which count as interval units, which map is the DRF reference, how segments are
-called and which samples enter the similarity (`standard_roles` in
+side, which the comparison side, which map is the DRF reference and which samples enter the similarity (`standard_roles` in
 `assets/sets/lab/queries/reference-drf-segments/query.yaml`; the class names are `group_classes` in `vocabulary/`).
-The operators keep every choice (`reference_drf_custardpy` still takes any two sides, the native chain any
-units); the standard fills a role only when the call names none of them. It is written into the query, not a
+The operators keep every choice (`reference_drf_custardpy` still takes any two sides); the standard fills a role only when the call names none of them. It is written into the query, not a
 measure, because it is about how this kind of question picks its parameters, not about what a quantity is; it
 changes no computation, only which values arrive.
 
@@ -80,11 +80,9 @@ merged control.
 | Role | Rule (no sample names) | Source |
 |---|---|---|
 | treated side | the registered group of class "cohesin and loaders" | Methods |
-| comparison side | the registered group(s) of class "others (including control)", not only the control replicates | Methods |
+| comparison side | every registered group the treated side does not name ("one group against all the others, controls included", `comparison_groups=['@others']`), when the registry carries the group column; a grouping derived from perturbation targets keeps its one "others" class | Methods |
 | neither side | the class "cohesin unloaders"; every other registered group | Methods |
-| interval units | every registered sample on a side, a merged map listed as its own sample included | authors' saved lists (the paper does not say) |
 | DRF reference map | the one merged map of the registry's reference condition; none or several: the call names it | authors' saved lists (first map) |
-| segment calling | `custardpy_script`; the native chain stays beside it as the cross-check | Methods, CustardPy |
 | similarity samples | one representative map per perturbation target among the perturbed samples (a control or vehicle is not a perturbation; a double knockdown is a target of its own), the merged map when one exists, labelled by target (`samples.<name>.perturbation_target`); withheld, and said, when a target has several maps and no single merged map or the registry records no target | authors' Fig. 7e sample list (`similarity_reference`) |
 
 **Perturbation targets and the vocabulary.** The registry records what each sample's perturbation acts on
@@ -125,28 +123,25 @@ gets the sides from the vocabulary; one that records neither is asked. The plan 
 of the cards state the roles ("Standard roles ... treated side = ...; comparison side = ...; on neither side: ...") and
 answer the worry that a merged map and its libraries count twice: what the authors did, the group sizes with and without
 the merged maps, and the t multiplier of the 99% interval at each. A call that sets a role itself (own `groups`, other
-`treated_groups`, `interval_samples`, `reference_samples`, `segment_calling`) replaces that role, and the same places list
+`treated_groups`, `reference_samples`) replaces that role, and the same places list
 what it replaced and what the standard would have been (`how.sides.standard.changes`, `hicagent.sides.sides_lines`).
 
 ## Scientific and execution contract
 
-Intervals use finite evaluable readings from declared independent units only. Declare `interval_samples`
-or `independent_units`; verified registry independence can also provide eligibility; when the two sides come
-from the registry's grouping (`treated_groups`, `comparison_groups`, below) every registered sample on a side is
-one unit. A merged map the registry lists as its own sample (`map_kind: merged`) is that sample and counts as
-registered; pooled/derived maps (the engine's own pools, facts `pooled`, `members`, `source_samples`) never enter
-n, even if explicitly selected.
+The script counts every map of a side in its group's 99% interval. When the two sides come from the registry's
+grouping (`treated_groups`, `comparison_groups`, below) every registered sample on a side is one map. A merged map the
+registry lists as its own sample (`map_kind: merged`) is that sample and counts as registered.
 
 **Sides from the registry's grouping** (`compiler.registered_sides`, `Dataset.grouping`): a column of the registry's
 sample table (`samples.<name>.table.<column>`, `data/registry/FIELDS.md`) that splits the samples into groups is the
 grouping; `group_column` names it (default: the only such column), `treated_groups` and `comparison_groups` name
 its values for the two sides (several comparison values pool into one group, `a+b`). They fill `groups`,
-`reference_condition` (the comparison side) and `interval_samples` as the call's values (source `derived from the
+`reference_condition` (the comparison side) as the call's values (source `derived from the
 dataset`), and `how.sides` records which samples are on which side; the plan page and the first screen of the cards
 state it (`hicagent.sides.sides_lines`). A call that gives neither side, nor groups or conditions, while the registry
-has a grouping is asked for both sides (`needs`). A call that gives its own `groups` or `interval_samples` replaces
-the registered grouping or units, and the delivery says where they differ: samples of a registered group the call
-leaves out, units it does not count. The registry cannot say which value is the treated side; that comes from the
+has a grouping is asked for both sides (`needs`). A call that gives its own `groups` replaces
+the registered grouping, and the delivery says where they differ: samples of a registered group the call
+leaves out. The registry cannot say which value is the treated side; that comes from the
 standard roles when its values are the standard's classes, otherwise from the call. The shared registry patch
 preserves declared pool lineage. Duplicate sample identities or independent units are rejected. Singleton and
 empty-support intervals have unavailable bounds; a zero-variance group with n>=2 has a point interval (an intentional
@@ -157,21 +152,20 @@ Each registered operation does one computation or decision:
 
 1. `reference_drf`: normalized, filtered reference-relative per-bin measurement, using sparse matrices
    and bounded dense tiles with enough halo for both median filters.
-2. `reference_drf_intervals`: groupwise independent-unit intervals and membership.
-3. `reference_drf_screen`: effect/interval selection from computed intervals.
-4. `reference_drf_segments`: touching selected-bin segments.
-5. Existing `compartment_call` and `compartment_transitions`: GC-oriented PC1 and finite touching
-   sign transitions, zero assigned A, transition position at the right bin's start. The compartment axis is E1 by
-   default; where E2 correlates more strongly with GC than E1 the pc1_orientation check stops the
-   run after compartment_call, and compartment_axis="gc" takes the eigenvector most correlated with GC per region
-   (accept=["pc1_orientation"] keeps E1 and names the regions on top of the answer).
-6. `reference_drf_relations`: overlap and nearest relationships using existing `interval_relations`. The transition
+2. `reference_drf_custardpy`: the differential segments, by the CustardPy script run unchanged in its image.
+3. Existing `compartment_call` and `compartment_transitions`: GC-oriented PC1 and finite touching
+   sign transitions, zero assigned A, transition position at the right bin’s start. The cooltools route defaults
+   to `compartment_axis=e1_unless_off_axis`, the first vector in cooltools eigenvalue order unless its absolute Spearman ρ with
+   GC is below 0.1 and another vector beats it by 0.1. `compartment_axis=gc` selects the largest absolute ρ whatever its size;
+   `compartment_axis=E1` never switches. CustardPy’s Juicer route uses PC1.
+   `pc1_orientation` reports Spearman ρ, the chosen axis and the weakest region. The computed regions remain available.
+4. `reference_drf_relations`: overlap and nearest relationships using existing `interval_relations`. The transition
    interval is the right bin, so a segment ending exactly at a transition has no overlap row at
    transition_flank_bp 0 but a nearest distance of 0; the card lists each segment's nearest distance beside the
    overlap counts.
-7. `reference_drf_profiles`: segment-midpoint aligned two-sided PC1/DRF long tables.
-8. `reference_drf_cosine`: local relative-contact sample/condition pair similarities and distributions.
-9. `reference_drf_grouping`: optional descriptive clustering from cosine pairs.
+5. `reference_drf_profiles`: segment-midpoint aligned two-sided PC1/DRF long tables.
+6. `reference_drf_cosine`: local relative-contact sample/condition pair similarities and distributions.
+7. `reference_drf_grouping`: optional descriptive clustering from cosine pairs.
 
 Effect thresholds do not affect DRF, intervals or PC1 reuse keys. Grouping counts do not affect cosine.
 The typed `drf_reference_track` and `drf_tracks` inputs can replace PC1 computation with existing

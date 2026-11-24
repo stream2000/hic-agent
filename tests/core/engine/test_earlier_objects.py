@@ -16,6 +16,9 @@ from hicagent.mcp_server import earlier_lines
 from tests.core.engine.conftest import FIXTURES
 from tests.helpers.engine import toy_registry
 
+# The assertions share two completed runs in one workspace.
+pytestmark = pytest.mark.xdist_group('earlier-objects')
+
 SCRIPT = {'script': 'summary.py',
           'inputs': {'reference_set': {'type': 'boundary_set', 'count': {'min': 1, 'max': 1}}},
           'outputs': {'summary': {'type': 'feature_summary_table'}},

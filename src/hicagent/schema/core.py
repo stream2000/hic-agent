@@ -86,10 +86,13 @@ class StepContext:
     references: Mapping[str, Any]
     run_id: str = ''
     container: Any = None      # hicagent.container.ContainerRun for operators registered with `container`
+    job_cores: int | None = None  # fixed grant explicitly requested for this step
 
 
 @dataclass
 class StepOutput:
     files: dict[str, Path]
     facts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # read_bin_size optionally records the actual matrix resolution in bp. Use an int,
+    # a sorted list for several layers, or a mapping from sample to its int or list.
     stats: dict[str, Any] = field(default_factory=dict)

@@ -128,7 +128,7 @@ outside the query.
 **Question.** Where do directional contacts change relative to a chosen reference map, how do those regions
 relate to reference compartment transitions, and which samples show similar changes there?
 
-**Measures.** `reference_relative_drf`, `reference_drf_selection`, `reference_drf_script_segments`,
+**Measures.** `reference_relative_drf`, `reference_drf_script_segments`,
 `reference_drf_transition_profiles`, `reference_drf_selected_cosine`.
 
 **Needs.** One reference matrix and the groups that define the two sides (from the dataset's grouping or the
@@ -139,8 +139,14 @@ caller). The single-sample downstream/upstream ratio is a different measure and 
 - **Replicate rule.** Where a change is judged, the verdict compares across-condition pairs of samples with
   replicate pairs of the control (and, in some measures, of the compared condition). It is *beyond* only when
   every across pair is farther apart than every replicate pair; seeds that disagree give *uncertain*.
-- **Depth.** A family is recomputed at equal depth only when a depth-sensitive measure compares samples that
-  differ in depth by more than the control's own replicates do; the plan decides, not the call.
+- **Depth.** If an asked depth-sensitive measure compares samples with a measured depth ratio above 1 and
+  has no replicate baseline for that comparison, the plan runs three draws (seeds 0, 1 and 2) and reads its main
+  number at equal depth. By default each chromosome uses the shallowest selected sample's cis contact depth.
+  With a replicate baseline, a depth gap beyond that baseline prompts a recommendation. Give
+  `depth_seeds: []` or the family's seeds parameter as `[]` to keep the full-depth reading. Give
+  `[0, 1, 2]` to request all available same-depth readings in the family. Automatic draws compute the
+  same-depth readings that supply an asked measure's main number and their prerequisites. The plan and
+  receipt list skipped same-depth readings and the switch to request them.
 - **Reference sets.** Loop positions, boundaries and compartment tracks that serve as the reference are chosen
   once, from the control, so every sample is measured at the same positions; because the positions come from the control, they favour it by construction, and each method page lists this as a limit.
 - **Inputs not in the dataset.** Peak, loop, TAD, gene and signal sets enter as declared external sets; the

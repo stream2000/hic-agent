@@ -387,3 +387,26 @@ def test_the_parameter_table_gives_an_expected_step_one_diagonal_setting_the_mas
     rows = [row for row in parameter_rows(receipt, jobs, ws.store) if row[0].startswith('exp')]
     diagonal = [row for row in rows if row[1] in ('ignore_diags', 'balanced masked diagonals')]
     assert [(row[1], str(row[2])) for row in diagonal] == [('ignore_diags', str(mask))], rows
+
+
+def test_an_output_group_with_no_delivered_file_gets_no_manifest_and_no_record_only_folder(tmp_path):
+    """Every table of an output was empty (recorded as not produced): its folder would hold a manifest and
+    the engine notes and nothing else, and the folder README has no table to describe (a StopIteration)."""
+    from hicagent.foreach_delivery import write_manifests
+
+    class Sink:
+        info = {}
+
+        def write_json(self, path, value):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value))
+            return True
+
+    entry = dict(object_id='o1', sample=None, label={}, sha256={}, names={'levels.tsv': 'result/q/out/levels.tsv'})
+    groups = {'out': dict(base='result/q/out', entries=[entry], per_object=False)}
+    copied = {}
+    write_manifests(groups, {}, tmp_path, Sink(), copied)
+    assert copied == {} and not (tmp_path / 'result/q/out/manifest.json').exists()
+    located = {'result/q/out/levels.tsv': ('result/q/out/levels.tsv', {})}
+    write_manifests(groups, located, tmp_path, Sink(), copied)
+    assert list(copied) == ['result/q/out/manifest.json']

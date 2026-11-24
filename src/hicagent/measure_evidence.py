@@ -38,6 +38,25 @@ def plan_definitions(compiled, library, *, lowering, named):
             item['defined_by'] = candidate['origin']
         for name in step['spec']['outputs']:
             definitions[sid + '.' + name].append(item)
+    # A workspace operator (register_operator) is unreviewed code like a new script: its outputs name it, so the run
+    # page says what rests on it and the card does not credit them to a registered measure upstream (gap-fill 11-21).
+    registered = getattr(library, 'registered_operators', None) or {}
+    images = getattr(library, 'image_records', {})
+    for step in compiled.get('steps', ()):
+        if 'spec' not in step:
+            continue
+        items = []
+        if (name := step.get('operator')) in registered:
+            items.append(dict(name=name, origin='workspace operator', revision=registered[name]))
+        spec = step['spec']
+        for name in dict.fromkeys((spec.get('environment'), (spec.get('container') or {}).get('image'))):
+            if (record := images.get(name, {})).get('workspace'):
+                revision = 'sha256:' + record['sha256'].removeprefix('sha256:')
+                items.append(dict(name=name, origin='workspace image', revision=revision))
+        for output in spec['outputs']:
+            for item in items:
+                if item not in definitions[step['id'] + '.' + output]:
+                    definitions[step['id'] + '.' + output].append(item)
     return dict(definitions)
 
 

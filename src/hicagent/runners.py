@@ -2,8 +2,8 @@
 
 Config keys: `runner` is "image" (default: steps run in the registered worker image), "host" (steps run in this
 Python environment, a supported option for machines without the image) or "module:factory". `runner_options` is
-passed to the plugin factory. Its optional `memory_limit_gb` (GiB) caps declared job memory on the plugin's
-execution host. `execution_environment` supplies the default registration before the asset set declares one.
+passed to the plugin factory. Its optional `memory_limit_gb` (GiB) gives the budget on the plugin's execution host
+when memory admission is enabled. `execution_environment` supplies the default registration before the asset set declares one.
 The image installed at a local path is described by the JSON sidecar scripts/runtime/build-assets-image.sh writes
 beside it, or by `execution_images[name]`; either replaces the registered digest, size and interpreter
 (hicagent.library.load.installed_image).
@@ -25,7 +25,7 @@ import sys
 from threading import Lock
 import time
 
-from hicagent.container import APPTAINER, THREAD_LIMITS, ContainerRun, check_bindable
+from hicagent.container import APPTAINER, THREAD_LIMITS, ContainerRun, check_bindable, image_unavailable
 from hicagent.library.load import installed_image
 from hicagent import script_entry
 from hicagent.step import StepResult, now, receive, send
@@ -106,20 +106,51 @@ def worker_image(config, library, environment):
     else:
         path = config.image_path(name, {"path": f"{name}.sif"})
         record = installed_image(config, name, path) or {}
-    if "://" not in path and not Path(path).is_file():
-        raise ValueError(f"no image for environment {name} at {path}; build it with scripts/runtime/build-assets-image.sh "
-                         f"{path} (Apptainer + conda-pack), or set runner: host (HICAGENT_RUNNER=host) to run steps in "
-                         "this Python environment")
+    explicit = name in config.values.get("container_images", {})
+    digest = record.get("sha256") or (path.rsplit("@", 1)[-1] if "@sha256:" in path else None)
+    if missing := image_unavailable(name, path, digest, explicit):
+        raise ValueError(f"no image for environment {name}: {missing}; or build it with "
+                         f"scripts/runtime/build-assets-image.sh {path} (Apptainer + conda-pack), or set runner: host "
+                         "(HICAGENT_RUNNER=host) to run steps in this Python environment")
     return name, path, record
+
+
+def cuda_device(config, enabled):
+    """Return the single CUDA device assigned by the launcher for a declared image script."""
+    if enabled and config.get("runner", "image") == "image" and not config.get("cuda_fallback"):
+        device = config.get("cuda_device")
+        if device is not None:
+            device = str(device)
+            if not re.fullmatch(r"(?:[0-9]+|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})", device):
+                raise ValueError("cuda_device (HICAGENT_CUDA_DEVICE) must be one GPU index or a full NVIDIA GPU UUID")
+            return device
 
 
 def environment(config, library, step):
     if config.get("runner", "image") == "host":
         return {"mode": "host"}
-    name, path, record = worker_image(config, library, step["spec"].get("environment"))
+    spec = step["spec"]
+    prefers_cuda = spec.get("execution", {}).get("cuda")
+    device = cuda_device(config, prefers_cuda)
+    name, path, record = worker_image(config, library, spec.get("environment"))
     digest, size, transport = _check_image(path, record, Path(config.scratch) / DIGESTS)
-    return {"mode": "image", "image": name, "path": path, "sha256": digest,
-            "size": size, "transport": transport, "executable": record.get("python", WORKER_PYTHON)}
+    actual = {"mode": "image", "image": name, "path": path, "sha256": digest,
+              "size": size, "transport": transport, "executable": record.get("python", WORKER_PYTHON)}
+    if device is not None:
+        actual.update(cuda_identity(config), cuda_device=device)
+        if libs := config.get("cuda_userspace_libs"):
+            actual["cuda_userspace_libs"] = str(Path(libs).expanduser() / "lib")
+            actual["cuda_device_index"] = int(config.get("cuda_device_index"))
+    elif prefers_cuda and (reason := config.get("cuda_fallback")):
+        actual["cuda_fallback"] = reason
+    return actual
+
+
+def cuda_identity(config):
+    identity = {"accelerator": "cuda"}
+    if arch := config.get("cuda_arch"):
+        identity["cuda_arch"] = str(arch)
+    return identity
 
 
 def verify_compiled_environment(step, actual):
@@ -127,7 +158,7 @@ def verify_compiled_environment(step, actual):
     expected = step.get("execution")
     if expected is None:  # compatibility for manually assembled executor plans
         return
-    matches = expected["mode"] == actual["mode"]
+    matches = all(expected.get(key) == actual.get(key) for key in ("mode", "accelerator", "cuda_arch"))
     if matches and actual["mode"] == "image":
         image = expected.get("environment") or {}
         if actual["transport"] == "oci":
@@ -146,7 +177,9 @@ def reference_paths(references):
             path = reference.get(key)
             if isinstance(path, (Path, str)):
                 yield Path(path)
-        yield from (Path(path) for path in reference.get("gc", {}).values())
+        for kind in ("gc", "at", "cpg_oe"):
+            yield from (Path(path) for path in reference.get(kind, {}).values())
+        yield from recorded_paths(reference.get("registered_files", []))
 
 
 def recorded_paths(value):
@@ -188,7 +221,9 @@ def job_paths(job):
             yield from recorded_paths(obj["facts"])
     yield from recorded_paths(job.params)
     yield job.source
-    if job.package and (not job.asset_root or not job.source.is_relative_to(job.asset_root)):
+    # A registered script entry can read its declared bundle sources beside the entrypoint.
+    if (job.package or (job.interpreter and job.asset_root)) and (
+            not job.asset_root or not job.source.is_relative_to(job.asset_root)):
         yield job.source.parent
     yield from (p.absolute() for p in reference_paths(job.context["references"]) if p.exists())
 
@@ -206,6 +241,22 @@ def _argv(environment, read, write):
     variables.extend(f"{name}=1" for name in THREAD_LIMITS)
     return [*args, "--pwd", "/tmp", "--env", ",".join(variables), environment["path"],
             environment["executable"], "-B", "-s", "-P", "-u", "-m", "hicagent.step"]
+
+
+def run_measured(argv, **kwargs):
+    """subprocess.run for a command whose memory is measured: the CompletedProcess also carries `peak_rss_kb`, the
+    largest resident size of the command and the descendants it waited for (wait4's ru_maxrss)."""
+    process = subprocess.Popen(argv, **kwargs)
+    try:
+        _, status, usage = os.wait4(process.pid, 0)
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+    process.returncode = os.waitstatus_to_exitcode(status)
+    done = subprocess.CompletedProcess(argv, process.returncode)
+    done.peak_rss_kb = usage.ru_maxrss
+    return done
 
 
 def _launch_env():
@@ -292,8 +343,15 @@ class _Worker:
             name = request.get("log_name") or request["name"]
             if Path(name).name != name or name in ("", ".", ".."):
                 raise ValueError(f"Invalid reference command log name {name!r}")
-            log, argv = ContainerRun(**registration).run(**request, launch=self.launch_command)
-            reply = {"log": str(log), "argv": argv}
+            peaks = []
+
+            def launch(argv, **kwargs):
+                done = self.launch_command(argv, **kwargs)
+                peaks.append(getattr(done, "peak_rss_kb", None))
+                return done
+
+            log, argv = ContainerRun(**registration).run(**request, launch=launch)
+            reply = {"log": str(log), "argv": argv, "peak_rss_kb": next((p for p in peaks if p is not None), None)}
         except Exception as exc:
             reply = {"error": str(exc), "log_tail": getattr(exc, "log_tail", None)}
         with self.write_lock:
@@ -307,7 +365,7 @@ class LocalRunner:
     sessions and their separately registered reference commands.
     """
 
-    def __init__(self, *, max_workers, read, write, scratch, popen=subprocess.Popen, launch=subprocess.run):
+    def __init__(self, *, max_workers, read, write, scratch, popen=subprocess.Popen, launch=run_measured):
         self.max_workers = max_workers
         # Bind the named path even when its source is a symlink: Apptainer uses the resolved source, and asset code
         # keeps using its original path.
@@ -329,6 +387,21 @@ class LocalRunner:
 
     def submit(self, job):
         return self.pool.submit(self._run, job)
+
+    def idle_rss_gb(self):
+        """What the idle workers keep resident (each worker's process tree: apptainer, its image mount, the Python
+        worker), in GB: it counts against the run's memory limit while they wait for a job."""
+        from hicagent.memory import tree_rss_kb
+        with self.lock:
+            pids = [worker.process.pid for worker in self.idle if worker.process.poll() is None]
+        return sum(tree_rss_kb(pid) for pid in pids) / 2 ** 20
+
+    def release_idle(self):
+        """Close the idle workers, so a job that needs their memory can start (a new worker starts for it)."""
+        with self.lock:
+            idle, self.idle = self.idle, []
+        for worker in idle:
+            worker.close()
 
     def _acquire(self, job):
         required = {p.absolute() for p in job_paths(job)} if job.environment["mode"] == "image" else set()
