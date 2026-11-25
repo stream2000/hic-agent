@@ -72,7 +72,8 @@ class Checks(Composer):
         """depth_sensitive, the one field of the comparison control (it also wires the same-depth reading: depth_reading),
         is {sensitive: true|false, basis: why, written for the card's reader, source: where that comes from, pairs?:
         replicates} (the plan's depth rule reads it: depth_rule.depth_plan). A descriptive measure (verdict: none) compares
-        no conditions, so it is not declared sensitive (a true there is never read); the same_depth qualifier and its old
+        no conditions, so it is not declared sensitive (a true there is never read) unless it declares compares_depths:
+        true, the comparison of its count at full and at equal depth (its summary then carries a depth_dependence); the same_depth qualifier and its old
         roles (primary / check) are not written in the registry: which branch a main number reads is the plan's."""
         problems = []
         for name, m in measures.items():
@@ -87,11 +88,13 @@ class Checks(Composer):
             if d is None:
                 continue
             if not isinstance(d, dict) or not isinstance(d.get('sensitive'), bool) or not d.get('basis') or not d.get('source') \
-                    or d.get('pairs') not in (None, 'replicates') or not isinstance(d.get('default_draws', True), bool):
+                    or d.get('pairs') not in (None, 'replicates') or not isinstance(d.get('default_draws', True), bool) \
+                    or not isinstance(d.get('compares_depths', True), bool):
                 problems.append(f'measures/{name}: depth_sensitive is {{sensitive: true|false, basis: ..., source: ..., pairs?: replicates, default_draws?: bool}}, got {d!r}')
-            elif d['sensitive'] and m.get('verdict') == 'none':
+            elif d['sensitive'] and m.get('verdict') == 'none' and d.get('compares_depths') is not True:
                 problems.append(f'measures/{name}: descriptive (verdict: none), so not declared depth-sensitive: it compares no '
-                                'conditions and the depth rule never reads it')
+                                'conditions and the depth rule never reads it (a measure with no verdict that compares its count '
+                                'at full and at equal depth says so: depth_sensitive.compares_depths: true)')
         return problems
 
     def equal_depth_definition_problems(self, measures):

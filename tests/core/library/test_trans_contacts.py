@@ -137,6 +137,13 @@ def test_cis_distance_bands_and_trans_baselines_use_the_same_bp_squared_scale(tm
     assert curve.trans_min.tolist() == pytest.approx([min(pair_density[:2])] * 2)
     assert curve.trans_max.tolist() == pytest.approx([max(pair_density[:2])] * 2)
     assert curve.trans_mean.tolist() == pytest.approx([np.mean(pair_density)] * 2)
+    # the highest and the lowest partner are named by the trans probability (contacts per bp^2), the quantity of Fig. 2A
+    lengths, names = CHROMS, list(CHROMS)
+    for i, chrom in enumerate(names):
+        density = {other: pair_counts[i, j] / (lengths[chrom] * lengths[other]) for j, other in enumerate(names) if j != i}
+        assert baselines.loc[chrom, 'trans_max_partner'] == max(density, key=density.get)
+        assert baselines.loc[chrom, 'trans_min_partner'] == min(density, key=density.get)
+        assert baselines.loc[chrom, 'trans_max'] == pytest.approx(max(density.values()))
 
 
 def test_the_scope_sets_the_marginals_and_two_chromosomes_are_the_minimum(tmp_path):

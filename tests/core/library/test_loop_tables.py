@@ -236,9 +236,11 @@ def test_a_side_with_one_sample_is_weak_evidence_or_no_replicates_and_declared_p
     signed = pairs.assign(value_a=[1, 1, 1, 1, 1, 1], value_b=[1, 1, .5, .4, .9, .9])
     row, = contrast(signed, 'difference', 'C', 'distance', False, 'both', pairs={'T1': 'C1', 'T2': 'C2'})
     assert row['paired_direction'] == 'all down' and row['paired_change'] == 'T1 -0.5; T2 -0.6' and row['paired_log2_ratio'] == 'T1 -1; T2 -1.32'
-    medians = signed.rename(columns={'value_a': 'median_a', 'value_b': 'median_b'})                  # the crossed-insulation names count the same
+    medians = signed.rename(columns={'value_a': 'level_median_depth', 'value_b': 'median_depth_b'}).assign(a_measured=True)   # the crossed-insulation names count the same
     row, = contrast(medians, 'difference', 'C', 'distance', False, 'both', pairs={'T1': 'C1', 'T2': 'C2'})
     assert row['paired_change'] == 'T1 -0.5; T2 -0.6'
+    row, = contrast(medians.assign(a_measured=False), 'difference', 'C', 'distance', False, 'both', pairs={'T1': 'C1', 'T2': 'C2'})
+    assert row['paired_change'] == '' and row['paired_direction'] == ''        # sample_a only names the caller: a level of other samples is not donor-matched
     row, = contrast(pairs.drop(columns=['sample_a', 'sample_b']), 'difference', 'C', 'distance', False, 'both', pairs={'T1': 'C1', 'T2': 'C2'})
     assert row['paired'].startswith('unpaired')                                                   # said, not ignored
 

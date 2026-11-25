@@ -75,3 +75,38 @@ def test_a_declared_contig_whose_length_differs_from_its_base_is_refused_at_comp
     # a contig no matrix has is a registry error
     with pytest.raises(RegistryError, match='chrQ'):
         _workspace(tmp_path / 'absent', monkeypatch, {'chrQ': 'chrZ'}).dataset
+
+
+# Two homologs of one chromosome in one run: a value the run gives once pools them, and the plan says so.
+
+def test_two_homologs_of_one_base_in_one_chroms_parameter_are_said_to_pool():
+    from hicagent.chrom_scope import homolog_rows, source_lines
+    bases = {'chrXmat': 'chrX', 'chrXpat': 'chrX', 'chrB': 'chrZ'}
+    rows = homolog_rows({'chroms': ['chrXmat', 'chrXpat'], 'qc_chroms': ['chrXpat']}, bases)
+    assert rows == [{'kind': 'homologs_pooled', 'param': 'chroms', 'base': 'chrX', 'contigs': ['chrXmat', 'chrXpat']}]
+    line, = source_lines(rows)
+    assert 'chrXmat and chrXpat are homologs of chrX' in line and 'pools them' in line
+    assert 'chroms: [chrXmat]' in line          # the route: one run per contig
+    # one contig of a base, contigs of different bases, a dataset with no contig_base, a chromosome with no contig: nothing to say
+    assert homolog_rows({'chroms': ['chrXmat']}, bases) == []
+    assert homolog_rows({'chroms': ['chrXmat', 'chrB']}, bases) == []
+    assert homolog_rows({'chroms': ['chrXmat', 'chrXpat']}, {}) == []
+    assert homolog_rows({'chroms': ['chrXmat', 'chrX']}, bases) == []
+
+
+def test_every_kind_of_chroms_source_row_has_its_own_line():
+    """A kind added to how.chroms_source without a line in source_lines would print as the no-assembly-table line."""
+    import re
+    from pathlib import Path
+    import hicagent
+    from hicagent.chrom_scope import source_lines
+    root = Path(hicagent.__file__).parent
+    kinds = set()
+    for name in ('planner/bind.py', 'planner/report.py', 'chrom_scope.py'):
+        kinds |= set(re.findall(r'"kind": "(\w+)"', (root / name).read_text()))
+    assert {'contig_base', 'outside_assembly', 'no_assembly_table', 'homologs_pooled'} <= kinds
+    sample = {'param': 'chroms', 'assembly': 'hg19', 'chroms': ['chrX'], 'bases': {'chrX': ['chrXmat']},
+              'base': 'chrX', 'contigs': ['chrXmat', 'chrXpat']}
+    for kind in kinds - {'no_assembly_table'}:
+        line, = source_lines([dict(sample, kind=kind)])
+        assert not line.startswith('No hg19 table'), kind

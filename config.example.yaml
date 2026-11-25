@@ -11,6 +11,7 @@ home: ~/.local/share/hicagent
 # images: /data/hicagent/images
 # container_images:
 #   custardpy-3.6.1: custardpy.3.6.1.sif
+# presentation: classic   # layered: the run's result folder gets ANSWER.md, cards/, tables/INDEX.tsv ... and the replies are short (hicagent/layered.py)
 # cache: ~/.cache/hicagent
 # runs: /data/hicagent/runs
 # input_roots: [/data/hicagent/benchmark-inputs]

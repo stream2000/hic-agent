@@ -438,6 +438,7 @@ def find(lib, dataset, store=None, question='', previous=None, shown=None):
     questions changed); otherwise one line says they are unchanged and how to get them again (decision F4, interaction
     11-19). The caller passes a copy and keeps it only once the reply has reached the agent (mcp_server.find). None:
     always in full."""
+    from .catalog import presentation
     from .planning import plan_context
     respond = find_page(lib)
     context = plan_context(lib, dataset, previous, store, templates=False)
@@ -456,6 +457,14 @@ def find(lib, dataset, store=None, question='', previous=None, shown=None):
     tools = SimpleNamespace(lists=(lambda: module.sizes(lib, dataset)) if module is not None and hasattr(module, 'sizes') else None,
                             # every question and measure in one line each (listing.compact), for a page that shows them
                             compact=compact if module is not None and hasattr(module, 'compact') else None)
+    if module is not None and hasattr(module, 'layered') and presentation() == 'layered':
+        # presentation layered: library.tsv in the caller's folder (where the agent works and where the plan files go; the engine's
+        # workspace is not reachable from there), and the measures of the quantities the request names (listing.layered)
+        try:
+            path = module.write_library(lib, dataset, Path.cwd())
+        except OSError:
+            path = module.write_library(lib, dataset, getattr(store, 'root', None))
+        tools.layered = lambda: module.layered(lib, dataset, question, path)
     page = respond(question, context, tools)
     if lib.invalid_queries and isinstance(page.get('page'), str):
         page['page'] += '\n\n' + skipped_note(lib)
@@ -496,9 +505,11 @@ def reference_page(lib, dataset, name):
         # instructions' source); a set without them, the rules and flow the server instructions give it
         module = listing_module(lib)
         if module is not None:
-            return {'page': module.USAGE}
+            from .layered import usage_text
+            return {'page': usage_text(module.usage() if hasattr(module, 'usage') else module.USAGE)}
         from .mcp_server import FLOW, RULES
-        return {'page': RULES + FLOW}
+        from .layered import flow_text
+        return {"page": RULES + flow_text(FLOW)}
     if name in ('authoring', 'script'):
         pages = dict(part.split('\n', 1) for part in FORMAT.read_text().split('## ')[1:])
         page = {'name': name, 'help': pages[name].strip()}

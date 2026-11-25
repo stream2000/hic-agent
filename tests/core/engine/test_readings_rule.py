@@ -221,8 +221,10 @@ def test_a_plan_of_the_shipped_measures_says_which_reading_it_rests_on_and_chang
     e1 = rows['compartment_strength', 'e1_grouping']
     assert (e1['primary'], e1['chosen_by'], e1['kind'], e1['question_names']) == ('shared', 'default', 'school', True)
     # the own-E1 reading is declared beside: a call that names neither school computes it (A1, two-school rows L03 / L36)
-    assert e1['companions'] == [{'name': 'own', 'cost': 'moderate', 'computed': True, 'computed_by': 'rule:readings'}]
-    assert rows_of(plan)['saddle_groupings']['value'] == ['shared', 'own']
+    # own (Schwarzer 2017) and sign (the paper's class rule, Gu 2026) are both computed beside the pooled-control primary
+    assert e1['companions'] == [{'name': 'own', 'cost': 'moderate', 'computed': True, 'computed_by': 'rule:readings'},
+                                {'name': 'sign', 'cost': 'moderate', 'computed': True, 'computed_by': 'rule:readings'}]
+    assert rows_of(plan)['saddle_groupings']['value'] == ['shared', 'own', 'sign']
     track = rows['compartment_strength', 'orientation_track']
     assert (track['primary'], track['chosen_by'], track['kind']) == ('gc', 'default', 'scenario')
     sweep = rows['boundary_count_change', 'window']
@@ -341,10 +343,12 @@ def test_an_axis_whose_companion_is_declared_beside_computes_it_unless_the_call_
 
     free = ws.compose(['compartment_strength'], plan_only=True, params=CHROMS)
     row = rows_of(free)['saddle_groupings']
-    assert row['value'] == ['shared', 'own'] and row['origin'] == 'rule:readings'
+    assert row['value'] == ['shared', 'own', 'sign'] and row['origin'] == 'rule:readings'      # own (Schwarzer) and sign (Gu) beside
     assert (row['changed_from']['value'], row['changed_from']['by']) == (['shared'], 'rule:readings')
     e1 = readings_of(free)['compartment_strength', 'e1_grouping']
-    assert e1['companions'] == [{'name': 'own', 'cost': 'moderate', 'computed': True, 'computed_by': 'rule:readings'}]
+    # own (Schwarzer 2017) and sign (the paper's class rule, Gu 2026) are both computed beside the pooled-control primary
+    assert e1['companions'] == [{'name': 'own', 'cost': 'moderate', 'computed': True, 'computed_by': 'rule:readings'},
+                                {'name': 'sign', 'cost': 'moderate', 'computed': True, 'computed_by': 'rule:readings'}]
 
     pinned = ws.compose(['compartment_strength'], plan_only=True, params={**CHROMS, 'saddle_groupings': ['shared']})
     assert rows_of(pinned)['saddle_groupings']['value'] == ['shared']
@@ -357,7 +361,7 @@ def test_the_shipped_own_e1_reading_is_planned_beside_when_unpinned_and_not_when
     free = ws.compose(['compartment_strength'], plan_only=True, params=CHROMS)
     row = readings_of(free)['compartment_strength', 'e1_grouping']
     assert (row['primary'], row['chosen_by']) == ('shared', 'default')              # the primary is unchanged
-    assert [c['name'] for c in row['companions'] if c['computed']] == ['own']
+    assert [c['name'] for c in row['companions'] if c['computed']] == ['own', 'sign']
     shared = ws.compose(['compartment_strength'], plan_only=True, params={**CHROMS, 'saddle_groupings': ['shared']})
     row = readings_of(shared)['compartment_strength', 'e1_grouping']
     assert row['companions'][0]['computed'] is False and row['companions'][0]['why_not'] == 'pinned by caller'

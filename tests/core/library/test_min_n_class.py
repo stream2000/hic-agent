@@ -212,6 +212,8 @@ CASES = {
     'replicate_merge_check': 'test_scc_with_every_chromosome_too_short_writes_the_table_and_the_checks_do_not_pass_it',
     'similarity_groups': 'test_similarity_groups_with_fewer_samples_than_clusters_says_so',
     'count_matrix_deseq2': 'test_deseq2_without_a_replicate_writes_the_gene_table_with_empty_estimates',
+    'tadcompare_boundaries': 'tests/core/library/test_chrom_guard.py::test_a_one_bin_contig_is_left_out_with_a_line_and_the_other_contigs_are_kept',
+    'tadcompare_pairs': 'tests/core/library/test_chrom_guard.py::test_a_one_bin_contig_is_left_out_with_a_line_and_the_other_contigs_are_kept',
     'dihmm_domains': 'test_dihmm_names_the_chromosomes_it_did_not_call_and_why',
     'trans_gaussian_hmm': 'test_trans_hmm_with_fewer_bins_than_states_is_a_limit_of_the_data_not_a_crash',
     'association_null': 'test_a_correlation_of_too_few_objects_or_bins_is_a_row_without_a_value',
@@ -234,8 +236,11 @@ CASES = {
                         'test_a_region_too_short_for_an_eigenvector_is_a_row_with_the_minimum_and_the_reason',
     'eigenvector_gc_correlation': 'tests/core/library/test_orientation_agreement.py::'
                                   'test_the_eigenvector_correlation_of_a_region_with_too_few_bins_says_so',
+    'chromosome_pair_blocks': 'tests/core/library/test_chromosome_pair_blocks.py::'
+                              'test_too_few_chromosomes_or_a_pair_with_no_oe_is_a_row_with_the_reason_and_no_block',
     'insulation_differential': 'tests/core/library/test_insulation_differential.py::'
                               'test_fewer_than_two_replicates_is_a_row_with_the_minimum_and_no_positions',
+    'class_profile': 'tests/core/library/test_class_profile.py::test_a_class_with_no_object_is_a_pair_row_without_a_value_and_names_nothing',
     'compartment_compare': 'tests/core/library/test_compartment.py::'
                            'test_a_sample_whose_e1_is_withheld_loses_only_its_own_pairs_and_the_other_pairs_are_compared',
 }
@@ -247,7 +252,7 @@ NOT_MEMBERS = {
     'measure_summary': 'its tests carry n and the flag n_too_small_for_test / not_evaluable on the summary row (card task owns the file)',
 }
 KNOWN = re.compile(r'^(pearsonr|spearmanr|kendalltau|corrcoef|ttest_\w+|mannwhitneyu|wilcoxon|KMeans|\w*HMM|get_scc|linkage|polyfit)$')
-KNOWN_R = re.compile(r'\bDESeq\(')
+KNOWN_R = re.compile(r'\b(DESeq|TADCompare)\(')
 
 
 def _callers():

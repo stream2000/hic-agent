@@ -94,7 +94,7 @@ def test_scatter_maxima_are_listed_with_their_ratio_and_none_of_them_is_the_seco
     curve = ps.binned_ps(table, BINSIZE, 2, 1.12, min_nvalid=1)
     row, maxima = ps.ps_peak(curve, curve.distance_bp.min(), curve.distance_bp.max())
     assert len(maxima) >= 1 and not maxima.reliable.any() and not maxima.selected.any() and maxima.reliable_rank.isna().all()
-    assert np.isnan(row['peak_bp']) and row['not_evaluable'] == f'no local maximum of P(s) is reliable ({len(maxima)} found, none with prominence at least 3 times its local noise)'
+    assert np.isnan(row['peak_bp']) and row['not_evaluable'] == f'no reliable P(s) peak at this depth ({len(maxima)} local maxim' + ('um' if len(maxima) == 1 else 'a') + ' of P(s) found, none with prominence at least 3 times its local noise)'
     assert (maxima.prominence_over_noise < 3).all() and maxima.prominence_over_noise.max() > 2
 
 
@@ -102,7 +102,7 @@ def test_a_clean_power_law_has_no_maximum_and_says_so():
     d = np.arange(2, 400)
     curve = ps.binned_ps(expected(1.0 / d, d), BINSIZE, 2, 1.12, min_nvalid=1)
     row, maxima = ps.ps_peak(curve, curve.distance_bp.min(), curve.distance_bp.max())
-    assert maxima.empty and np.isnan(row['peak_bp']) and row['not_evaluable'] == 'no interior local maximum of P(s) in the search range'
+    assert maxima.empty and np.isnan(row['peak_bp']) and row['not_evaluable'] == 'no reliable P(s) peak at this depth (no interior local maximum of P(s) in the search range)'
 
 
 def test_the_peak_range_limits_the_search_and_a_curve_with_too_few_bins_gives_the_min_n_row():

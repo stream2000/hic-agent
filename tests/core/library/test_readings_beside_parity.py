@@ -304,7 +304,14 @@ def test_a_single_reference_sample_has_no_range_and_says_so():
 # A reading whose table has no twin among the primary's tables (adjacent_switching/steps.tsv is the reading's own table), and the readings
 # whose rows the primary already holds are not compared; every other reading must carry each non-beside quantity its table delivers.
 NO_TWIN = {('compartment_switching', 'switch_reference:adjacent'), ('boundary_insulation_change', 'boundary_source:held_out'),
-           ('anchor_motif_orientation', 'anchor_peak_rule:all')}
+           ('anchor_motif_orientation', 'anchor_peak_rule:all'),
+           # 4b PS: the derivative peak is a remark beside the P(s)-peak headline; its maxima table has no primary twin by design
+           ('decay_curve', 'second_diagonal:derivative_remark'),
+           # 4b STRP: AA x BB / AB^2 is another column of the classes table (the primary reads the corner ratio of strength.tsv); the
+           # paired reading rule gives it its own quantity, so no row of the primary is its twin
+           ('compartment_strength', 'strength_formula:class_product'), ('compartment_strength', 'e1_grouping:sign'),
+           # 4b TADP
+           ('tadcompare_boundary_classes', 'condition_handling:pooled_condition')}      # the pooled run's own table (type_counts), the primary reads the per-pair tables
 
 
 def _columns(m):

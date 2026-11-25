@@ -180,6 +180,7 @@ structure-change-recovery:
   registered_sample_boundaries,boundary_depth_seeds:
   - replicate_retention/pairs.tsv | analysis=registered_calls
   saddle_groupings has own:
+  - saddle_own_e1/classes.tsv
   - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
   - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
   - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
@@ -189,6 +190,15 @@ structure-change-recovery:
   - pair_contrast/contrast.tsv | analysis=compartment_strength
   - saddle/strength.tsv
   - saddle/region_strength.tsv
+  - saddle/classes.tsv
+  - sample_pair_difference/pairs.tsv | analysis=compartment_strength_product_corners
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_product_corners
+  saddle_groupings has sign:
+  - saddle_sign/classes.tsv
+  - saddle_sign/strength.tsv | metric=compartment_strength_sign
+  - saddle_sign/region_strength.tsv
+  - sample_pair_difference/pairs.tsv | analysis=compartment_strength_product_sign
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_product_sign
   subset_name,boundary_peak_sets,position_sets:
   - match_boundaries/subset_near.tsv | analysis=retention
   switch_adjacent:
@@ -285,6 +295,7 @@ time-course-endpoints:
   registered_sample_boundaries,boundary_depth_seeds:
   - replicate_retention/pairs.tsv | analysis=registered_calls
   saddle_groupings has own:
+  - saddle_own_e1/classes.tsv
   - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
   - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
   - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
@@ -294,6 +305,15 @@ time-course-endpoints:
   - pair_contrast/contrast.tsv | analysis=compartment_strength
   - saddle/strength.tsv
   - saddle/region_strength.tsv
+  - saddle/classes.tsv
+  - sample_pair_difference/pairs.tsv | analysis=compartment_strength_product_corners
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_product_corners
+  saddle_groupings has sign:
+  - saddle_sign/classes.tsv
+  - saddle_sign/strength.tsv | metric=compartment_strength_sign
+  - saddle_sign/region_strength.tsv
+  - sample_pair_difference/pairs.tsv | analysis=compartment_strength_product_sign
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_product_sign
   sample_loop_calls:
   - loop_pair_retention/summary.tsv
   - sample_pair_difference/pairs.tsv | metric=loop_count
@@ -390,6 +410,7 @@ treatment-factor-comparison:
   registered_sample_boundaries,boundary_depth_seeds:
   - replicate_retention/pairs.tsv | analysis=registered_calls
   saddle_groupings has own:
+  - saddle_own_e1/classes.tsv
   - saddle_own_e1/strength.tsv | metric=compartment_strength_own_e1
   - sample_pair_difference/pairs.tsv | metric=compartment_strength_own_e1
   - pair_contrast/contrast.tsv | analysis=compartment_strength_own_e1
@@ -399,3 +420,12 @@ treatment-factor-comparison:
   - pair_contrast/contrast.tsv | analysis=compartment_strength
   - saddle/strength.tsv
   - saddle/region_strength.tsv
+  - saddle/classes.tsv
+  - sample_pair_difference/pairs.tsv | analysis=compartment_strength_product_corners
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_product_corners
+  saddle_groupings has sign:
+  - saddle_sign/classes.tsv
+  - saddle_sign/strength.tsv | metric=compartment_strength_sign
+  - saddle_sign/region_strength.tsv
+  - sample_pair_difference/pairs.tsv | analysis=compartment_strength_product_sign
+  - pair_contrast/contrast.tsv | analysis=compartment_strength_product_sign

@@ -67,7 +67,8 @@ def shaped(value):
                                   'provenance': info.get('provenance'), 'hint': info.get('hint'),
                                   'preserved_files': info.get('preserved_files', []),
                                   'engine_records': info.get('engine_records', []), 'cards_files': info.get('cards_files', []),
-                                  'readme_files': info.get('readme_files', [])}   # the report line needs it at any file count
+                                  'readme_files': info.get('readme_files', []),   # the report line needs it at any file count
+                                  **({'layered': info['layered']} if info.get('layered') else {})}   # the short layered reply reads it
         directories = sorted({str(Path(name).parent) for name in info['files']})
         value['delivery'] = f"Copied {len(info['files'])} files to the caller's working directory ({', '.join(directories[:LISTED])}); per-file list in index.json."
     basis = value.get('basis')
@@ -623,6 +624,17 @@ def imported_gene_lines(value):
             for row in value.get('external_sets', []) if 'rows_other_features' in row]
 
 
+def plan_steps_lines(value):
+    """The "Steps to run" block of the plan page: one line per step. Under presentation: layered the steps are the rows of
+    plan/<plan_id>/STEPS.tsv (layered.plan_files) and the page keeps one line that says where."""
+    if files := value.get('plan_files'):
+        return [f"Steps to run: {len(value['plan'])} steps, {(value.get('how') or {}).get('steps', {}).get('total', 0)} jobs; one row "
+                f"each in {files['dir']}/STEPS.tsv (step, block, action, jobs; grep it; detail(run_id={value['run_id']!r}, "
+                f"section=\"steps\") reads the same). Parameters: {files['dir']}/PARAMETERS.tsv; limits: {files['dir']}/LIMITS.md."]
+    return ['Steps to run (id = action(input slot<-source) each per item ×jobs; steps under a switch that is off are not listed):',
+            *('- ' + line for line in value['plan'])]
+
+
 def plan_page(value):
     """A plan_only run that compiled: the steps it would run and the values not left to the template
     default, so the agent can confirm the plan without detail (user note 23)."""
@@ -631,7 +643,7 @@ def plan_page(value):
     lines = [f"Plan compiled (plan_only, not run): {value['query']['name']} | {value['run_id']} | {how.get('steps', {}).get('total', 0)} jobs"
              + (f" | plan_id {value['plan_id']}" if value.get('plan_id') else ''),
              *precondition_lines(value), *previous_line(value), *composed.get('lines', []),
-             'Steps to run (id = action(input slot<-source) each per item ×jobs; steps under a switch that is off are not listed):', *('- ' + line for line in value['plan'])]
+             *plan_steps_lines(value)]
     from .planner.coverage import coverage_line
     first = 1
     if line := coverage_line(value.get('coverage'), given=bool(how.get('parts_given'))):
@@ -695,7 +707,7 @@ def plan_page(value):
                   'Next: the same call without plan_only runs it')
                  + f"; per-step parameters detail(run_id={value['run_id']!r}, section=\"steps\").")
     text = '\n'.join(lines)
-    if len(text) <= PAGE_BUDGET:
+    if len(text) <= PAGE_BUDGET or value.get('plan_files'):
         return text
     # a plan of several families lists hundreds of steps: over the budget the steps are summed per block, every step stays one call away (paged)
     at = next(i for i, x in enumerate(lines) if x.startswith('Steps to run'))
@@ -706,6 +718,48 @@ def plan_page(value):
         *('- ' + line for line in step_blocks(value['plan'])),
         *('- ' + line for line in value['plan'] if PLAN_STEP_NOTE_SEPARATOR in line)]
     return '\n'.join(lines)
+
+
+def layered_plan(ws, value):
+    """Under presentation: layered, a plan that compiled (plan_only) writes plan/<plan_id>/STEPS.tsv, PARAMETERS.tsv and
+    LIMITS.md into the caller's directory and its page says where (plan_steps_lines); the value then carries plan_files.
+    Under classic, or for a reply that is not a plan page, the value is returned as it is."""
+    if (not isinstance(value, dict) or value.get('status') != 'completed' or not value.get('plan') or value.get('deliverables')
+            or not value.get('plan_id') or Config().presentation != 'layered'):
+        return value
+    from .layered import plan_files
+    from .workspace.store import write_text
+    directory = Path('plan') / value['plan_id']
+    try:
+        for name, text in plan_files(value, ws.store.get_record('plans', value['plan_id'])).items():
+            write_text(Path.cwd() / directory / name, text)
+    except OSError:
+        return value       # the page keeps its steps when the files cannot be written
+    return {**value, 'plan_files': {'dir': str(directory)}}
+
+
+def layered_run_reply(value):
+    """The `run` reply of a run that wrote the layered files (presentation: layered): the status line, the report for the
+    user, where the files are, the banner of a partial run and what must be seen at once, then where to start and the
+    counts (layered.run_reply). Everything else (the data notes, the limits, the cards) is a file of the result folder.
+    None for a run without them: it is read as before."""
+    from .layered import run_reply
+    from .checks import accepted_lines
+    lines = run_reply(value)
+    if lines is None:
+        return None
+    out = [f"{value['status']} | {value['query']['name']} | {value['run_id']}", *report_line(value), *directory_line(value),
+           *candidate_lines(value), *accepted_lines(value.get('checks')), *partial_lines(value), *previous_line(value),
+           *imported_gene_lines(value), *earlier_lines(value)]
+    if value.get('delivery_note'):
+        out += ['', 'Delivery folder: ' + value['delivery_note']]
+    out += lines + version_lines(value)
+    coverage = value.get('asset_coverage')
+    if coverage and coverage['untracked_files']:
+        out += ['', coverage['hint'], *coverage['untracked_files']]
+    out.extend(row['hint'] for row in value.get('reuse_warnings', []))
+    out.extend(row['hint'] for row in value.get('literal_warnings', []))
+    return out
 
 
 def report_line(value):
@@ -778,6 +832,8 @@ def wire(value):
         return CallToolResult(content=[TextContent(type='text', text='\n'.join(lines))], isError=False)
     value = shaped(value)
     failed = value.get('status') == 'failed'
+    if value.get('deliverables') and not failed and (short := layered_run_reply(value)):
+        return CallToolResult(content=[TextContent(type='text', text='\n'.join(short))], isError=False)
     if value.get('deliverables'):
         lines = [f"{value['status']} | {value['query']['name']} | {value['run_id']}", *report_line(value), *directory_line(value), *candidate_lines(value)]
         if not (value.get('cards') and not failed):
@@ -1027,9 +1083,10 @@ def instructions(lib, composes):
     measures = sum(1 for kind in set_names(lib).values() if kind == 'measure') if composes else 0
     size = (f' This asset set registers {len(lib.requests())} scientific questions'
             + (f' and {measures} measures that compose by name.' if composes else '.'))
+    from .layered import flow_text, usage_text
     if module is not None:
-        return LIFECYCLE_FLOW + module.USAGE + size
-    return LIFECYCLE_FLOW + RULES + FLOW + size
+        return LIFECYCLE_FLOW + usage_text(module.usage() if hasattr(module, 'usage') else module.USAGE) + size
+    return LIFECYCLE_FLOW + RULES + flow_text(FLOW) + size
 
 
 LIFECYCLE_FLOW = ('Plans and runs: ask(question=an English domain question, request=the original user text) records both '
@@ -1086,7 +1143,11 @@ def lifecycle_wire(value):
             public['plan_notes'] = lines
     elif 'run_id' in value:
         rendered = wire(value)
-        public.update(query=query_head(value.get('query'), f"detail(run_id={value['run_id']!r}, section='limits')"),
+        head = query_head(value.get('query'), f"detail(run_id={value['run_id']!r}, section='limits')")
+        if isinstance(head, dict) and (value.get('delivery_info') or {}).get('layered'):
+            # a run that wrote the layered files: its limits are LIMITS.md in the result folder (the short reply names it)
+            head = {k: v for k, v in head.items() if k not in ('limits', 'conditional_limits')}
+        public.update(query=head,
                       receipt_path=value.get('receipt_path'),
                       page='\n'.join(block.text for block in rendered.content if block.type == 'text'))
     return CallToolResult(content=[TextContent(type='text', text=json.dumps(public, ensure_ascii=False, default=str))],
@@ -1169,6 +1230,20 @@ class HiCAgentServer(MCPServer):
             return CallToolResult(content=[TextContent(type='text', text=f'Failed: {name} | {locked}')], isError=True)
 
 
+def layered_find_doc(doc, lib):
+    """The find tool description: under classic as written; under presentation layered the clause on the lists ("every scientific
+    question and every measure, one line each ... one in full") is the USAGE find bullet of the set (listing.LAYERED_FIND,
+    LAYERED-PROMPT-REVIEW §3), the rest unchanged. A set whose listing module has no such text keeps today's."""
+    from .catalog import presentation
+    from .finding import listing_module
+    module = listing_module(lib)
+    if presentation() != 'layered' or not hasattr(module, 'LAYERED_FIND'):
+        return doc
+    start = doc.index(', and on a set with lists every scientific question and every measure, one line each')
+    end = doc.index('describe(names=[...]) one in full.', start) + len('describe(names=[...]) one in full.')
+    return doc[:start] + '. ' + module.LAYERED_FIND + doc[end:]
+
+
 def create_server(dataset=None, workspace=None, assets=None, registry=None, previous=None):
     dataset = dataset or Config().get('dataset')
     if not dataset:
@@ -1184,6 +1259,12 @@ def create_server(dataset=None, workspace=None, assets=None, registry=None, prev
         if name not in workspaces:
             workspaces[name] = open_workspace(name, assets_dir=assets, registry_dir=registry)
         return workspaces[name]
+    def home(dataset, **ids):
+        """The dataset whose workspace holds the plan, request or run the call names (lifecycle_lookup): a caller who composed on
+        another dataset need not repeat dataset= on run(plan_id) or detail(plan_id). LookupError when none or several hold it."""
+        from .lifecycle_lookup import resolve_dataset, workspace_roots
+        opened = {name: ws.store.root for name, ws in workspaces.items()}
+        return resolve_dataset(dataset, workspace_roots(Config().workspaces, opened), **ids)
     from .catalog import composes as composes_by_name
     composes = composes_by_name(workspaces[dataset].library())
     mcp = HiCAgentServer('HiCAgent', instructions=instructions(workspaces[dataset].library(), composes))
@@ -1207,6 +1288,7 @@ question's name plans that question with params (its values; the plan says where
         """Explain and persist a plan without executing jobs. A required decision the request and the data settle is yours to set; for the others, ask the user where one is present; otherwise choose, and say which choice and why; then explain again.
 Only a ready plan can run with run(plan_id=...). detail(plan_id=..., section='parameters') pages resolved values and sources; section='limits' lists the template's limits."""
         try:
+            dataset = home(dataset, request_id=request_id)
             result = await asyncio.to_thread(ws_for(dataset).explain, request_id=request_id, query=query, flow=flow,
                                             params=params, provide=provide, accept=accept, external_sets=external_sets, name=name)
             return lifecycle_wire(result)
@@ -1243,7 +1325,6 @@ with, on the operator, environment: tadcompare-1.20.0 and interpreter: [Rscript]
         except Exception as exc:
             return refusal_page('register_operator', manifest, str(exc))
 
-    @mcp.tool(structured_output=False)
     def find(question: str = '', dataset: str = initial_dataset, query: str | None = None) -> CallToolResult:
         """Rules: question is the user's request word for word, every time (do not summarize or reword it). Look a name up with describe, not with find.
 find(question): this dataset's hard facts (conditions and their samples, replicates, time axis, registered sets, how to declare the user's file, parameter sets), the runs already made here, and on a set with lists every scientific question and every measure, one line each, in a fixed order (nothing is ranked; one line per family once they pass 25,000 characters; in full on the conversation's first find and whenever they change, otherwise one line saying they are unchanged and that describe(names=["lists"]) gives them again); catalog(kind=...) gives the full rows and filters, describe(names=[...]) one in full. A reply longer than 40,000 characters is kept whole in a file in the workspace; the reply names the file, what it holds (with line numbers) and its start.
@@ -1268,6 +1349,9 @@ query is refused: a chosen question is planned with ask(question, request, query
             return refusal_page('find', query, str(exc))
         except Exception as exc:
             return refusal_page('find', query, crash_text('find', exc), fault=True)
+
+    find.__doc__ = layered_find_doc(find.__doc__, workspaces[dataset].library())
+    mcp.tool(structured_output=False)(find)
 
     @mcp.tool(structured_output=False)
     def describe(names: list[str] | str | None = None, dataset: str = initial_dataset, name: str | None = None) -> CallToolResult:
@@ -1301,6 +1385,10 @@ A reply longer than 40,000 characters is kept whole in a file in the workspace; 
         """Run a reviewed explain result with plan_id. choices may echo explained values; changes require explain again.
 Expert calls: query is a scientific question's name from the question catalog (a composition's plan is run with the plan_id compose(..., plan_only=true) returns); params holds only the values that change; plan_only=true explains without running and returns a plan_id; unknown arguments are refused.
 Compile and run a query or a query file; external_sets={set name: declaration} imports unregistered files read-only, declaration format in describe(names=["external_sets"]); an earlier run's object in this workspace goes in provide or external_sets as {"object": "<id>"}. When done, deliverables gives a readable bounded summary per file, methodology the methods actually used and the checks, judgment where to fill in the judgment, and basis can be cited directly; with no delivered files, outputs[].table returns the declared tables, and how.methods has one line per finished operator, listing only the parameters used that differ from the registered defaults and the source script name; full card at the how.methods_detail path or describe(names=[operator name]). run without wait waits until the computation is done, long ones too (the engine reports progress every 60 seconds and the call is not cut off); do not set wait=0 and poll yourself, and do not call the Python API in a shell background job and poll it. To do it as last time and change only a few values: like="previous" (the latest run of the same template in the previous request; when none was handed over, this workspace\'s own latest run of it, completed first, and the reply says which run it took) or like=run_id; the parameters, provide, external_sets and accept set last time are carried over as they were, and params holds only what changes now; unchanged steps are reused. parts=[{"part": "<what you want answered, in your words>", "measures": [measure ids]}] makes the plan's coverage field answer per part (planned, partial, not_planned, not_available); a part without a target changes no step or value. A part no measure answers yet is given with measures: [] (its coverage then says so); it is a part to answer another way (another measure, or your own script step), not an error. A part may also give target={"type": ...}: region or domain with region "chrom:start-end"; element with name and/or region, and partners; contrast with conditions [a, b]; series with an optional name; features with sets [names]. The plan then fills the parameter that takes that kind of target, adds a measure that answers it if none of the part's measures does, and says in coverage and how.targets what became of it, so state the type yourself: the words of the part are never read."""
+        try:
+            dataset = home(dataset, plan_id=plan_id)
+        except LookupError as exc:
+            return refusal_page('run', plan_id, str(exc))
         ws = ws_for(dataset)
         try:
             if plan_id:
@@ -1316,7 +1404,7 @@ Compile and run a query or a query file; external_sets={set name: declaration} i
         except Exception as exc:
             return refusal_page('run', query or flow, crash_text('run', exc), fault=True)
         result = await finished(ctx, ws, result, wait)
-        return lifecycle_wire(result) if plan_id else wire(result)
+        return lifecycle_wire(result) if plan_id else wire(layered_plan(ws, result))
 
     @mcp.tool(structured_output=False)
     async def detail(ctx: Context, dataset: str = initial_dataset, run_id: str | None = None, object_id: str | None = None, section: str | None = None,
@@ -1326,6 +1414,10 @@ Compile and run a query or a query file; external_sets={set name: declaration} i
                request_id: str | None = None, order_by: str | None = None, top: int | None = None) -> CallToolResult:
         """Rules: detail reads only runs made in this workspace; long sections come in pages (page=0, 1, …) and the reply says how many there are.
 detail needs run_id (or plan_id, request_id, object_id): every run, compose and explain reply carries them. The summary is merged by logical step; section=steps/jobs/values/checks are paged, check= looks up a check, wait= waits for a change in progress. section=steps gives each step's wiring, parameters, job count and reuse; step=step id gives that step's full declaration and checks. section=deliverables gives per-file notes (path=directory or file for that part only), section=methodology the full methods text (when long, in parts: page=0, 1, … reads part 1, 2, …); section=limits all limits the template registers (also with plan_id; the run and explain replies list the ones that always hold and count the conditional ones, which may apply to this plan); section=cards, measure=measure name or list of names gives the full verdict card: the verdict cards in the run reply are only the first screen (a long card page is cut there to each card's header and first lines, and the reply says so; the whole page is the delivery file cards.md); to see a measure's verdict range, each seed, the other depth branch, each sample's value with numerator and denominator, all limits and the delivered tables, use this; it costs less than reading the tables (without measure: all the cards if they fit one reply, else each card's name and size; the cards go back in order up to about 40,000 characters a call and the rest are named); section=table, path=a delivered table gives some columns and rows of it (columns=[column], where={column: value or list of values}), compact with no alignment spaces; it costs less than cat on the whole table. A table is read in pages of rows: page counts from 0 (page=0 is the first rows, page=1 the next, …) with page_size=rows a page (without it, as many rows as fit about 8,000 characters); order_by=a column (a - in front for descending) puts the rows in that order first, and top=n keeps only the first n rows after that, so order_by=\"-value\", top=10 is the ten largest. When rows are left out, the reply's last line says which rows it shows (rows first–last of n) and is the call for the next rows and the path of the whole file for read_file. A reply longer than 40,000 characters is kept whole in a file in the workspace; the reply names the file, what it holds (with line numbers) and its start."""
+        try:
+            dataset = home(dataset, plan_id=plan_id, request_id=request_id, run_id=run_id)
+        except LookupError as exc:
+            return refusal_page('detail', plan_id or request_id or run_id, str(exc))
         ws = ws_for(dataset)
         if plan_id or request_id:
             if (plan_id and request_id) or run_id or object_id:
@@ -1418,7 +1510,10 @@ Use it when the user picks the measures. comparison= names a comparison register
                 return refusal_page('compose', label, str(exc))
             except Exception as exc:
                 return refusal_page('compose', label, crash_text('compose', exc), fault=True)
-            return wire(await finished(ctx, ws, result, wait))
+            return wire(layered_plan(ws, await finished(ctx, ws, result, wait)))
+    from .layered import tool_description
+    for tool in mcp._tool_manager.list_tools():       # fixed here, at server start: layered says where the results are
+        tool.description = tool_description(tool.name, tool.description)
     return mcp
 
 

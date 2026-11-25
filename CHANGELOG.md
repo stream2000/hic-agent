@@ -2,8 +2,90 @@
 
 ## Unreleased
 
+### Engine
+
+- `presentation: classic | layered` (config key or `HICAGENT_PRESENTATION`; default `classic`; `hicagent/layered.py`): under `layered` the
+  result folder also holds `ANSWER.md` (per asked part, every reading of the summary step with its table and reading tag, counts
+  where a reading has many rows, the flags on those numbers, the parts nothing answers), `cards/<measure>.md` (the card text as
+  `detail(section="cards")` returns it; `cards.md` becomes their index), `tables/INDEX.tsv`, `data-notes.tsv` (one row per note the
+  selection or the data produced, with the sample and chromosome it names), `LIMITS.md`, `METHODS.md`, `CITE.md` and `TRUST.md`; the
+  README keeps its sections and order, points at `ANSWER.md`, and its "How far to trust it" is counts plus `TRUST.md`. The `run`
+  reply is the status line, the report for the user, the banner of a partial run and the pointers and counts; a plan's "Steps to
+  run" moves to `plan/<plan_id>/STEPS.tsv` beside `PARAMETERS.tsv` and `LIMITS.md` in the caller's directory. Under `classic` nothing
+  new is written or said (a listing of the folder is read by the agent, so a file there would be the treatment): the replies, the
+  folder and the receipt are as before. The receipt, provenance, card text, plan page and `detail` are unchanged under both.
+  Tests: `test_layered_files.py` (the class lint: every part has a block and every reading of its measures is named with its table;
+  the README keeps its sections; classic writes nothing new).
+
+- Plan page (`how.chroms_source`, kind `homologs_pooled`; class: two homologs of one declared base chromosome in one `chroms` value, general): a run
+  over chrXmat and chrXpat together gives a table that names a chromosome a row for each homolog, but a value the run gives once
+  (a pair's value, a verdict, a median over all positions or distances) pools them, and the Q13 EC-n9b answer read insulation and decay
+  that way and could not say which X changed. The plan now says so and names the route: one run per contig (`chroms: [chrXmat]`, then
+  the other), which the insulation measures already run on (a `contig_base` contig reads its base's tracks). Class test:
+  `test_contig_base.py` (the rows, the line, and that every kind of row has its own line).
+
 ### Measures
 
+- The library as a file (lane L2; presentation `layered` only, `classic` replies are as before). Every core measure has an asked
+  quantity, declared once in `composition.yaml` (`same_quantity:` phrase -> measures with their method; `no_quantity:` with the
+  reason), and the measures under one phrase with a method each are different methods for one quantity. A measure's `label`
+  (`field_standard`, `alternative`, `lab_default`) and `label_basis` (papers and words; never read off a group, never a paper's
+  result) are in its file. With `presentation: layered` (config key or `HICAGENT_PRESENTATION`) `find` writes `library.tsv` into the
+  workspace (family, measure, title, quantity, method, label, label_basis, same_quantity_other_methods, unit, data_lacks; the
+  catalog's fixed order, nothing ranked) and replies with the questions, one line per parameter set, and the measures of the
+  quantities the request names (grouped by quantity, in catalog order, each with method and label), a line saying it filtered, which
+  quantities and request words matched and where the full list is, and the reminder to describe two candidates; no match gives the
+  families. `describe` has a `same_quantity` entry under `layered`. Under `classic` nothing of this is read (a test refuses the
+  read). Lints and regressions in `test_same_quantity.py`.
+- "secondary reading" is gone from the set's text (class: a reading named by its position, not its source; general): the own-E1
+  grouping reading (Schwarzer 2017), the AA x BB / AB^2 formula on each sample's own classes (Gu 2026), the union-of-calls loop
+  strength, the P(s) loop-size reading, the either-end flag reading; a test refuses the phrase in `sets/`. A summary row may carry
+  `source:`.
+- `key: true` on a summary row (class: a measure whose rows all carry a region says "no single number; read its card"): the row's
+  values reach the card's opening line with their table. `cis_trans_probability` declares the plateau distance and the cis/trans
+  ratio at the longest distance; the 42 other measures with no region-less row are listed with a reason in the test.
+- `crossed_insulation_pairs` (class: a column name implies a pairing or identity the row does not have; general): in the `across`
+  rows `sample_a` is the control that called the positions and is not measured there, and `median_a` was the mean of the other
+  controls, which an agent script read as the donor-matched medians (-0.039 against the true -0.057 / -0.050). The columns are now
+  `calling_control`, `a_measured` (false in those rows), `level_median_depth` (was `median_a`) and `median_depth_b` (was
+  `median_b`); `pair_contrast` reads the new names and gives no `paired_change` where `a_measured` is false (it used to print the
+  level of the other controls as the paired change). `boundary_insulation_change` has a card line that the across rows are not
+  donor-matched and that no donor-matched insulation difference is delivered (the per-sample medians of `compare_positions` and
+  `held_out_boundary_depth` give it; not built). A lint over delivered column names (`test_delivered_column_names.py`) refuses a
+  table that has `sample_a` and a per-side value column without `a_measured`, unless every row is measured (listed with the reason).
+- `insulation_differential` (J, general): the card now says "the call set depends on depth: N at full depth, M at equal depth"
+  when the equal-depth count is below one third of the full-depth count (a stated library choice, with its basis; nothing is
+  said without equal-depth draws). The check found lost power, not a normalisation defect (the standard error of the paired
+  difference rises at equal depth, effect sizes and mean insulation agree), so no source fix. The row option
+  `depth_dependence: {below, basis}` is general (`measure_schema.py`, `cards.py`). No library measure reads its positions.
+- `tadcompare_boundary_classes` (TADP, general): when the design pairs the samples (the registry's paired_control, or a shared
+  batch; one control sample per compared sample), TADCompare 1.20.0 is also run on each donor pair, and the card gives each
+  class's share per pair with its median and spread (range, quartiles) over the pairs, plus how many pairs give each boundary
+  the same class. Strength Change stays apart from the position classes (Shifted, Split, Merge, Complex). The pooled-condition
+  run stays, as the named beside reading `condition_handling:pooled_condition`, and its limit is now a card line that says the
+  donor pairing and the replicate spread are not used. A condition that is not paired has no per-pair rows and says why.
+  A class check lists every fragment that pools replicates by condition. `insulation_differential` now points to this measure
+  for the boundary change classes.
+- `class_comparison` (class: a median ratio of a signal against its genome or reference median; general): on a signed scale the
+  ratio is not a quantity, so `median_ratio` is empty and the class median minus the reference median is given in the track's own
+  units (`median_difference_to_reference`, `estimate_kind`, `estimate_unit`). Signed is decided from the declared unit (a log or
+  standardised score), from a measured value below zero, or from a reference median not above zero, never from the track name
+  (shared helper `_class_comparison.signed_scale`). Q15's lamin log-ratio track (genome median -0.712) read 1.48 for a class the
+  rank-sum put below the genome. `signal_by_compartment` inherits it (new columns, a summary row for the difference, a card line of
+  its own, the old "a ratio of log-scale values is a ratio on that scale" sentence removed). Class lint
+  `test_signed_median_ratio.py`: a measure that delivers `median_ratio` with `reference_median` must also deliver `estimate_unit` and
+  the difference; no operator divides by a reference median outside class_comparison. Positive tracks are unchanged apart from the
+  three new columns.
+- `compartment_axis=e1_unless_off_axis` also replaces a dominated E1 (AXIS2; general, a library choice). Q01 R3: 9Y_1 chr10 kept E1
+  at |rho| 0.1174 against E2 0.5389 (9Y_2 chr10 switched; 9Y_2 chrX kept E1 at 0.24 against 0.78): an off-axis PC1 that inflated
+  chr10's switched genes about tenfold. New parameter `axis_dominance` (default 2, with its basis on `compartment_call`): another
+  vector is taken when its |rho| is at least `axis_dominance` times E1's and beats it by `axis_margin`, beside the floor clause
+  (unchanged); `axis_reason` e1_dominated_taken, `axis_note` names it. The Q01 EC-r2 rows that must stay on E1 have ratios of at most
+  1.54 (1.32, 1.54, 1.19, 1.02, 1.37, 1.41, 1.59), the ones that must switch 3.3 and more, so 2 separates them. The axis line of the
+  compartment cards names these regions too, and a second line says when replicates of one condition land on different axes for a
+  chromosome ("Axis differs between replicates on chr10 (9Y: 9Y_1 E1, 9Y_2 E2)"; said, not a default change). `test_weak_choice_lint`
+  verdict of `eigs_cis.choose_axis` names the clause. `gc` and `E1` unchanged. Changes the axis (so ids) only where a region has a
+  dominated E1.
 - New measure `insulation_differential` (J, general): where along the genome insulation changed between conditions with
   replicates. Every bin of the insulation tracks is tested per condition against the control on the replicates' own
   insulation depth (-log2 insulation score): a Welch t-test, or a paired t-test when the registry's paired control (or
@@ -15,6 +97,34 @@
   The source and its limits (no published method states this test for insulation scores; the plain per-feature test of
   limma without variance moderation) are in the measure. A class check lists every track type of the library with its
   per-position differential reading or the reason it has none.
+- `decay_curve` (PS, general): the card's second-diagonal headline is the reliable local peak of P(s) itself (Gibcus et al. 2018),
+  no longer the derivative peak. The derivative peak, its slope, prominence and maxima stay on the card as a `Remark`, a companion
+  reading (`second_diagonal:derivative_remark`). P(s) is delivered on two counts, one row of each in `ps_curve`, `ps_peaks` and
+  `ps_maxima` (new `counts` column): the balanced contacts over the valid pairs (the primary reading, cooltools' practice, still
+  the default) and, beside it as `ps_counts:raw`, the raw mapped counts over the possible pairs in bins of ratio 1.12 (the P(s) the
+  paper describes: the opportunity correction is the division by possible pairs, checked by hand on a masked small cooler). The
+  card prints both peak positions per sample. A sample with no reliable local maximum says "no reliable P(s) peak at this depth"
+  and the number of maxima found; it never falls back to an unreliable one. The parameter `ps_counts` is removed: both counts are
+  always delivered, so there is nothing left for it to choose. A class check (`test_headline_reading_lint.py`) fails when a
+  measure's headline row is a tagged companion, when a `Remark` row is not a companion, or when an untagged headline reads a table
+  the measure delivers as secondary (five boundary-family instances are listed, not changed).
+
+- New measure `subcompartment_profile` (SUBC, general): name the classes of a labelled partition from the data's own marks, not from
+  their order or a paper's calls. Per class and registered mark: the class median over the genome-wide median, the rank-sum of the
+  class against all other intervals, and for interval sets (NADs, LADs) the bases the class shares with the set over the same count
+  when the class is moved at random along the genome (circular shift); a Benjamini-Hochberg q over every class x mark of a
+  partition; the direction (up, down, none); and, on every row, the provenance of the mark against the cell of the classes
+  (`same_cell`, `reference_line` when the mark declares another cell, `cell_not_declared`). A class is named A1, A2, B1, B2 or B3
+  only where one stated rule from the paper's description of the classes matches (B1 H3K27me3 up and H3K36me3 down; B2 NAD up;
+  B3 NAD down; A1 and A2 the two A-side classes told apart by H3K9me3 and S2 replication) and no other class matches the same
+  name; otherwise `unassigned` with the reason (a mark the data lacks, a side the class does not have, a profile that does not
+  separate two classes). A name that rests on another cell line's NAD or lamina says so (`evidence_provenance reference_line`).
+  New operator `class_profile`, fragments `class-profile` and `class-profile-family`; it composes with `subcompartment_states`
+  (classes and A/B sides). A class lint (`test_cluster_names_from_profile`) fails on a new operator that numbers its classes by rank
+  with no profiling measure. A signed track (a declared log or standardised unit, a covered-base mean below zero, or a genome-wide
+  median not above zero) gets the class median minus the genome-wide median in the track's own units, labelled a difference, and
+  never a ratio (general; Q15's fibroblast lamin log-ratio track read 1.48 for a class the rank-sum put below the genome).
+  `class_profile` delivers `estimate_unit`; the card keeps ratio and difference rows apart. No default moved.
 
 ### Compartments
 
@@ -67,6 +177,22 @@
 
 ### Operators
 
+- `chromosome_pair_blocks` (new, a table step over the pairs table of `chromosome_pair_contacts`, no map reread): per sample, the
+  block of chromosomes that contact each other more than the rest (Lieberman-Aiden 2009 Fig. 2B), found by average-linkage
+  clustering of the pair O/E; its within / between O/E ratio, and two nulls (B = 1,000): `p_label`, random sets of the same size,
+  and `p_selected`, the pair O/E shuffled and the pick repeated. `chromosome_pair_enrichment` delivers `blocks.tsv` and
+  `block_members.tsv`; one map gives a block and no interval.
+- `cis_trans_plateau` (new, follow-up to Q10 against Lieberman-Aiden 2009): per sample and chromosome, three readings of the
+  `cis_trans_probability` curve, kept apart. `plateau.tsv`: where the cis curve **stops falling** (the paper: "decreases ...
+  eventually reaching a plateau"): the first band from which the log-log slope, fitted over the bands within a factor 1.25, is
+  never again below -0.25, up to the longest measurable band (the last with at least 100 contacts), over a span of at least 1.5x
+  in distance (the four numbers are library choices in the operator, none tuned to a distance). A rise after it does not cancel it
+  and is shown in `max_slope_after`; a curve still falling has no distance and the reason is in `not_evaluable`. `cis_vs_trans.tsv`:
+  **cis reaches trans** (the first band at or below the pooled trans probability, no distance when cis stays above it; never
+  called the plateau) and `last_cis_over_trans`, the ratio at the longest band with at least 100 contacts (the territory
+  reading). `trans_baselines.tsv` gains `trans_max_partner` and `trans_min_partner`, named by the trans probability, not the O/E.
+  The summary row `plateau_distance_bp` now reads the plateau above; `last_cis_over_trans` and `cis_reaches_trans_distance_bp`
+  are beside it.
 - subcompartment_mapping (new): one row per class of a subcompartment partition: its side, A or B, from the class's mean E1 and the Spearman
   correlation of E1 with its membership (blank when they disagree or there is no E1 track), and, only when a reference partition is registered for
   the assembly (an external set declared with the role `subcompartment_reference`), the name of the greatest Jaccard overlap of bases with the score

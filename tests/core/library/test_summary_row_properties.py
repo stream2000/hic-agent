@@ -10,7 +10,11 @@ REASON_COLUMNS = ('reason', 'evidence', 'not_evaluable')
 
 # (measure, table) -> why the spec does not read the column. Empty: the 21 `not_evaluable` instances found when the lint was written
 # were fixed in the same lane (`reason: not_evaluable`). A new one is fixed, or listed here with the reason.
-OPEN = {}
+OPEN = {
+    # 4b TADP: the median_share row of each level carries `reason: reason`; the share_min, share_max and n_pairs rows are `beside` it and
+    # print on its line, so the reason is said once, on the line (a beside row has no line of its own to say it on)
+    ('tadcompare_boundary_classes', 'tadcompare/pair_type_summary.tsv'): 'the lead row of each level carries the reason; the beside rows print on its line',
+}
 
 
 def instances():

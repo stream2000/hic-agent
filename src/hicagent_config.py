@@ -39,6 +39,15 @@ class Config:
         return self._path(value) if value is not None else default
 
     @property
+    def presentation(self):
+        """`classic` (default) or `layered` (config key `presentation`, env HICAGENT_PRESENTATION; any other value is refused): how
+        find, describe and run reply and which result files a run writes (the layered design: library.tsv, ANSWER.md and cards/)."""
+        value = str(self.get('presentation', 'classic'))
+        if value not in ('classic', 'layered'):
+            raise ValueError(f'presentation must be classic or layered, not {value!r}')
+        return value
+
+    @property
     def registry(self):
         return self.path('registry', self.home / 'registry')
 

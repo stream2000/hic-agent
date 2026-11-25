@@ -57,9 +57,9 @@ def test_a_pileup_step_writes_the_tables_a_measure_names_under_the_old_folder():
 
 def test_every_delivered_table_folder_is_an_operator_or_a_declared_delivery_folder():
     """The first path part of a delivered table names the operator that writes it (or its delivery_folder); a rename that
-    leaves a folder behind is found here, not in a replay. Three folders are not operators: the plots and two virtual ones."""
+    leaves a folder behind is found here, not in a replay. Four folders are not operators: the plots and three virtual ones (the own-E1 and sign saddles are the saddle operator writing under another folder)."""
     library = shipped()
     folders = set(library.operators) | {op.spec.get('delivery_folder') for op in library.operators.values()}
     named = {d['table'].split('/', 1)[0] for q in library.queries.values() for d in q.get('delivers') or []
              if '/' in (d.get('table') or '')}
-    assert named - folders <= {'plots', 'saddle_own_e1', 'reference_track'}, sorted(named - folders)
+    assert named - folders <= {'plots', 'saddle_own_e1', 'saddle_sign', 'reference_track'}, sorted(named - folders)

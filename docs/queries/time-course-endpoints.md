@@ -101,7 +101,7 @@ result:
 | `view` | the assembly's preferred view | `arms` or `chrom` |
 | `saddle_groups`, `corner_bins` | 50, 10 | no domain standard exists; strength changes with them, so compare only within one setting |
 | `compartment_method` | `cooltools` | `custardpy_juicer` runs CustardPy's PC1 on each sample's `.hic` (whole chromosomes, so `view` must be `chrom`); samples without a `.hic`, equal-depth draws, halves and the pooled control are reported unavailable under it |
-| `compartment_axis` | `e1_unless_off_axis` | E1 is the first eigenvector, unless its absolute Spearman ρ with the orientation track is below 0.1 and another vector beats it by 0.1 (the switch is named). `gc` selects the vector with the largest absolute ρ whatever its size; `E1` never switches. CustardPy’s Juicer route uses PC1 |
+| `compartment_axis` | `e1_unless_off_axis` | E1 is the first eigenvector, unless its absolute Spearman ρ with the orientation track is below 0.1 or another vector is at least twice as correlated, and that vector beats it by 0.1 (the switch is named). `gc` selects the vector with the largest absolute ρ whatever its size; `E1` never switches. CustardPy’s Juicer route uses PC1 |
 | `boundary_bin_size` | dataset value, else the shared resolution closest to 25 kb | |
 | `windows` | 200 kb and 500 kb | one analysis per window |
 | `threshold` | `Li` | rule for calling boundaries (Li, Otsu or a number) |

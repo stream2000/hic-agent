@@ -15,6 +15,8 @@ PILOT_KEPT = [  # (sample, chr, E1 |rho|, chosen E2 |rho|)
     ('E70_1', '2', 0.279, 0.368), ('E70_1', '7', 0.222, 0.341), ('E70_1', '18', 0.185, 0.220), ('E70_2', '9', 0.196, 0.199),
     ('E70_2', '2', 0.259, 0.355), ('E70_2', '7', 0.217, 0.306), ('E70_2', '18', 0.150, 0.238)]
 PILOT_TAKEN = [('9Y_1', '10', 0.021, 0.304), ('9Y_2', '10', 0.012, 0.310)]
+# Q01 EC-r3b (R3 judge J1, orientation.tsv L95, L251, L377, L503): E1 just above the floor and clearly dominated by E2
+R3_DOMINATED = [('9Y_1', '10', 0.1174, 0.5389), ('9Y_2', 'X', 0.2365, 0.775), ('9Y_2', 'X', 0.2425, 0.780)]
 
 
 @pytest.mark.parametrize('sample,chrom,e1,e2', PILOT_KEPT)
@@ -36,7 +38,8 @@ def test_a_pilot_row_with_e1_off_axis_takes_the_alternative(sample, chrom, e1, e
 
 def test_floor_and_margin_boundaries_by_hand():
     rule = lambda *rho: eigs.choose_axis(np.array(rho), 'e1_unless_off_axis')
-    assert rule(0.1, 0.9, 0.0) == (0, 'e1_on_axis')                       # at the floor E1 is on-axis (rho >= floor)
+    assert rule(0.1, 0.19, 0.0) == (0, 'e1_on_axis')                      # at the floor E1 is on-axis (rho >= floor) unless another vector dominates it
+    assert rule(0.1, 0.9, 0.0) == (1, 'e1_dominated_taken')               # ... as 0.9 does (the dominance clause, below)
     assert rule(0.099, 0.9, 0.0) == (1, 'e1_off_axis_taken')            # just under it, a far better vector
     assert rule(0.099, 0.198, 0.0) == (0, 'e1_off_axis_kept')           # gain 0.099 < margin 0.1: near tie, E1 stays
     assert rule(0.099, 0.2, 0.0) == (1, 'e1_off_axis_taken')            # gain 0.101
@@ -57,13 +60,17 @@ def test_the_operator_defaults_are_the_constants_and_say_their_source():
     assert 'e1_unless_off_axis' in eigs.AXES and 'gc' in eigs.AXES and 'E1' in eigs.AXES   # nothing lost: strongest stays named
 
 
-def test_operator_on_a_map_whose_e1_is_above_the_floor_keeps_it_and_the_table_reads_by_rank(tmp_path):
+def test_operator_on_a_map_whose_e1_is_above_the_floor_keeps_it_unless_dominated_and_the_table_reads_by_rank(tmp_path):
     lib = shipped()
     path = axis_map(tmp_path / 'axis.mcool')                          # E1 |rho| with GC 0.113, E2 0.898 (chrA, whole chromosome)
-    kept = call_compartments(lib, tmp_path, path, 'kept', method='cooltools', axis='e1_unless_off_axis')
+    kept = call_compartments(lib, tmp_path, path, 'kept', method='cooltools', axis='e1_unless_off_axis', axis_dominance=100.0)   # no dominance clause
+    dominated = call_compartments(lib, tmp_path, path, 'dominated', method='cooltools', axis='e1_unless_off_axis')              # the default: 0.898 is 7.9 times 0.113
     strongest = call_compartments(lib, tmp_path, path, 'strongest', method='cooltools', axis='gc')
     plain = call_compartments(lib, tmp_path, path, 'plain', method='cooltools', axis='E1')
     assert kept.facts['track']['eigvec_index'] == {'chrA': 1} and strongest.facts['track']['eigvec_index'] == {'chrA': 2}
+    assert dominated.facts['track']['eigvec_index'] == {'chrA': 2}
+    said = dominated.facts['track']['axis_choice']['chrA']
+    assert said['reason'] == 'e1_dominated_taken' and said['note'].startswith('axis E2 taken: E1 |rho| 0.113 is dominated by E2 0.898')
     np.testing.assert_allclose(pd.read_parquet(kept.files['track']).E1, pd.read_parquet(plain.files['track']).E1, equal_nan=True)
     assert kept.facts['track']['axis'] == 'e1_unless_off_axis' and kept.facts['track']['axis_candidates'] == 3
     choice = kept.facts['track']['axis_choice']['chrA']
@@ -75,7 +82,8 @@ def test_operator_on_a_map_whose_e1_is_above_the_floor_keeps_it_and_the_table_re
     note = raised.facts['track']['axis_choice']['chrA']['note']
     assert note.startswith('axis E2 taken: E1 |rho| 0.113 < floor 0.2 (E2 0.898') and raised.stats['axis_notes'] == {'chrA': note}
     # the orientation table: real ranks, the chosen index, why; no column holds "the chosen" under the name of a rank
-    for done, index, reason in ((kept, 1, 'e1_on_axis'), (raised, 2, 'e1_off_axis_taken'), (strongest, 2, 'strongest_rho')):
+    for done, index, reason in ((kept, 1, 'e1_on_axis'), (raised, 2, 'e1_off_axis_taken'), (strongest, 2, 'strongest_rho'),
+                                (dominated, 2, 'e1_dominated_taken')):
         track = table_input(done.files['track'], 'pc1_track', 'track', **{**done.facts['track'], 'condition': 'Control'})
         output = lib.operators['compartment_orientation'].run(context(tmp_path, 'o' + reason), {'tracks': [track]}, {'depth_seed': None})
         [row] = pd.read_parquet(output.files['orientation']).itertuples(index=False)
@@ -115,3 +123,49 @@ def test_the_pc1_orientation_check_prints_the_axis_that_was_taken_and_why():
     result = run_check(lib, 'pc1_orientation', {'track': ['t']}, {}, store)
     assert 'axis E2 taken: E1 |rho| 0.021 < floor 0.1 (E2 0.304, margin 0.1)' in result['summary']
     assert '10: axis E2 taken' in result['summary'] and 'E2 in 10' in result['summary']
+
+
+@pytest.mark.parametrize('sample,chrom,e1,e2', R3_DOMINATED)
+def test_an_e1_above_the_floor_that_another_vector_dominates_is_replaced_and_says_why(sample, chrom, e1, e2):
+    rho = np.array([e1, e2, 0.05])
+    best, reason = eigs.choose_axis(rho, 'e1_unless_off_axis')
+    assert (best, reason) == (1, 'e1_dominated_taken')                       # E1 >= floor 0.1 (on-axis under the old rule), E2 >= 2 x E1
+    assert e1 >= eigs.AXIS_FLOOR and e2 >= 2 * e1 and e2 - e1 >= eigs.AXIS_MARGIN
+    assert eigs.axis_note(reason, rho, best) == (f'axis E2 taken: E1 |rho| {e1:.3g} is dominated by E2 {e2:.3g} '
+                                                 '(at least 2 times E1 and 0.1 above it)')
+    assert eigs.choose_axis(rho, 'E1') == (0, 'first_in_eigenvalue_order') and eigs.choose_axis(rho, 'gc')[0] == 1   # named options unchanged
+
+
+def test_the_fetal_rows_that_must_stay_on_e1_have_ratios_below_two_and_stay():
+    ratios = [e2 / e1 for _, _, e1, e2 in PILOT_KEPT]
+    assert max(ratios) < 2 and min(ratios) >= 0.99                                        # 1.32, 1.54, 1.19, 1.02, 1.37, 1.41, 1.59
+    assert eigs.choose_axis(np.array([0.368, 0.279, 0.0]), 'e1_unless_off_axis') == (0, 'e1_on_axis')   # the lead's example, E1 the larger
+    assert eigs.choose_axis(np.array([0.279, 0.368, 0.0]), 'e1_unless_off_axis') == (0, 'e1_on_axis')   # 0.368 against 0.279: 1.32
+    assert eigs.choose_axis(np.array([0.222, 0.341, 0.0]), 'e1_unless_off_axis') == (0, 'e1_on_axis')   # 1.54
+    for _, _, e1, e2 in PILOT_TAKEN:                                                                     # the off-axis rescues are still floor rescues
+        assert eigs.choose_axis(np.array([e1, e2, 0.0]), 'e1_unless_off_axis')[1] == 'e1_off_axis_taken'
+
+
+def test_dominance_boundaries_by_hand_and_the_margin_still_applies():
+    rule = lambda *rho, **kw: eigs.choose_axis(np.array(rho), 'e1_unless_off_axis', **kw)
+    assert rule(0.2, 0.4, 0.0) == (1, 'e1_dominated_taken')            # exactly twice, 0.2 above
+    assert rule(0.2, 0.399, 0.0) == (0, 'e1_on_axis')                  # just under twice
+    assert rule(0.15, 0.3, 0.0) == (1, 'e1_dominated_taken')           # twice, and exactly the margin 0.15 > 0.1 above
+    assert rule(0.06, 0.2, 0.0) == (1, 'e1_off_axis_taken')            # below the floor: the floor clause answers first, as before
+    assert rule(0.06, 0.12, 0.0) == (0, 'e1_off_axis_kept')            # 2.0 times but only 0.06 above: the margin holds on both clauses
+    assert rule(0.1, 0.19, 0.0) == (0, 'e1_on_axis')                   # 1.9 times: stays
+    assert rule(0.1, 0.2, 0.0) == (1, 'e1_dominated_taken')            # 2.0 times and 0.1 above (floating point: 0.2 - 0.1 >= 0.1)
+    assert rule(0.1, 0.2, 0.0, margin=0.15) == (0, 'e1_on_axis')       # the margin is read by the clause: 0.1 above is not 0.15
+    assert rule(0.2, 0.5, 0.6) == (2, 'e1_dominated_taken')            # several dominate: the strongest
+    assert rule(0.2, 0.5, 0.5) == (1, 'e1_dominated_taken')            # a tie: the lower rank
+    assert rule(0.2, 0.5, 0.0, dominance=3) == (0, 'e1_on_axis')       # the ratio is a parameter, and the rule reads it
+    assert rule(0.2, 0.5, 0.0, dominance=2.5) == (1, 'e1_dominated_taken')
+    assert rule(np.nan, 0.9, 0.9) == (0, 'e1_not_evaluable')           # nothing to judge E1 by
+
+
+def test_the_dominance_ratio_is_a_declared_parameter_with_its_source():
+    spec = shipped().operators['compartment_call'].spec['params']
+    assert spec['axis_dominance']['default'] == eigs.AXIS_DOMINANCE == 2.0
+    basis = spec['axis_dominance']['basis']
+    assert 'library choice' in basis and '1.54' in basis and '0.539' in basis
+    assert 'axis_dominance' in eigs.AXIS_RULES['e1_unless_off_axis']

@@ -23,6 +23,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.helpers.library_tree import REPO
 
@@ -30,7 +31,7 @@ SETS = [REPO / 'sets' / name for name in ('core', 'lab')]
 CHOICE_CALLS = {'argmax', 'argmin', 'idxmax', 'idxmin', 'nlargest', 'nsmallest'}
 
 REVIEWED = {
-    ('core', 'eigs_cis.py', 'choose_axis'): ('fixed', 'axis=gc stays as a named option (the strongest |rho|, no floor); the default axis=e1_unless_off_axis keeps E1 unless |rho_E1| < axis_floor and another vector beats it by axis_margin; test_axis_floor.py'),
+    ('core', 'eigs_cis.py', 'choose_axis'): ('fixed', 'axis=gc stays as a named option (the strongest |rho|, no floor); the default axis=e1_unless_off_axis keeps E1 unless another vector beats it by axis_margin and either |rho_E1| < axis_floor (off axis) or |rho_k| >= axis_dominance x |rho_E1| (dominated: Q01 R3 9Y chr10, E1 0.1174 against E2 0.5389); test_axis_floor.py'),
     ('core', 'decay_derivative_peak.py', 'global_maximum'): ('owned', 'DECAY lane (Q05 b, L08): the global maximum, the same selection without reliability'),
     ('core', 'derivative_maxima.py', 'maxima_table'): ('owned', 'DECAY lane: marks the highest maximum as selected beside the reliable flag and prominence it computes'),
     ('core', 'loop_size_from_decay.py', 'peak'): ('owned', 'DECAY lane: the loop size is the highest slope in the range; the maxima table beside it carries the reliability'),
@@ -52,6 +53,7 @@ REVIEWED = {
     ('core', 'plot_region_map.py', '_representative'): ('not_a_choice', 'a plotting pick of the first valid bin'),
     ('core', 'map_resolution.py', 'search'): ('floor', 'the levels are walked coarse to fine, and the map resolution is the smallest bin size that passes min_contacts and min_fraction: the order is a sort of sizes, the pick has its thresholds'),
     ('core', 'measure_summary.py', '_rank_flags'): ('not_a_choice', 'ranks the rows of a summary by value to print their order; nothing is chosen by it'),
+    ('core', 'cis_trans_probability.py', 'run'): ('not_a_choice', 'names each chromosome\'s highest and lowest trans partner by probability (Lieberman-Aiden 2009 Fig. 2A, a descriptive label); both probabilities are delivered beside and nothing downstream is chosen by it (4b F3)'),
     ('core', 'call_loops.py', '_thresholds_pandas3'): ('not_a_choice', 'cooltools\' own all-NA idxmin fallback for pandas 3, not a library choice'),
 }
 
@@ -127,3 +129,11 @@ def test_the_lint_sees_the_old_default_pick_in_a_planted_source(tmp_path):
     assert sites(planted) == [('gc_axis', 'argsort(-x)')]
     planted.write_text('def top(frame):\n    return frame.score.idxmax()\n\ndef name(scores):\n    return sorted(scores, key=lambda n: (-scores[n], n))[0]\n')
     assert sites(planted) == [('top', 'idxmax'), ('name', 'sorted(key=-x)')]
+
+
+def test_the_verdict_of_choose_axis_names_the_dominance_clause_and_the_operator_declares_it():
+    """AXIS2 (Q01 R3): a weak-choice verdict that only names the floor let a dominated E1 (0.1174 against 0.5389) through."""
+    verdict, why = REVIEWED[('core', 'eigs_cis.py', 'choose_axis')]
+    assert verdict == 'fixed' and 'axis_dominance' in why and 'axis_floor' in why and 'axis_margin' in why
+    spec = yaml.safe_load((SETS[0] / 'operators' / 'structure_overview.yaml').read_text())['operators']['compartment_call']['params']
+    assert spec['axis_dominance']['default'] == 2.0 and 'library choice' in spec['axis_dominance']['basis']

@@ -164,7 +164,11 @@ def _file_values(value, base):
             yield from _file_values(item, base)
     elif isinstance(value, str) and value and len(value) < 4096 and '\n' not in value and '://' not in value:
         path = _path(value, base)
-        if path != base and (path.is_file() or (path.is_absolute() and '::' in value)):
+        try:
+            is_file = path != base and path.is_file()
+        except OSError:      # a free-text value longer than a file name allows (255) is words, not a path
+            return
+        if is_file or (path != base and path.is_absolute() and '::' in value):
             yield path
 
 

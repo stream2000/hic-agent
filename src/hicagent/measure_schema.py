@@ -102,6 +102,9 @@ the contrasts; a card reads those, not the tables.
       - {table: ..., value: ..., optional: true}   # a table that may be absent writes nothing
       - {table: ..., value: verdict, verdict_of: {reference: from_condition, condition: to_condition, verdict: verdict, strength: strength}}   # a table that states its own verdict: one contrast row each, printed as the primary's verdict
       - {table: ..., value: ..., per_replicate: true}   # also one contrast row per replicate: its sign and whether it lies in the reference's replicate range
+      - {table: ..., value: plateau_distance_bp, by: [chrom, condition], key: true}   # a key reading of a measure whose rows all carry a region (no one number): the card's opening line and the answer sheet state its values with their table, region by region
+      - {table: ..., value: ..., beside: true, source: Gu 2026}   # a reading beside the primary names the paper or method it comes from (never "secondary")
+      - {table: ..., value: n_significant, depth_dependence: {below: 0.3333, basis: ...}}   # a count: when every equal-depth seed is below that share of the full-depth count, the card says the call set depends on depth
       positions: {table: ..., value: ...}   # optional: the per-position table; its presence makes the unit "positions"
       effect: difference                    # difference | log2_ratio
       test: {pin: rank_sum_samples, source: {paper: ...}}   # optional: the source's test (a verify query's pin)
@@ -144,7 +147,7 @@ SUMMARY_FIELDS = {'rows', 'positions', 'effect', 'direction', 'orientation', 'te
 SUMMARY_NULL_FIELDS = {'table', 'where', 'condition', 'reference', 'region', 'reading', 'label', 'note'}
 # what a summary step reads of a spatial-null table (association_null): its columns are declared by the measure that delivers it
 SUMMARY_NULL_COLUMNS = {'observed', 'effect', 'effect_kind', 'p', 'p_floor', 'B', 'seed', 'method', 'n_observed', 'n_against', 'source', 'unit'}
-SUMMARY_ROW_FIELDS = ROWS_FIELDS | {'by', 'reading', 'label', 'note', 'count', 'beside', 'optional', 'per_replicate', 'unit', 'reason', 'left_out', 'verdict_of'}
+SUMMARY_ROW_FIELDS = ROWS_FIELDS | {'by', 'reading', 'label', 'note', 'count', 'beside', 'optional', 'per_replicate', 'unit', 'reason', 'left_out', 'verdict_of', 'depth_dependence', 'key', 'source'}
 POSITIONS_FIELDS = {'table', 'where', 'value', 'by'}
 SUMMARY_EFFECTS = ('difference', 'log2_ratio')
 SUMMARY_DIRECTIONS = ('distance', 'similarity')
@@ -741,17 +744,25 @@ def row_spec_problems(at, spec, tables, *, fields=ROWS_FIELDS, shape='{table, va
     value = spec.get('value', spec.get('count'))
     if 'value' in spec and 'count' in spec:
         out.append(f'{at}: a row reads a `value` column or counts the rows of a `count` column, not both')
-    for flag in ('beside', 'optional', 'per_replicate'):
+    for flag in ('beside', 'optional', 'per_replicate', 'key'):
         if flag in spec and not isinstance(spec[flag], bool):
             out.append(f'{at}: {flag} is true or false')
     if 'unit' in spec and (not isinstance(spec['unit'], str) or not spec['unit'].strip()):
         out.append(f'{at}: unit is a non-empty string')
+    if 'source' in spec and (not isinstance(spec['source'], str) or not spec['source'].strip()):
+        out.append(f'{at}: source is the paper or method a beside reading comes from, a non-empty string')
     extra_cols = set()
     if 'reason' in spec:
         if not isinstance(spec['reason'], str) or not spec['reason'].strip():
             out.append(f'{at}: reason is the name of a column in {table}')
         else:
             extra_cols.add(spec['reason'])
+    if 'depth_dependence' in spec:
+        dd = spec['depth_dependence']
+        if (not isinstance(dd, dict) or set(dd) != {'below', 'basis'} or not isinstance(dd['below'], (int, float))
+                or isinstance(dd['below'], bool) or not 0 < dd['below'] < 1 or not isinstance(dd['basis'], str) or not dd['basis'].strip()):
+            out.append(f'{at}: depth_dependence is {{below: a fraction between 0 and 1, basis: why}}: the card says the count depends on '
+                       'depth when the equal-depth count of every seed is below that fraction of the full-depth count')
     if 'verdict_of' in spec:
         vo = spec['verdict_of']
         if not isinstance(vo, dict) or not {'reference', 'condition', 'verdict'} <= set(vo) \

@@ -48,7 +48,9 @@ def hard_reads(code):
 # Class 4: reads no balanced column of its own (it reads tables, sets, facts or raw counts).
 NO_BALANCED_READ = {'compare_to_reference', 'count_features', 'match_loops', 'measure_summary', 'registered_boundary_set',
                     'registered_loop_set', 'replicate_difference', 'compartment_domain_changes', 'similarity_groups',
-                    'replicate_merge_check', 'contact_fractions', 'library_batch_check', 'feature_recovery'}
+                    'replicate_merge_check', 'contact_fractions', 'library_batch_check', 'feature_recovery',
+                    # 4b TADP: pairs samples from their facts; "no matrix is opened" (its inputs are the samples' matrices as handles)
+                    'tadcompare_pair_design'}
 # Members of the class not yet fixed: they call the shared operators with the default `weight` (expected, call_loops,
 # loop_pileup, insulation on one sample's map, rebalance_matrix on a merged map), so on a converted .hic they ask for the ICE
 # conversion and never use the stored vector. Each needs a `weight` parameter that its single-sample maps read and that the

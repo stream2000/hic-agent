@@ -1158,6 +1158,7 @@ class Workspace:
                     if lib.manifest.get('cards'):
                         verdict_cards(receipt, lib, q, self.dataset, delivery_dir)
                         self._deliver_cards(receipt, delivery_dir, delivery)
+                        self._deliver_layered(receipt, delivery_dir, delivery, lib)
                     phase = 'publication'
                     # Publish only after delivery and its readable summary succeeded; a partial run (a quantity failed
                     # by a fault of the code) is delivered but is not a run that went through: nothing is saved for it.
@@ -1198,11 +1199,23 @@ class Workspace:
         running finish in the background (their results are kept for the rerun)."""
         thread, early = self._threads[run_id], self._failed_early.get(run_id)
         end = None if wait is None else time.monotonic() + wait
-        while thread.is_alive() and not (early is not None and early.is_set()):
+        while thread.is_alive() and not (early is not None and early.is_set() and self._answer_at_once(run_id)):
             left = None if end is None else end - time.monotonic()
             if left is not None and left <= 0:
                 return
             thread.join(0.5 if left is None else min(0.5, left))
+
+    def _answer_at_once(self, run_id):
+        """After the first failed job: answer now while other jobs still compute (they finish in the background). Under layered,
+        once no job is computing any more only the delivery is left (seconds): the answer waits for it, because the layered reply
+        names the files the delivery writes (ANSWER.md) and a receipt read half-way through it has none of them. Classic answers
+        at once as it always did."""
+        if not self._layered():
+            return True
+        try:
+            return bool((self.store.read_receipt(run_id).get('progress') or {}).get('running'))
+        except (OSError, ValueError, KeyError):
+            return True
 
     @staticmethod
     def _flow_document(flow):
@@ -1650,8 +1663,17 @@ class Workspace:
         from .delivery_summary import run_readme
         name = f"{receipt['delivery_folder']}/README.md"
         text = run_readme(receipt, destination, self.store, q, lib.root, measure_registry(lib)) + ('\n' + part if part else '')
+        extra = {}
+        if self._layered() and info.get('layered'):
+            # the same sections, the long trust section in a file of its own; the methods and the citation also as files
+            from . import layered
+            classic = text
+            text, trust = layered.layered_readme(receipt, classic, layered.data_notes(receipt))
+            extra = {'TRUST.md': trust, 'METHODS.md': layered.methods_md(classic), 'CITE.md': layered.cite_md(classic)}
         if name in info['files'] or not delivery.write_text(destination / name, text):
             return
+        if extra:
+            self._write_layered(receipt, destination, delivery, extra)
         info['readme_files'] = [name]
         info['engine_records'] = sorted({*info['engine_records'], name})
         index = destination / receipt['delivery_folder'] / 'index.json'
@@ -1672,7 +1694,11 @@ class Workspace:
         if not page or not info:
             return
         name = f"{receipt['delivery_folder']}/cards.md"
-        if name in info['files'] or not delivery.write_text(destination / name, page + '\n'):
+        text = page + '\n'
+        if self._layered() and (receipt.get('card_details') or {}).get('measures'):
+            from .layered import cards_index
+            text = cards_index(receipt)       # the cards are files of their own (cards/<measure>.md), this is their index
+        if name in info['files'] or not delivery.write_text(destination / name, text):
             return   # a delivered product, or a file of the caller's, keeps its bytes
         info['cards_files'] = [name]
         info['engine_records'] = sorted({*info['engine_records'], name})
@@ -1683,6 +1709,56 @@ class Workspace:
                 dict(file='cards.md', role='cards', format='md', source_object=None, delivery_object=None,
                      source_step='engine', sha256=sha256_file(destination / name))]
             delivery.write_json(index, record)
+
+    @staticmethod
+    def _layered():
+        """The run delivers the layered files (config presentation: layered, hicagent/layered.py); under classic nothing new
+        is written, because an agent that lists the result folder would see the treatment."""
+        return Config().presentation == 'layered'
+
+    def _write_layered(self, receipt, destination, delivery, files):
+        """Write files of the layered presentation into the run folder (name relative to it) and record them as engine
+        records: listed in delivery_info.engine_records and layered.files, in the folder's index.json, hashed in the
+        run's delivery-files.json (_finish_delivery). A file the caller put there keeps its bytes."""
+        info, folder = receipt['delivery_info'], receipt['delivery_folder']
+        written = []
+        for rel, text in files.items():
+            name = f'{folder}/{rel}'
+            if name in info['files'] or not delivery.write_text(destination / name, text):
+                continue
+            written.append(name)
+        if not written:
+            return
+        layered = info.setdefault('layered', {})
+        layered['files'] = sorted({*layered.get('files', []), *written})
+        info['engine_records'] = sorted({*info['engine_records'], *written})
+        index = destination / folder / 'index.json'
+        if index.is_file() and str(index.relative_to(destination)) in info['indexes']:
+            record = json.loads(index.read_text())
+            record['files'] = [f for f in record['files'] if f['file'] not in {Path(n).relative_to(folder).as_posix() for n in written}] + [
+                dict(file=Path(n).relative_to(folder).as_posix(), role='layered', format=Path(n).suffix.lstrip('.') or 'md',
+                     source_object=None, delivery_object=None, source_step='engine', sha256=sha256_file(destination / n))
+                for n in written]
+            delivery.write_json(index, record)
+
+    def _deliver_layered(self, receipt, destination, delivery, lib):
+        """The layered files of a run (hicagent/layered.py): ANSWER.md, cards/<measure>.md, tables/INDEX.tsv,
+        data-notes.tsv and LIMITS.md, and what the short reply reads (delivery_info.layered). Only under presentation:
+        layered; TRUST.md, METHODS.md and CITE.md follow with the README (_deliver_readme)."""
+        if not self._layered() or not receipt.get('delivery_info') or not receipt.get('delivery_folder'):
+            return
+        from . import layered
+        from .compiler import measure_registry
+        measures = measure_registry(lib)
+        tables = layered.summary_tables(receipt, destination)
+        notes = layered.data_notes(receipt)
+        answer = layered.answer_sheet(receipt, destination, tables, measures, notes)
+        files = {'ANSWER.md': answer, 'data-notes.tsv': layered.data_notes_tsv(notes),
+                 'tables/INDEX.tsv': layered.tables_index(receipt, destination), 'LIMITS.md': layered.limits_md(receipt, measures),
+                 **layered.cards_files(receipt)}
+        self._write_layered(receipt, destination, delivery, files)
+        receipt['delivery_info'].setdefault('layered', {}).update(
+            layered.reply_info(receipt, answer, notes, tables, receipt['delivery_info'].get('layered', {}).get('files', [])))
 
     def _result_coverage(self, receipt, destination):
         """Only exact delivered bytes count; local edits of an old delivery count as external."""
@@ -1750,7 +1826,7 @@ class Workspace:
             delivery.write_json(destination / name, provenance)
         files = {name: row['sha256'] for name, row in info.get('files', {}).items()}
         for name in (info.get('indexes', []) + info.get('provenance', []) + info.get('receipts', [])
-                     + info.get('cards_files', []) + info.get('readme_files', [])):
+                     + info.get('cards_files', []) + info.get('readme_files', []) + (info.get('layered') or {}).get('files', [])):
             files[name] = sha256_file(destination / name)
         write_json(self.store.root / 'runs' / receipt['run_id'] / 'delivery-files.json',
                    dict(directory=str(destination), folder=receipt['delivery_folder'],

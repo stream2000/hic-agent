@@ -34,8 +34,11 @@ def members(all_measures):
 def problems(name, m, items):
     """Why a member breaks the class rule: no null table, or no table that names the cut."""
     found = []
-    if not any(str(i.get('table', '')).startswith('association_null/') for i in m.get('delivers') or []):
-        found.append(f'{name}: groups are cut by a statistic but no association_null table is delivered')
+    # The null is an association_null table, or a p_selected column beside the cut: a null that repeats the pick on shuffled
+    # data (4b F3 chromosome_pair_blocks), so it counts the selection itself.
+    if not any(str(i.get('table', '')).startswith('association_null/') or 'p_selected' in (i.get('columns') or [])
+               for i in m.get('delivers') or []):
+        found.append(f'{name}: groups are cut by a statistic but no association_null table (or p_selected null) is delivered')
     if not any('selected_by' in (i.get('columns') or []) for i in items):
         found.append(f'{name}: no delivered table names the statistic that cut the groups (a selected_by column)')
     return found

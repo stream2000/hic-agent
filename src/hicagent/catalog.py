@@ -29,6 +29,15 @@ COMPOSE_HOW = ('Compose by measure name: compose(measures=[name, ...]); the posi
 _HEADS = {}
 
 
+def presentation():
+    """The engine's presentation key (config `presentation`, env HICAGENT_PRESENTATION): `classic`, today's replies, or `layered`.
+    Under classic nothing of the same-quantity declaration shows on a page; find, describe and the lists are byte-equal."""
+    from hicagent_config import Config
+    return Config().presentation
+
+
+
+
 def _head(path):
     """A template's hand-written part (above MARK), parsed once per file version (path, size, mtime); read only."""
     st = path.stat()
@@ -81,6 +90,10 @@ class Catalog(Composer):
                                **({'primary': True} if e.get('primary') else {})} for t, e in self._templates_naming(name)]}
         if taken := self.takes_targets(m, concepts):
             page['takes_targets'] = taken
+        if same := (self.same_quantity(name) if presentation() == 'layered' else None):
+            titles = {n: (info.get('title') or '') for n, info in self.registry().items()}
+            page['same_quantity'] = [{'asked_quantity': q, 'other_methods': [{'measure': n, 'method': meth, 'title': titles[n]} for n, meth in others],
+                                      'order': 'by name; the page ranks and recommends none of them'} for q, others in same]
         if m.get('answers'):
             page['answers_targets'] = {'types': list(m['answers']), **({'cost': m['cost']} if m.get('cost') else {})}
         if m.get('status') == UNIMPLEMENTED:
@@ -202,7 +215,7 @@ class Catalog(Composer):
         (name | title: what the user asks) under a heading per family; the measures registered as not implemented are named
         on one closing line. family: only that family's lines (the engine asks for one when the whole catalog is over its
         page budget, composing.catalog; an unknown family is an error naming the families)."""
-        groups, unimplemented, measures = self._catalog_groups()
+        groups, unimplemented, measures = self._catalog_groups(cross_listed=True)
         if family is not None and family not in groups:
             raise ValueError(f'Unknown measure family {family!r}; families: ' + ', '.join(groups))
         shown = {family: groups[family]} if family is not None else groups
@@ -222,14 +235,17 @@ class Catalog(Composer):
         """The catalog's first level, for when the whole catalog is over the engine's page budget (composing.catalog):
         each family with its count and, with names, its measure names (no description; measures(family=…) gives the
         family's lines, describe(names=[measure]) one measure in full)."""
-        groups, unimplemented, _ = self._catalog_groups()
+        groups, unimplemented, _ = self._catalog_groups(cross_listed=True)
         lines = [f'[{f}] {len(ns)} measures' + (': ' + ', '.join(ns) if names else '') for f, ns in groups.items()]
         if unimplemented:
             lines.append(f'[not implemented] {len(unimplemented)}' + (': ' + ', '.join(unimplemented) if names else ''))
         return '\n'.join(lines)
 
-    def _catalog_groups(self):
-        """({family: [measure names]}, [unimplemented names], registry) over the implemented measures."""
+    def _catalog_groups(self, cross_listed=False):
+        """({family: [measure names]}, [unimplemented names], registry) over the implemented measures. A measure is in its own
+        family; with `cross_listed` it is also in the groups the set's composition.yaml `also_in:` names for it (a measure
+        whose question belongs to another group, e.g. a boundary-class method of another family). The lists a reader
+        browses ask for it; the planner's own-family reads (unread.py) do not."""
         global VOCAB
         self.vocab = self.load_vocabulary()
         measures = self.registry()
@@ -241,7 +257,47 @@ class Catalog(Composer):
                 unimplemented.append(name)
                 continue
             groups.setdefault(self._family_of_measure(name, measures), []).append(name)
+        also = (self.composition or {}).get('also_in') or {} if cross_listed else {}
+        for name, targets in also.items():
+            for group in targets:
+                if name not in measures or group not in groups:
+                    raise ValueError(f'composition.yaml also_in: {name} -> {group}: no such implemented measure or group')
+                if name not in groups[group]:
+                    groups[group].append(name)
+        if also:   # registry order inside each group, as without cross-listing
+            order = {n: i for i, n in enumerate(measures)}
+            groups = {f: sorted(ns, key=order.__getitem__) for f, ns in groups.items()}
         return groups, unimplemented, measures
+
+    def quantities(self):
+        """{asked quantity: {measure: method}} from the set's composition.yaml `same_quantity:`, members in name order. A phrase
+        with two or more measures names different methods for one asked quantity, each with its method in a few words; a
+        measure alone under its phrase has no other method (its method may be null). The order is the name's, never a rank:
+        the lists stay in a fixed order and nothing is recommended (decision F1). Read by library.tsv and the layered find;
+        nothing of it shows under presentation classic."""
+        declared = (self.composition or {}).get('same_quantity') or {}
+        measures = self.registry()
+        out = {}
+        for quantity, members in declared.items():
+            if not isinstance(members, dict) or not members:
+                raise ValueError(f'composition.yaml same_quantity: {quantity!r} needs a map of measure: method')
+            for name, method in members.items():
+                m = measures.get(name) or {}
+                if m.get('kind') != 'measure' or m.get('status') == UNIMPLEMENTED:
+                    raise ValueError(f'composition.yaml same_quantity: {quantity!r} -> {name}: no such implemented measure')
+                if len(members) > 1 and (not isinstance(method, str) or not method.strip()):
+                    raise ValueError(f'composition.yaml same_quantity: {quantity!r} -> {name}: say its method in a few words')
+            out[quantity] = dict(sorted(members.items()))
+        return out
+
+    def same_quantity(self, name):
+        """[(asked quantity, [(other measure, its method)])] for each phrase the measure is under, others in name order."""
+        return [(q, [(n, m) for n, m in members.items() if n != name])
+                for q, members in self.quantities().items() if name in members]
+
+    def no_quantity(self):
+        """{measure: why it answers no asked quantity} from composition.yaml `no_quantity:` ({reason: [measures]})."""
+        return {n: reason for reason, names in ((self.composition or {}).get('no_quantity') or {}).items() for n in names}
 
     def _described(self, name, measures):
         """A measure's catalog line: name | title: its first user_says (the English one), then the registry's catalog_note

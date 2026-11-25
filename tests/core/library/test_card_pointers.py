@@ -182,6 +182,7 @@ def test_beside_that_names_nothing_is_a_registry_problem():
 SIBLING_GAPS_KEPT = {
     ('compartment_contact_classes', 'saddle_bands', 'strength.tsv'): 'the per-band classes.tsv holds the same corner numbers',
     ('compartment_strength', 'saddle_own_e1', 'cells.tsv'): 'plot data of the saddle matrix, drawn for the primary reading only',
+    ('compartment_strength', 'saddle_sign', 'cells.tsv'): 'plot data of the saddle matrix, drawn for the primary reading only',
 }
 
 

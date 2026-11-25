@@ -367,14 +367,18 @@ def test_the_control_level_of_crossed_insulation_is_never_a_sample_measured_at_i
     # one control replicate: its own median at its own calls is the control level (not an empty level: every across number NaN)
     pairs, values = run('one', [('Ctl_R1', 'Ctl', {200000: -1.0, 400000: -0.8}), ('Trt_R1', 'Trt', {200000: -0.4, 400000: -0.2})], {'Ctl_R1': [200000, 400000]})
     across = pairs.loc[pairs.pair == 'across'].iloc[0]
-    assert across.level_from == 'calling_replicate'
-    assert np.isclose(across.median_a, 0.9) and np.isclose(across.median_b, 0.3) and np.isclose(across.delta_median_depth, -0.6)   # depth = -log2 insulation
+    assert across.level_from == 'calling_replicate' and across.calling_control == 'Ctl_R1' and across.a_measured     # alone: measured on its own calls
+    assert np.isclose(across.level_median_depth, 0.9) and np.isclose(across.median_depth_b, 0.3) and np.isclose(across.delta_median_depth, -0.6)   # depth = -log2 insulation
     medians = values.loc[values.joint].groupby('sample').insulation_depth.median()
-    assert np.isclose(medians['Ctl_R1'], across.median_a) and np.isclose(medians['Trt_R1'], across.median_b)
+    assert np.isclose(medians['Ctl_R1'], across.level_median_depth) and np.isclose(medians['Trt_R1'], across.median_depth_b)
     # two control replicates: the calling one is not measured at its own calls
     pairs, values = run('two', [('Ctl_R1', 'Ctl', {200000: -1.0}), ('Ctl_R2', 'Ctl', {200000: -0.6, 600000: -0.9}),
                                 ('Trt_R1', 'Trt', {200000: -0.2, 600000: -0.3})], {'Ctl_R1': [200000], 'Ctl_R2': [600000]})
     across = pairs.loc[(pairs.pair == 'across') & (pairs.positions_from == 'Ctl_R1')].iloc[0]
-    assert across.level_from == 'other_reference_replicates' and np.isclose(across.median_a, 0.6) and np.isclose(across.median_b, 0.2)
+    assert across.level_from == 'other_reference_replicates' and np.isclose(across.level_median_depth, 0.6) and np.isclose(across.median_depth_b, 0.2)
     assert not (values['sample'] == values.positions_from).any()
+    assert across.calling_control == 'Ctl_R1' and across.sample_a == 'Ctl_R1' and not across.a_measured      # sample_a only names the caller: it is not measured there
+    assert not {'median_a', 'median_b'} & set(pairs)                                                         # no column that reads as sample_a's / sample_b's own median
+    within = pairs.loc[pairs.pair == 'within_reference'].iloc[0]
+    assert within.calling_control == '' and within.a_measured
     assert pairs.loc[pairs.pair == 'within_reference'].iloc[0].level_from == 'sample_a'

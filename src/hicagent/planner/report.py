@@ -230,6 +230,7 @@ def report(plan):
     # where the chromosome scope stood on the matrices rather than the assembly's table (hicagent/chrom_scope.source_lines)
     scope_rows = contig_rows + [{"param": p, "assembly": a, "chroms": sorted(c), "kind": "outside_assembly"}
                                 for (p, a), c in sorted(outside_assembly.items())]
+    scope_rows += chrom_scope.homolog_rows(chrom_scope.chroms_params(values), plan.contig_bases)
     tableless = dataset.raw.get("assembly")
     if tableless and tableless not in library.references:
         scope_rows += [{"param": p, "assembly": tableless, "chroms": c, "kind": "no_assembly_table",

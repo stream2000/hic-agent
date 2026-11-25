@@ -24,12 +24,20 @@ MEASURE = 'compartment_strength'
 UNDECLARED = 'directionality_index'     # a measure whose shipped declaration has no `summary:`
 TABLES = ['full.strength.pairs', 'full.strength.saddle.metrics', 'full.strength.saddle.regions']
 OWN_TABLES = ['full.strength.saddle_own.metrics', 'full.strength.saddle_own.regions', 'full.strength.own_pairs']      # the own-E1 reading's, planned beside (4b A1; its per-chromosome strengths too, lane A 11-24)
+# the second formula's and the paper's own classes (4b STRP): the classes tables, the sign saddle's strengths, and the two pair tables its verdicts read
+CLASS_TABLES = ['full.strength.saddle.classes', 'full.strength.saddle_sign.classes', 'full.strength.saddle_sign.metrics',
+                'full.strength.saddle_sign.regions', 'full.strength.product_pairs', 'full.strength.sign_pairs']
 CHROMS = {'chroms': ['chrA']}      # the toy registry has no autosomes to default to
 SUMMARY = {'rows': [
     {'table': 'saddle/strength.tsv', 'where': {'metric': 'compartment_strength'}, 'value': 'value', 'by': ['condition'],
      'label': 'strength per sample', 'note': 'the words of the card, not of the key'},
     {'reading': 'e1_grouping:own', 'table': 'saddle_own_e1/strength.tsv', 'where': {'metric': 'compartment_strength_own_e1'},
-     'value': 'value', 'by': ['condition']}]}
+     'value': 'value', 'by': ['condition']},
+    # the readings computed beside that 4b STRP added (the second formula, the paper's own classes): a reading beside needs a row
+    {'reading': 'strength_formula:class_product', 'table': 'saddle/classes.tsv', 'where': {'region': 'genome'},
+     'value': 'strength_product', 'by': ['condition']},
+    {'reading': 'e1_grouping:sign', 'table': 'saddle_sign/classes.tsv', 'where': {'region': 'genome'},
+     'value': 'strength_product', 'by': ['condition']}]}
 
 
 def declare(repo, summary=SUMMARY, measure=MEASURE):
@@ -116,10 +124,11 @@ def test_a_measure_that_declares_summary_gets_its_step_beside_its_verdict_step_r
     step = steps[MEASURE + '_summary']
     assert step['operator'] == 'measure_summary'
     assert steps[MEASURE]['operator'] == 'pair_contrast'
-    assert refs(step['in']['contrast']) == [MEASURE, MEASURE + '_own_e1']  # its verdict step, and the own-E1 reading's beside it (4b A1)
+    # its verdict step, and the readings' beside it: the own-E1 one (4b A1), the second formula and the paper's own classes (4b STRP)
+    assert sorted(refs(step['in']['contrast'])) == sorted([MEASURE, MEASURE + '_own_e1', MEASURE + '_product_corners', MEASURE + '_product_sign'])
     # the tables it serves, of every type the slot takes (the pair table, and the saddle's own metrics and per-chromosome strengths:
     # types of another kind than metric_table, which the slot named before it took every table type)
-    assert sorted(refs(step['in']['tables'])) == sorted(TABLES + OWN_TABLES)
+    assert sorted(refs(step['in']['tables'])) == sorted(TABLES + OWN_TABLES + CLASS_TABLES)
     assert list(steps).index(MEASURE + '_summary') > list(steps).index(MEASURE)
 
 
@@ -148,7 +157,7 @@ def test_the_declaration_goes_in_without_its_labels_and_the_design_test_and_read
     assert params['measure'] == MEASURE and params['unit'] == 'ratio (saddle strength)'
     rows = params['summary']['rows']
     assert not any({'label', 'note'} & set(r) for r in rows)
-    assert [r['table'] for r in rows] == ['saddle/strength.tsv', 'saddle_own_e1/strength.tsv']
+    assert [r['table'] for r in rows] == ['saddle/strength.tsv', 'saddle_own_e1/strength.tsv', 'saddle/classes.tsv', 'saddle_sign/classes.tsv']
     assert rows[1]['reading'] == 'e1_grouping:own'
     assert params['test'] == 'default' and params['reference_condition'] == 'Control'
     # the design rule's value (the registry's conditions, replicates, the floor of the exact test), written with the rule as its origin
@@ -186,9 +195,9 @@ def test_the_summary_step_has_the_judged_slot_and_the_requirements_of_the_rows_p
     assert requirements['converged']['sensitivity'] == 'leave_out'
     # what the consumers of the E1 track and of the balancing weights read, as references the plan already has
     judged = refs(step['in']['judged'])
-    assert sorted(judged) == sorted(['reference_track.call.track', 'full.strength.own_e1.track', 'reference_matrices',
-                                     'reference_track.pooled.raw', 'matrices'])      # the own E1 track is judged beside the pooled one
-    assert sorted(refs(step['in']['tables'])) == sorted(TABLES + OWN_TABLES) and not set(judged) & {MEASURE}
+    assert sorted(judged) == sorted(['reference_track.call.track', 'full.strength.own_e1.track', 'full.strength.sign_e1.track',
+                                     'reference_matrices', 'reference_track.pooled.raw', 'matrices'])      # the own E1 tracks are judged beside the pooled one
+    assert sorted(refs(step['in']['tables'])) == sorted(TABLES + OWN_TABLES + CLASS_TABLES) and not set(judged) & {MEASURE}
 
 
 def test_the_summary_waits_for_the_rebalance_of_a_sample_and_judges_its_rebalanced_copy(tmp_path, repository):

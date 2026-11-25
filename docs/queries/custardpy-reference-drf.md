@@ -156,7 +156,7 @@ Each registered operation does one computation or decision:
 3. Existing `compartment_call` and `compartment_transitions`: GC-oriented PC1 and finite touching
    sign transitions, zero assigned A, transition position at the right bin’s start. The cooltools route defaults
    to `compartment_axis=e1_unless_off_axis`, the first vector in cooltools eigenvalue order unless its absolute Spearman ρ with
-   GC is below 0.1 and another vector beats it by 0.1. `compartment_axis=gc` selects the largest absolute ρ whatever its size;
+   GC is below 0.1 or another vector is at least twice as correlated, and that vector beats it by 0.1. `compartment_axis=gc` selects the largest absolute ρ whatever its size;
    `compartment_axis=E1` never switches. CustardPy’s Juicer route uses PC1.
    `pc1_orientation` reports Spearman ρ, the chosen axis and the weakest region. The computed regions remain available.
 4. `reference_drf_relations`: overlap and nearest relationships using existing `interval_relations`. The transition

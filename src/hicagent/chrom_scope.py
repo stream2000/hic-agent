@@ -48,6 +48,23 @@ def contig_base(declared, matrices, assembly_sizes):
         resolved[contig] = found[0]
     return resolved, problems
 
+def homolog_rows(chroms, contig_bases):
+    """The how.chroms_source rows for a chroms parameter that holds two or more contigs of one declared base: the
+    homologs of a phased map (chrXmat and chrXpat on chrX) in one run. chroms: {parameter: [chromosomes]} (chroms_params);
+    contig_bases: {contig: base} (contig_base). A run over both is a run over two chromosomes, so a table that names a
+    chromosome has a row for each homolog, but a value the run gives once (a pair's value, a verdict, a median over all
+    positions) pools them."""
+    rows = []
+    for param, names in sorted(chroms.items()):
+        groups = {}
+        for name in names:
+            if name in contig_bases:
+                groups.setdefault(contig_bases[name], []).append(name)
+        rows += [{"kind": "homologs_pooled", "param": param, "base": base, "contigs": contigs}
+                 for base, contigs in sorted(groups.items()) if len(contigs) > 1]
+    return rows
+
+
 NOUNS = {'tad_set': 'domains', 'domain_set': 'domains', 'signal_track': 'bins', 'pc1_track': 'bins',
          'peak_set': 'peaks', 'loop_set': 'loops', 'boundary_set': 'boundaries', 'feature_set': 'features'}
 _COLUMNS = (('chrom',), ('chrom1', 'chrom2'))
@@ -170,13 +187,21 @@ def source_lines(rows):
     (phased chrXmat / chrXpat, a spike-in contig), accepted as the data's own; no_assembly_table: the asset library has
     no table of the dataset's assembly, so the names (the default: the numbered chromosomes every matrix has) were
     checked against the matrices only; contig_base: the dataset's declared contigs that read their base chromosome's
-    tracks ({'bases': {base: [contigs]}})."""
+    tracks ({'bases': {base: [contigs]}}); homologs_pooled: two or more of them in one chroms parameter."""
     lines = []
     for r in rows or []:
         if r['kind'] == 'contig_base':
             for base, contigs in r['bases'].items():
                 names = ' and '.join([', '.join(contigs[:-1]), contigs[-1]] if len(contigs) > 1 else contigs)
                 lines.append(f"{names} read {base}'s {r['assembly']} reference tracks (contig_base, same length).")
+        elif r['kind'] == 'homologs_pooled':
+            names = ' and '.join([', '.join(r['contigs'][:-1]), r['contigs'][-1]])
+            first = r['contigs'][0]
+            lines.append(f"{names} are homologs of {r['base']} in one run ({r['param']}): a table that names a chromosome "
+                         f"has a row for each, but a value the run gives once (a pair's value, a verdict, a median over "
+                         f"all positions or distances, a decay or insulation summary) pools them and cannot say which "
+                         f"homolog changed. To read each homolog alone, run once per contig ({r['param']}: [{first}], "
+                         f"then the other).")
         elif r['kind'] == 'outside_assembly':
             lines.append(f"Chromosomes outside the {r['assembly']} table ({r['param']}): {span(r['chroms'])} are in every "
                          f"input matrix but not in the assembly's chromosome table; they are analysed as the matrices "

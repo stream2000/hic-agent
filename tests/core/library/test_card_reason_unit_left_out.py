@@ -41,10 +41,12 @@ def row(condition, **fields):
 def test_a_reason_is_said_beside_not_computable_and_single_sample_conditions_are_said_once_in_plain_terms(tmp_path):
     text = card_text(tmp_path, [
         row('ctrl', n=2, value=4.4, value_low=4.1, value_high=4.7),
+        row('pair', n=2, samples='s3,s4', value='NaN', flags='no_finite_values', reason='only sample of its condition: nothing to compare'),
         row('solo', n=1, samples='s1', value='NaN', flags='no_finite_values', reason='only sample of its condition: nothing to compare'),
         row('solo2', n=1, samples='s2', value='NaN', flags='no_finite_values', reason='only sample of its condition: nothing to compare'),
     ])
-    assert 'not computable (only sample of its condition: nothing to compare)' in text
+    assert '- pair: cannot be estimated [not computable (only sample of its condition: nothing to compare)]' in text
+    assert '- solo' not in text
     assert ('Summary note: 2 conditions have one sample and no value (only sample of its condition: nothing to compare): '
             'solo, solo2.') in text
 
@@ -64,3 +66,20 @@ def test_a_requirement_that_judged_no_unit_reads_not_judged_and_not_zero_of_zero
     ])
     assert 'orientation not judged (no applicable units)' in text
     assert '0 of 0' not in text and 'no unit judged: a supplied track' not in text
+
+
+def test_conditions_the_summary_note_counts_get_no_line_of_their_own_and_lines_with_a_value_come_first(tmp_path):
+    """Q05: a card listed 14 no-value lines ahead of the values and again in the Summary note. A row with a value comes before a row
+    with none; a one-sample condition with no value is only in the note (the note names it); a condition with two samples and no
+    value keeps its line (the note does not count it)."""
+    text = card_text(tmp_path, [
+        row('solo', n=1, samples='s1', value='NaN', flags='no_finite_values', reason='only sample of its condition'),
+        row('pair', n=2, samples='s3,s4', value='NaN', flags='no_finite_values', reason='no pair of A bins'),
+        row('ctrl', n=2, value=4.4, value_low=4.1, value_high=4.7),
+        row('treat', n=2, value=2.5, value_low=2.2, value_high=2.9),
+    ])
+    lines = text.splitlines()
+    assert not [x for x in lines if x.startswith('- solo:')]
+    assert 'Summary note: 1 condition has one sample and no value (only sample of its condition): solo.' in text
+    at = {name: next(i for i, x in enumerate(lines) if x.startswith(f'- {name}:')) for name in ('ctrl', 'treat', 'pair')}
+    assert max(at['ctrl'], at['treat']) < at['pair']

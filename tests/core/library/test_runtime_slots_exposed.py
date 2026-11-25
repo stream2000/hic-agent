@@ -55,12 +55,20 @@ def runtime_slots(tree, registry, concepts, name):
     return out
 
 
+# A slot declared only so the family has a resolution scale while no step of its pipeline reads it (4b SUBC: the class intervals are
+# read at their own coordinates). The composed query lists only what a step reads, so a call that names bin_size is refused as
+# "not a parameter of this pipeline"; dropping the declaration (and the family's `bin_size: follows` and scale) stops the measure from
+# composing by name, so it stays, allowlisted. Open for the SUBC owner: a way for a family to carry a resolution no step reads.
+UNUSED_SLOTS = {('subcompartment_profile', 'bin_size'): 'the class intervals are read as they are; no step reads the resolution'}
+
+
 def not_accepted(tree, render, registry, concepts, group):
     """[(measure, declared key)] whose runtime slot the composed pipeline of the group does not declare."""
     out = render.compose({'name': 'slots-check', 'question': 'slots-check', 'measures': group})
     assert not out.get('problems'), out.get('problems')
     declared = set(out['query'].get('parameters') or {}) | set(out['query'].get('parameter_aliases') or {})
-    return [(m, key) for m in group for key, names in runtime_slots(tree, registry, concepts, m).items() if not declared & set(names)]
+    return [(m, key) for m in group for key, names in runtime_slots(tree, registry, concepts, m).items()
+            if not declared & set(names) and (m, key) not in UNUSED_SLOTS]
 
 
 def strict_measures(render, registry):

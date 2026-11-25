@@ -45,7 +45,7 @@ has two samples there is no threshold; the cross-sample number is then read agai
    evaluable boundaries each control replicate calls on its own insulation track (cooltools insulation, the
    `threshold` rule, filtered by `support_fraction` and a good centre bin). When every selected sample has
    registered boundary calls at this bin size and window and no same-depth branch runs, those are read instead
-   (`registered_sample_boundaries`). The boundaries of the pooled control map are kept as a secondary reading.
+   (`registered_sample_boundaries`). The boundaries of the pooled control map are kept as the pooled-control-boundaries reading.
    - **Retention**: of the evaluable boundaries control replicate A calls, the fraction that a boundary called by
      sample B matches (B's start within `match_tolerance_bins` of A's, ends included). One number per control
      replicate → treated sample pair, beside the control-replicate pairs and a random baseline.
@@ -68,7 +68,7 @@ has two samples there is no threshold; the cross-sample number is then read agai
    APA-P2LL readings beside it, as in [time course endpoints](time-course-endpoints.md#steps).
 5. **Compartments** (`reference-track`, `compartment-family`): the A/B switching fraction between every two samples
    (bins with a finite non-zero E1 on both sides whose labels differ), and the saddle strength grouped by the
-   pooled control E1 (own-E1 grouping as a secondary reading).
+   pooled control E1 (the Schwarzer 2017 own-E1 grouping reading).
 6. **Distance decay** (`decay-family`): P(s) slope per distance range.
 7. **Same depth** per family when the depth rule asks for it (below).
 8. **Verdicts and recovery** (`pair_contrast`, `recovery_status`, `recovery_range`). Each quantity is judged against

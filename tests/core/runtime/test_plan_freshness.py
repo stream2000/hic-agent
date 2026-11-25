@@ -366,3 +366,14 @@ def test_a_bare_oserror_says_what_was_being_read(selection, monkeypatch):
     monkeypatch.setattr(plan_freshness, 'content', lambda path, **kwargs: (_ for _ in ()).throw(FileNotFoundError(2, 'No such file', str(path))))
     with pytest.raises(FileNotFoundError, match='No such file'):      # an OSError that already says something is untouched
         plan_freshness.compiled_inputs(plan, ws.dataset, ws.library(), ws.store, ws.store, {})
+
+
+def test_a_free_text_parameter_longer_than_a_file_name_is_words_not_a_path(tmp_path):
+    """Batch 9b: a measure's long basis text (over 255 characters, no newline) is a compiled step parameter; asking the file system
+    about it raised 'File name too long' and stopped the compose. Text that cannot be a file name is skipped; a real file is still found."""
+    real = tmp_path / 'track.bed'
+    real.write_text('chr1\t0\t10\n')
+    text = 'library choice: one third. ' + 'A per-position test at q below the fdr level counts far fewer positions. ' * 6
+    assert len(text) > 255 and '\n' not in text
+    found = list(plan_freshness._file_values({'basis': text, 'nested': [str(real), text]}, tmp_path))
+    assert found == [real]

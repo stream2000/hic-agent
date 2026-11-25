@@ -4,7 +4,7 @@ from tests.helpers.library import shipped
 
 CONTACT_DECAY_ONLY = {'view', 'smooth', 'aggregate_smoothed', 'smooth_sigma', 'intra_only', 'chunksize', 'distances', 'slope_ranges'}
 PEAK_ONLY = {'derivative_smoothing_sigma', 'distance_range', 'peak_range', 'peak_mode', 'normalize_at_bp', 'reliability_factor',
-             'peak_selection', 'ps_counts', 'ps_bin_ratio', 'ps_min_nvalid', 'ps_noise_window'}
+             'peak_selection', 'ps_bin_ratio', 'ps_min_nvalid', 'ps_noise_window'}
 
 
 def spec(name):
