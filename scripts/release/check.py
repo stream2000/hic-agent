@@ -48,9 +48,7 @@ ALLOW_PATH = "scripts/release/ALLOW.tsv"
 BIG_LIMIT = 1_000_000
 # Intentional release assets are approved by content and path. All still appear
 # in the size inventory.
-KNOWN_LARGE = {
-    "tests/asset-sets/synth/references/synth1/synth1.fa": "e9cbe51eb5ab7aeaa6819fff77e32651a4fa53673995dec286c53ceaad975dd4",
-}
+KNOWN_LARGE = {}
 
 
 def load_private_patterns(path):

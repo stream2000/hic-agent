@@ -21,7 +21,7 @@ def _defaults():
     repo = HERE.parents[1]
     return {
         'assets': os.environ.get('HICRUN_ASSETS', str(repo / 'assets' / 'sets' / 'light')),
-        'references': os.environ.get('HICRUN_REFERENCES', '/work3/Users/qijun/hicagent-runs/fixtures/references'),
+        'references': os.environ.get('HICRUN_REFERENCES', str(Path.home() / '.local/share/hicagent/references')),
         'images': os.environ.get('HICRUN_IMAGES', str(Path.home() / '.local/share/hicagent/images')),
         'registry': os.environ.get('HICRUN_REGISTRY', ''),
         'work': os.environ.get('HICRUN_WORK', ''),

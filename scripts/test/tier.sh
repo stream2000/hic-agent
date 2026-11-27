@@ -66,8 +66,8 @@ if [[ -z "$workers" ]]; then
     cpus=$(nproc)
     workers=$(( cpus < 32 ? cpus : 32 ))
 fi
-# Each pytest worker peaks near 2 GiB (8 workers: 15.2 GiB on cornet, 11-21); a unit with a memory cap
-# (bandoneon MemoryMax=16G OOM-killed 16 workers) gets at most MemoryMax / 2.5 GiB workers. PYTEST_WORKERS=0 stays serial.
+# Each pytest worker peaks near 2 GiB (8 workers: 15.2 GiB measured); a unit with a memory cap (MemoryMax=16G
+# OOM-killed 16 workers) gets at most MemoryMax / 2.5 GiB workers. PYTEST_WORKERS=0 stays serial.
 memmax=$(cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max" 2>/dev/null || echo max)
 if [[ $memmax =~ ^[0-9]+$ ]] && (( workers > 0 )); then
     cap=$(( memmax * 2 / 5 / 1073741824 )); (( cap < 1 )) && cap=1

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build a SIF from an activated Python 3.12 environment satisfying assets/sets/core/environment.yml.
+# Build the hicagent-assets SIF (images.yaml of the light set) from an activated Python 3.12 environment satisfying
+# assets/sets/light/images/hicagent-assets.environment.yml.
 # Requires Apptainer and conda-pack. Build files use TMPDIR. Usage: build-assets-image.sh OUTPUT.sif
 set -euo pipefail
 output=${1:?usage: build-assets-image.sh OUTPUT.sif}
@@ -35,7 +36,7 @@ assert tuple(map(int, numpy.__version__.split(".")[:2])) < (2, 1)
 print(sys.version)
 print({p: version(p) for p in ("cooler", "cooltools", "numpy", "pandas", "scipy", "pyarrow", "hicreppy", "matplotlib")})
 '
-"$prefix/bin/python" - "$work/assets.sif" "$output" "$base" "$root/assets/sets/core/environment.yml" <<'PY'
+"$prefix/bin/python" - "$work/assets.sif" "$output" "$base" "$root/assets/sets/light/images/hicagent-assets.environment.yml" <<'PY'
 import hashlib
 import json
 from pathlib import Path

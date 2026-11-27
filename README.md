@@ -39,7 +39,7 @@ conda activate hicagent
 The asset library is a git submodule at `assets/` (`git clone --recurse-submodules …`, or `git submodule update
 --init`). The light asset set is `sets/light` of that repository. Its images are listed in its `images.yaml`;
 `scripts/runtime/build-assets-image.sh <images>/hicagent-assets.sif` builds the `hicagent-assets` image from an
-activated environment (Apptainer and conda-pack).
+activated environment satisfying `sets/light/images/hicagent-assets.environment.yml` (Apptainer and conda-pack).
 
 ## Configure
 

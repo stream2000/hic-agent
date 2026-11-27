@@ -129,7 +129,10 @@ def _helpers(recipe):
 # Bump the version whenever the step's output would change for some parameters.
 # loop_calls (genome-wide HiCCUPS, hours per map on the CPU) since 11-27: version 1 = the recipe as of assets t3/light-runtime
 # after the loop-calls fix round (hiccups, dots and registered routes).
-HEAVY = {'hic_to_cool.py': 1, 'loop_calls.py': 1}
+# site_pairs (site_pair_contacts: every chromosome of every map read for millions of windows, over 3 hours for one
+# default call on two 5 kb maps) since 11-27: version 1 = site_pairs.py of assets 066a433c..ae6364eb (sha256 c5dc70c2...);
+# it covers site_pairs.py, _sites.py, _motifs.py and the _loops pileup primitives it imports (REQUESTS-domains R8).
+HEAVY = {'hic_to_cool.py': 1, 'loop_calls.py': 1, 'site_pairs.py': 1}
 
 
 def gpu_device(measure, params, inputs=None):
@@ -209,7 +212,7 @@ def _earlier_heavy(measure, recipe, identity, inputs, params, references, image_
                   and sorted(map(list, j.get('files') or [])) == sorted(map(list, identity['files'])))
         else:
             ok = HEAVY[recipe.name] == 1 and _legacy_image(old, image_name, res) and \
-                _LEGACY_V1[recipe.name](json.loads(res.read_text()), params)
+                _LEGACY_V1[recipe.name](json.loads(res.read_text()), params, old)
         if ok:
             found.append((res.stat().st_mtime, old))
     return max(found)[1] if found else None
@@ -225,7 +228,7 @@ def _legacy_image(folder, image_name, result):
         return False
 
 
-def _hic_to_cool_v1(result, params):
+def _hic_to_cool_v1(result, params, folder=None):
     """Folders written before heavy_version: version 1 when the current hic_to_cool makes the same cooler. Juicer and raw
     modes have no ICE (the conversion and the carried columns are unchanged since the recipe began). ICE: only a
     genome-wide fit kept as is, whose weight column records max_iters (written by the current fallback rules,
@@ -241,7 +244,7 @@ def _hic_to_cool_v1(result, params):
             and 'genome_wide_balance' not in facts)
 
 
-def _loop_calls_v1(result, params):
+def _loop_calls_v1(result, params, folder=None):
     """Folders written before heavy_version: version 1 when they were called on the CPU by the HiCCUPS or dots route
     of the current recipe (its facts name the caller, the backend and the deduplication rule; earlier drafts did not)."""
     facts = result.get('facts') or {}
@@ -249,7 +252,20 @@ def _loop_calls_v1(result, params):
             and (facts.get('caller') == 'cooltools dots' or facts.get('backend') == 'cpu'))
 
 
-_LEGACY_V1 = {'hic_to_cool.py': _hic_to_cool_v1, 'loop_calls.py': _loop_calls_v1}
+# Folders of site_pairs.py version 1 written before it was a heavy step. Its facts are the same in earlier drafts, so
+# they prove nothing; the folder name does: the old key hashed the recipe and helper sources, and each key here was
+# reproduced from site_pairs.py version 1 and committed helper versions (decompile-plan
+# migration/golden/site_pair_contacts/heavy_v1/prove.py, prove.log).
+_SITE_PAIRS_V1_KEYS = frozenset({'f5bc2598b9ffdf87'})
+
+
+def _site_pairs_v1(result, params, folder=None):
+    """Folders written before heavy_version: version 1 only when the folder's key is one reproduced from site_pairs.py
+    version 1 (_SITE_PAIRS_V1_KEYS)."""
+    return folder is not None and Path(folder).name.rsplit('-', 1)[-1] in _SITE_PAIRS_V1_KEYS
+
+
+_LEGACY_V1 = {'hic_to_cool.py': _hic_to_cool_v1, 'loop_calls.py': _loop_calls_v1, 'site_pairs.py': _site_pairs_v1}
 
 
 def run_job(measure, label, recipe_name, inputs, params, references, cores=1, image_name='custardpy-3.6.1',
