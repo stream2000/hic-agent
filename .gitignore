@@ -21,8 +21,3 @@ scratch/
 .conda/
 .venv/
 .env
-
-# synthetic test fixtures are small and must be versioned (lead 2026-11-11)
-!tests/fixtures/synth/*.cool
-!tests/fixtures/synth/*.mcool
-!tests/fixtures/synth/*.parquet

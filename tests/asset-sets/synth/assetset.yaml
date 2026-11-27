@@ -1,7 +1,0 @@
-name: synth
-version: synth-1
-format: 1
-# Test-only set: the synthetic assembly synth1 (scripts/synth/make_synth.py) that the engine's tests and the set's
-# self-check (tools/render.py --check, planned on the synthetic dataset toy) run on. Enable it with
-# asset_sets: [<core checkout>/tests/asset-sets/synth] (tests/conftest.py does).
-requires: [core]

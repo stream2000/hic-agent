@@ -22,7 +22,7 @@ A sixth chain, Nakato et al. 2023 boundary classes and gene expression, needs RN
 
 ### Which shipped questions they exercise
 
-The shipped question templates are general: none is written for one chain, and each runs on any dataset that has the data it declares ([queries/index.md](../queries/index.md)). Each corresponds to the chain whose analysis it generalises:
+The shipped question templates are general: none is written for one chain, and each runs on any dataset that has the data it declares (`hic find` lists them). Each corresponds to the chain whose analysis it generalises:
 
 | Shipped question | Chain |
 | --- | --- |
@@ -44,7 +44,7 @@ Each point in a chain where a person must decide falls into one of four kinds, b
 3. **It needs a look at intermediate results.** For example, whether an outlying sample is a technical problem or a biological difference. The chain is split into successive runs: a person sees the earlier result and the decision becomes a parameter of the next run. In evaluation, the reproduction card cuts the segments and the replies between segments are fixed simulated-user text.
 4. **Several choices are defensible.** For example, thresholds, the equivalence margin for "essentially unchanged", the comparison scheme. In the library these are parameters with a default and a basis (structural choices are fixed in the steps). The question uses general wording and does not choose for the agent; the legal choices for each conclusion are registered before any delivery is seen, and a reference is computed for each by independent code. A choice other than the default is not wrong, but the conclusion must be clear and agree with the reference for the method chosen.
 
-Facts about the data (which sample's knockdown was insufficient, which treatment goes with which control) belong to the dataset registration and its default conventions ([design/datasets-and-queries.md](../design/datasets-and-queries.md)), not to every question.
+Facts about the data (which sample's knockdown was insufficient, which treatment goes with which control) belong to the dataset registration and its default conventions (`data/registry/FIELDS.md`), not to every question.
 
 ## The chains in detail
 
@@ -106,7 +106,7 @@ The same data, another question: keep the 24-hour sample the overview excluded, 
 1. **One reference set feeds several branches.** Boundary sets, loop anchor sets, binned PC1 tracks appear in every chain. Two checks are needed: is its origin right, and do the branches use the same one.
 2. **Membership is decided once and read by the whole chain.** Who is merged and who is excluded often depends on wet-lab facts that only a person can declare; the engine guarantees that the declaration is made once and every branch reads it.
 3. **External annotations are declared on entry.** Assembly, condition and source of external loops, ChIP peaks and gene lists can only be declared at registration.
-4. **Each chain ends in steps the library lacks.** Interval enrichment, loop recovery curves, tolerance-based boundary matching recur. On a first run the agent writes them as script steps in a query file; once it runs they are saved with the query and can be promoted into library modules or operators ([guides/assets/promotion.md](../guides/assets/promotion.md)).
+4. **Each chain ends in steps the library lacks.** Interval enrichment, loop recovery curves, tolerance-based boundary matching recur. On a first run the agent writes them as script steps in a query file; once it runs they are saved with the query and can be promoted into library modules or operators.
 
 ## Judging a chain end to end
 
@@ -165,7 +165,7 @@ Each conclusion also gets a delivery status, apart from its outcome: **delivered
 
 The card records which conclusion reads which step's product. A conclusion downstream of a hand-over that matches no legal method is judged as usual but marked "carries an upstream error", so the report shows whether an error was stopped at its source or reached the final conclusions.
 
-The judging programs and reference pipelines live in `bench/gold/` and `bench/judge/`, import nothing from `src/hicagent/` or `assets/`, and read only the delivery and the references.
+The judging programs and reference pipelines live in `bench/gold/` and `bench/judge/`, import nothing from `src/` or `assets/`, and read only the delivery and the references.
 
 ## The simulated user in a chain
 

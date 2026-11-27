@@ -24,9 +24,6 @@ FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})")
 REPO_PATH = re.compile(r"\x60((?:src|scripts|tests|docs|data)/[^\x60\s:*<>{}\u2026]+)\x60")
 # paths that are relative to an asset's own directory, not to the repository root
 ASSET_RELATIVE = {"tests/cases.yaml"}
-TOOLS_PAGE = "docs/reference/operations.md"
-MCP_SERVER = "src/hicagent/mcp_server.py"
-TOOL = re.compile(r"@mcp\.tool\([^)]*\)\s*\n\s*(?:async\s+)?def\s+(\w+)\(")
 
 
 @dataclass
@@ -125,12 +122,6 @@ def inspect(repo: Path, rev: str, private: dict | None = None) -> Report:
             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
             if resolved not in tracked:
                 report.problems.append((path, f"unresolved Markdown link at line {number}"))
-    if MCP_SERVER in files and TOOLS_PAGE in tracked:
-        server = subprocess.check_output([*git, "show", f"{commit}:{MCP_SERVER}"], text=True)
-        page = subprocess.check_output([*git, "show", f"{commit}:{TOOLS_PAGE}"], text=True)
-        for tool in TOOL.findall(server):
-            if f"`{tool}`" not in page:
-                report.problems.append((TOOLS_PAGE, f"MCP tool {tool} is not documented"))
     return report
 
 

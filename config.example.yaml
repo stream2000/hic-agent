@@ -1,24 +1,8 @@
-# Copy to ~/.config/hicagent/config.yaml or point HICAGENT_CONFIG at a copy.
-# Relative paths resolve from this file.
-home: ~/.local/share/hicagent
-# workspaces: workspaces
-# scratch: scratch
-# registry: /data/hicagent/registry
-# dataset: example
-# assets: /data/hicagent/assets
-# asset_sets: [lab]   # without it only core loads, which has no question templates; the six shipped questions are in lab
+# hicrun settings. Point HICRUN_CONFIG at a copy; an environment variable (HICRUN_ASSETS, ...) wins over a key here.
+# assets: /data/hicagent-assets/sets/light
 # references: /data/hicagent/references
 # images: /data/hicagent/images
-# container_images:
-#   custardpy-3.6.1: custardpy.3.6.1.sif
-# presentation: classic   # layered: the run's result folder gets ANSWER.md, cards/, tables/INDEX.tsv ... and the replies are short (hicagent/layered.py)
-# cache: ~/.cache/hicagent
-# runs: /data/hicagent/runs
-# input_roots: [/data/hicagent/benchmark-inputs]
-# Additional to HICAGENT_SCRUB_ROOTS when set.
-# scrub_roots: [/data/hicagent]
-# research: /data/hicagent/research
-# anthropic_base_url: https://anthropic.example.org
-# openai_base_url: https://openai.example.org
-# scoring_judge: your-judge-model
-# scoring_extractor: your-extraction-model
+# registry: /data/hicagent/registry          # or a list of folders and files
+# work: /data/hicagent/work                  # default ./hic under the current folder
+# cores: 16
+# gpu: 0

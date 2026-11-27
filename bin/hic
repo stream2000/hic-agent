@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The hicrun command line: host python with PyYAML; compute runs in the registered images.
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+export PYTHONPATH="$here/src${PYTHONPATH:+:$PYTHONPATH}"
+exec "${HICRUN_PYTHON:-/usr/bin/python3}" -m hicrun "$@"

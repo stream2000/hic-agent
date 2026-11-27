@@ -24,6 +24,10 @@ class Config:
             self.values = values or {}
         else:
             self.values = {}
+        if 'presentation' in self.values:
+            raise ValueError(f"{self.file}: 'presentation' is retired. Layered is the only presentation. Remove the 'presentation' key.")
+        if 'HICAGENT_PRESENTATION' in os.environ:
+            raise ValueError('HICAGENT_PRESENTATION is retired. Layered is the only presentation. Unset HICAGENT_PRESENTATION.')
         self.home = self.path('home', _xdg('XDG_DATA_HOME', '.local/share') / 'hicagent')
 
     def get(self, key, default=None, *, env=None):
@@ -39,13 +43,9 @@ class Config:
         return self._path(value) if value is not None else default
 
     @property
-    def presentation(self):
-        """`classic` (default) or `layered` (config key `presentation`, env HICAGENT_PRESENTATION; any other value is refused): how
-        find, describe and run reply and which result files a run writes (the layered design: library.tsv, ANSWER.md and cards/)."""
-        value = str(self.get('presentation', 'classic'))
-        if value not in ('classic', 'layered'):
-            raise ValueError(f'presentation must be classic or layered, not {value!r}')
-        return value
+    def export_code_package(self):
+        """Deliver standalone code when a run finishes."""
+        return str(self.get('export_code_package', True)).lower() not in ('false', 'off', 'no', '0')
 
     @property
     def registry(self):

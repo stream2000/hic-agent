@@ -1,12 +1,8 @@
 path	line sha256	category	reason
-src/hicagent/delivery_summary.py	6f653729a454fcf00a6ef080a1a22a161e0a1bb4c65f38008b9b483089ee7e5e	cjk	Recognize sentence stops in historic receipts.
-src/hicagent/executor.py	ce5655c685673c76ba344998ea0c64c0b597752cfb7129e323ebaa84b1646de4	cjk	Remove a retired key when replaying prior receipts.
-src/hicagent/finding.py	1259c25142f1cdd9cd8255f60698ce27727be44cedad783c7eba799c58ad776c	cjk	Recognize sentence stops in historic asset methods.
 scripts/release/check.py	e7130c8a413486f720d617c1572397a4c49894e9ec9d2dfcb44ef4f556845f38	cjk	The CJK rule's own code-point ranges.
 scripts/release/check.py	0be17accb9e6416a393181dc21e338acadfee94665fd97f46e48de73b80393fc	cjk	The CJK rule's own code-point ranges.
 scripts/release/check.py	aac18a8318c60226c5db1ea6a00984bf57179f787375b72f5af1e0dc4c85921f	cjk	The CJK rule's own code-point ranges.
 assets/sets/core/tools/render.py	b06e1558cad0e5c6db6c8ab02fd7236343368ad5bdf191507ff9ecfc90b77ea8	cjk	Detect non-English text by its code-point ranges.
-tests/core/engine/test_declared_deliveries.py	7a0213457aadfaec9b60c23b8a98f0cad4f490e36421230260d5e8f62328fb0f	cjk	Split a switch list on the ideographic comma.
 docs/evaluation/judging.md	1c7b7bdfd51f32188afebddf23a3d784f68ce2e1d673bc994d5bd173d202a5aa	judging_side	The public evaluation protocol describes how answers are checked; it names no question's script or values.
 docs/evaluation/open-questions.md	8f545f25a3deb7bea148badc55dcdc2ecfd5498736700d2ee3eb8f0811a26305	judging_side	The public evaluation protocol describes how answers are checked; it names no question's script or values.
 docs/evaluation/open-questions.md	e288b71782799fd6c9f03abf306f5a054b0f7cffd3059a36ef25a2ccec1e4c86	judging_side	The public evaluation protocol describes how answers are checked; it names no question's script or values.

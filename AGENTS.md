@@ -1,11 +1,20 @@
 # Working on HiCAgent
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before editing. Run the core tests
-with `scripts/test/tier.sh core` after changes ([docs/TESTING.md](docs/TESTING.md)).
+This repository is the light runtime, `hicrun` (`src/hicrun`, `bin/hic`). Read [CONTRIBUTING.md](CONTRIBUTING.md)
+before editing. Run the tests with `scripts/test/tier.sh core` after changes ([docs/TESTING.md](docs/TESTING.md)).
+The old engine (MCP server, compiler, plans) is in git history at tag `legacy-engine-final-20261127`; nothing here
+imports it.
 
-- Keep user input data read-only. Use temporary workspaces and synthetic fixtures for tests.
-- Keep benchmark constructions, gold answers, judges, and adapters independent of engine and asset imports. They live in the hicagent-bench repository (its AGENTS.md states the rule and its test enforces it); nothing in this repository imports `bench`.
-- Check the asset catalog for an existing operator before adding one. Prefer extending an operator when it already performs the same analysis.
-- Support cooler and mcool along with Juicer hic maps when an operator takes contact matrices. Paired format-specific operators must expose equivalent outputs.
-- Use an existing reference implementation where possible. An operator is a contract (its YAML), one registered image (`environment:`) and an entry: a Python function, or a script run directly in that image (`interpreter:`). Scripts live in the asset set, never in the image. Record in `reference:` how the operator corresponds to the original.
-- A measure owns its parameters: each has a `level`, a `source` and a default, and a new measure has a golden reference (`docs/reference/measure-parameters.md`).
+- Keep user input data read-only. Use temporary work folders and synthetic fixtures for tests.
+- Keep benchmark constructions, gold answers, judges and adapters independent of the runtime and asset imports. They
+  live in the hicagent-bench repository (its AGENTS.md states the rule and its test enforces it); nothing in this
+  repository imports `bench`. `src/hicagent_config.py` is a settings module that bench and the test runner read; it
+  imports nothing of the runtime.
+- Measures, queries and recipes live in the asset set (`sets/light` of the assets repository), not here. Its
+  `AUTHORING.md` says how to write one. Check the catalog (`hic find`, `hic describe`) for an existing measure before
+  adding one, and prefer extending a measure that already performs the same analysis.
+- Support cooler and mcool along with Juicer `.hic` maps when a measure takes contact matrices.
+- Use an existing reference implementation where possible: a recipe calls the standard tool or the lab's script in one
+  registered image (`images.yaml`). Scripts live in the asset set, never in the image.
+- A measure owns its parameters: each has a `level`, a `source` and a default, and a new or changed measure is
+  compared with a reference computed by the standard tool.

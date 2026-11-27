@@ -8,7 +8,7 @@ source: "docs/BENCH.md:1-30 (freeze); docs/DESIGN.md:336-346 (freeze); docs/CONT
 
 > **Read [scoring.md](scoring.md) first.** It is how we score: the analysis, not the closing summary; wrong weighs far more than missing; evidence computed by the run itself; stability inside the score; and how a whole two-arm batch is judged and reported.
 
-The evaluation answers one question: does an agent that uses the engine with the general asset library reach correct conclusions more often, faster and at lower cost than a coding agent doing the same analysis itself? This section describes how that is measured: what is read out, how the paired comparison is designed, the metrics, reference answers and judging, the run environment, and the question sets. The claim under test is stated in [design/claims.md](../design/claims.md); the decisions behind the protocol are listed in [design/decisions.md](../design/decisions.md) (rows E1–E27).
+The evaluation answers one question: does an agent that uses the engine with the general asset library reach correct conclusions more often, faster and at lower cost than a coding agent doing the same analysis itself? This section describes how that is measured: what is read out, how the paired comparison is designed, the metrics, reference answers and judging, the run environment, and the question sets. The claim under test and the decisions behind the protocol (rows E1–E27) were written down in the old engine's design pages, which are in git history at tag `legacy-engine-final-20261127`.
 
 The evaluation code (arms, harness, simulated user, reference pipelines, judges) lives in its own repository, `hicagent-bench`, which pins a core and an asset commit; paths under `bench/` on these pages are paths in that repository.
 
@@ -32,7 +32,7 @@ Both comparisons use the same model under test, the same agent harness, the same
 | Does accumulation help on the next request? | On the second request: accuracy and cost against the coding agent with its previous scripts; whether workflows saved by the first run, or promoted afterwards, were matched and used directly. Reported in two columns, self-accumulated and after promotion | Second requests of each scenario ([paired-design.md](paired-design.md)) |
 | Do checks catch traps without blocking legitimate methods? | Five raw counts on trap and twin questions | Short trap questions ([trap-questions.md](trap-questions.md)) |
 
-**Stability leads with the engine's reproducibility.** The same template on the same data produces byte-identical products across repeats ([method/provenance-and-reproducibility.md](../method/provenance-and-reproducibility.md)), so the product layer of the engine arm is read directly from content hashes. The choice and algorithm layers are read from what each run did and said, the same way for both arms.
+**Stability leads with the engine's reproducibility.** The same template on the same data produces byte-identical products across repeats (the ledger records each job's recipe and image digests, inputs, parameters and output digests: `src/hicrun/ledger.py`), so the product layer of the engine arm is read directly from content hashes. The choice and algorithm layers are read from what each run did and said, the same way for both arms.
 
 ## Expectations written in advance
 

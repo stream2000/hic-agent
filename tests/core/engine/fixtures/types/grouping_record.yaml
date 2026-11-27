@@ -1,7 +1,0 @@
-description: checked mapping condition -> replicates (and member lists of merged matrices)
-storage: json
-prefix: grp
-identity_fields:
-- groups
-- checked_by
-combine_checks: []

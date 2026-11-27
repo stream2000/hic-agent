@@ -42,7 +42,7 @@ Isolation uses Apptainer. The harness turns an allow-list into `apptainer exec -
 | This run's working directory and delivery directory (shared by its segments) | writable |
 | A fresh home directory per segment | writable |
 | The scientific Python environment and the harness executable | read-only |
-| Engine code (`src/hicagent/` only), the library used in this run, the dataset registration and reference files | read-only, engine arm only |
+| Engine code (`src/hicrun/` and `bin/hic` only), the library used in this run, the dataset registration and reference files | read-only, engine arm only |
 | The previous run's scripts and notes | read-only at `/workspace/prior/`, previous-scripts arm only, without exposing the source run's path |
 | Reference answers, judging and evaluation code, design documents, other questions and runs, other segments' questions, the user's home directory, the rest of the inputs and runs roots | not mounted |
 

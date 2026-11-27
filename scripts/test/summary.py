@@ -9,8 +9,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-NEEDED = ['pandas', 'numpy', 'cooler', 'cooltools', 'bioframe', 'pyarrow', 'mcp', 'hicreppy', 'yaml',
-          'pytest', 'pytest_timeout', 'xdist']
+NEEDED = ['yaml', 'pytest', 'pytest_timeout', 'xdist']
 
 
 def preflight():
@@ -22,12 +21,6 @@ def preflight():
             importlib.import_module(name)
         except Exception as error:  # noqa: BLE001 - any import failure means the env is incomplete
             problems.append(f'cannot import {name}: {type(error).__name__}: {error}')
-    try:
-        import tests  # hicreppy's wheel ships a stray top-level "tests" that shadows this repo's
-        if 'site-packages' in (getattr(tests, '__file__', None) or ''):
-            problems.append(f'stray package {Path(tests.__file__).parent} shadows the repo tests/ (move it out)')
-    except ImportError:
-        pass
     print(f'python {sys.version.split()[0]} at {sys.prefix}')
     for p in problems:
         print('MISSING:', p)
@@ -45,7 +38,7 @@ def kind(message):
     return 'code or expectation'
 
 
-SLOW_SECONDS = 20  # a single core test over this is named in the summary (the whole core tier takes about 2-5 min)
+SLOW_SECONDS = 20  # a single test over this is named in the summary
 
 
 def summarize(a):
@@ -73,10 +66,10 @@ def summarize(a):
                 node = f"{c.get('classname', '').replace('.', '/')}.py::{c.get('name')}"
                 lines.append(f'| `{node}` | {kind(f.get("message") or f.text)} | {first} |')
         slow = sorted(((float(c.get('time') or 0), c) for c in cases), key=lambda x: -x[0])
-        over_limit = sum(t > SLOW_SECONDS for t, _ in slow) if a.tier == 'core' else 0
+        over_limit = sum(t > SLOW_SECONDS for t, _ in slow) if a.tier in ('core', 'all') else 0
         if slow:
             if over_limit:
-                lines += ['', f'**{over_limit} test(s) over {SLOW_SECONDS} s in core**. Make them smaller or move them to e2e.']
+                lines += ['', f'**{over_limit} test(s) over {SLOW_SECONDS} s in core**. Make them smaller.']
             lines += ['', '**Slowest tests (including setup and teardown)**', '', '| seconds | test |', '|---:|---|']
             for t, c in slow[:max(10, over_limit)]:
                 node = f"{c.get('classname', '').replace('.', '/')}.py::{c.get('name')}"

@@ -15,7 +15,7 @@ Every comparison is paired: two arms answer the same request with the same model
 | Coding agent | Nothing beyond the shell and the scientific environment |
 | Engine agent | The engine's operations over MCP, one fixed version of the general asset library, and an empty workspace for the dataset |
 
-The request is the first of its kind for both arms. The library may have been extended for public scientific questions of the same field, but every asset in it must be general (correct for any dataset), have a stated source and be frozen before the batch; nothing in it may be specific to the question being asked, and the library never reads the evaluation side ([design/principles.md](../design/principles.md)). This comparison asks whether reviewed, executable measure definitions make a first answer more accurate and cheaper than an agent working from its own knowledge.
+The request is the first of its kind for both arms. The library may have been extended for public scientific questions of the same field, but every asset in it must be general (correct for any dataset), have a stated source and be frozen before the batch; nothing in it may be specific to the question being asked, and the library never reads the evaluation side. This comparison asks whether reviewed, executable measure definitions make a first answer more accurate and cheaper than an agent working from its own knowledge.
 
 ## The control: a second, similar request
 
@@ -39,7 +39,7 @@ An exact repeat of the first request is only a lower bound for interaction overh
 The engine side is reported in two columns that cannot stand in for each other:
 
 - **Self-accumulated:** the frozen library plus the workflows its own first run saved (only new or changed `query.yaml` files and the scripts they declare, not that run's expanded plan, "ran" records or product identities). If the first run saved nothing new, the self-accumulated addition is empty.
-- **After promotion:** the library after promotion ([guides/assets/promotion.md](../guides/assets/promotion.md)), which must not read held-out questions or evaluation answers and is frozen before the measurement. Scenarios used during development count as a development set only.
+- **After promotion:** the library after promotion, which must not read held-out questions or evaluation answers and is frozen before the measurement. Scenarios used during development count as a development set only.
 
 ### Carrying the previous scripts
 

@@ -1,3 +1,3 @@
 [submodule "assets"]
 	path = assets
-	url = ../hic-agent-assets.git
+	url = ../hicagent-assets

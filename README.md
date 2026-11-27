@@ -1,123 +1,95 @@
 # HiCAgent
 
-HiCAgent runs reproducible Hi-C analyses on registered datasets for AI agents. An agent asks a question in the
-user's words; the engine matches it to a registered question template or composes one from registered
-measures, shows the plan with every parameter's value and source, and runs it with the checks its steps need. Each
-measure's parameters have one source, which the engine enforces, so the same quantity is computed the same way in
-every question.
+HiCAgent gives AI agents Hi-C analyses whose steps are already verified. The runtime, `hicrun`, is plain Python with
+a command line, `hic`. It reads a flat asset set and runs each registered recipe in its registered image:
 
-The shipped library has two asset sets. `core` holds the measures and operators and is all the engine loads by
-default. `lab` builds on it and adds six question templates (boundary enrichment, compartment-stratified domains,
-reference DRF segments, time-course endpoints, structure change and recovery, treatment-factor comparison); enable it
-as shown under "Run a query". Input maps can be cooler/mcool or Juicer `.hic`.
+- a **verified query** answers one type of question end to end and writes a `REPORT.md` in which every number links
+  to its table and to the definition behind it;
+- a **measure** is one defined quantity, computed by a recipe that calls the standard tool (cooltools, cooler,
+  CustardPy and others) in a registered image; every parameter has a default and a source, and the measure writes
+  a `CARD.md` with its values, the facts to read, its limits and its files;
+- a **compare** tests one value between conditions with the dataset's registered design (biological units, strata,
+  pairs).
 
-Version 0.1.0. What changed: [CHANGELOG.md](CHANGELOG.md).
+Every job is recorded in a ledger (`<work>/ledger.jsonl`): recipe and image digests, inputs, parameters (default or
+changed) and output digests. The same job asked again in one work folder is answered from its folder. Input maps can
+be cooler/mcool or Juicer `.hic`.
+
+How an agent uses it: [src/hicrun/USAGE.md](src/hicrun/USAGE.md). What changed: [CHANGELOG.md](CHANGELOG.md).
+
+The old engine (MCP server, compiler, plans and bindings, compiled pages) is in git history at tag
+`legacy-engine-final-20261127`.
 
 ## Install
 
-Clone with the asset library, which is a git submodule at `assets/`
-(`git clone --recurse-submodules …`, or `git submodule update --init` in an existing clone).
-On Linux, create and activate the Python 3.12 environment from the repository root.
-Use an editable install so the engine can load the asset library from the checkout.
-The tier runner uses Bash, rsync, and the standard Linux command-line utilities.
+The `hic` command needs Python 3.12 with PyYAML on the host, and Apptainer for the images; the analysis packages run
+inside the registered images, not on the host.
 
 ```sh
-conda env create -f environment.yml
-conda activate hicagent
-python -m pip install -e .
+bin/hic --help                                  # uses /usr/bin/python3, or HICRUN_PYTHON
 ```
 
-`environment.yml` solves the latest packages. For the exact package set the tests ran on, create the environment from
-the lock file instead: `conda create -n hicagent --file environment.lock.txt`.
+For development (tests and release checks), create the Conda environment from the repository root:
 
-By default every Python step runs in the registered worker image (`runner: image`), so results do not depend on the
-packages of the machine; it needs Apptainer, and `explain` refuses with the missing path when the image is not installed.
-Build it from the activated environment with `scripts/runtime/build-assets-image.sh <images>/hicagent-assets.sif`
-(Apptainer and conda-pack; it writes a `.json` sidecar beside the image that the engine reads), or run the steps in the
-Python environment you just created with `runner: host` (`HICAGENT_RUNNER=host`). See [CONFIG.md](CONFIG.md).
+```sh
+conda env create -f environment.yml             # or, for the exact tested set: conda create -n hicagent --file environment.lock.txt
+conda activate hicagent
+```
 
-If the hicreppy 0.1.0 wheel installs a top-level `tests` package in
-site-packages, move that directory out of site-packages before running the
-suite so Python imports the repository's tests.
+The asset library is a git submodule at `assets/` (`git clone --recurse-submodules …`, or `git submodule update
+--init`). The light asset set is `sets/light` of that repository. Its images are listed in its `images.yaml`;
+`scripts/runtime/build-assets-image.sh <images>/hicagent-assets.sif` builds the `hicagent-assets` image from an
+activated environment (Apptainer and conda-pack).
 
 ## Configure
 
-Register your input maps and choose where to store workspace objects and receipts.
-The configuration guide describes YAML settings, dataset registration, and
-environment overrides, including `HICAGENT_CONFIG`, `HICAGENT_REGISTRY`,
-and `HICAGENT_WORKSPACES`. [CONFIG.md](CONFIG.md)
+hicrun reads where things are from environment variables or one YAML file (`HICRUN_CONFIG`); see
+[CONFIG.md](CONFIG.md):
 
-## Run a query
-
-The six question templates are in the `lab` set, so name it: `asset_sets=["lab"]` in Python, `--asset-sets lab` on the
-MCP server, `HICAGENT_ASSET_SETS=lab` in the environment, or `asset_sets: [lab]` in the configuration file (the sets it
-requires come along). With none named, only `core` is loaded and a question template is refused as "not a template of
-this asset set". Steps run in the registered worker image unless you set `HICAGENT_RUNNER=host` (Install above).
-
-Over MCP (`python -m hicagent.mcp_server --dataset my_dataset --asset-sets lab`), an agent calls `ask` with the
-request, `explain` to get the plan, `run(plan_id=...)` to run it, and `detail` to read the results. The tools and the
-client configuration are in [docs/reference/operations.md](docs/reference/operations.md).
-
-The same from Python, with `my_dataset` replaced by a dataset in your registry
-([data/registry/FIELDS.md](data/registry/FIELDS.md) says how to register one):
-
-```python
-import hicagent
-
-ws = hicagent.open_workspace("my_dataset", asset_sets=["lab"])
-request = ws.ask("Which boundaries depend on which factors, and are they enriched for factor peaks?",
-                 "which boundaries need which factor?", query="boundary-multifactor-enrichment")
-plan = ws.explain(request_id=request["request_id"], query="boundary-multifactor-enrichment")
-print(plan["status"], plan["decisions"])  # "needs_input": choices still open; explain again with params=... to settle them
-if plan["status"] == "ready":
-    result = ws.run_plan(plan["plan_id"])    # waits until the computation is done
-    print(result["run_id"])                  # then ws.detail(run_id=...) reads steps, checks and cards
+```sh
+export HICRUN_ASSETS=/path/to/hicagent-assets/sets/light
+export HICRUN_REGISTRY=/path/to/registry          # dataset registrations, one <name>.yaml each
+export HICRUN_REFERENCES=/path/to/references      # <assembly>/gc.<bin>.parquet, <assembly>/arms.tsv
+export HICRUN_IMAGES=/path/to/images              # the SIF files images.yaml names
+export HICRUN_WORK=$PWD/hic                       # results and the ledger
 ```
 
-This question needs `factor_groups` (factor names, each mapped to conditions of your dataset), which the engine
-never infers; until it is given in `params`, the plan stays `needs_input` and names what is missing.
+How to register a dataset: [data/registry/FIELDS.md](data/registry/FIELDS.md).
+
+## Run
+
+```sh
+hic find "compartments tumour vs normal"         # verified queries first, then measures
+hic describe compartment_comparison              # definition, parameters (default, source), limits
+hic query compartment_comparison my_dataset reference='Normal colon' condition='Primary colorectal tumour'
+hic measure compartment_eigenvector my_dataset --samples a,b
+```
+
+The same from Python:
+
+```python
+import hicrun as hic
+
+ds = hic.dataset('my_dataset')
+out = hic.query('compartment_comparison', ds, reference='Normal colon', condition='Primary colorectal tumour')
+print(out.report())
+```
 
 ## Test
 
 ```sh
-scripts/test/tier.sh core   # behaviour tests; blocks every commit
-scripts/test/tier.sh e2e    # one question end to end on synthetic data
+scripts/test/tier.sh core          # tests_light: the light runtime, synthetic data only; blocks every commit
 ```
 
-The core tier takes a few minutes (2–5 on the machines it was measured on). See [docs/TESTING.md](docs/TESTING.md).
-
-The offline harness requires Apptainer with permission to use the isolated
-`none` network and a local Linux SIF image. Use an image compatible with the
-activated Conda environment with Bash, rsync, and standard command-line tools.
-For example, build an Ubuntu 24.04 image from this Apptainer definition.
-
-```text
-Bootstrap: docker
-From: ubuntu:24.04
-
-%post
-    apt-get update
-    apt-get install -y --no-install-recommends rsync git
-    rm -rf /var/lib/apt/lists/*
-```
-
-```sh
-apptainer build --fakeroot test-base.sif test-base.def
-HICAGENT_CLEAN_IMAGE="$PWD/test-base.sif" scripts/test/clean_env.sh
-```
-
-The harness mounts the checkout and Conda environment read-only. It prints the
-local directory for test logs and JUnit results. Set `HICAGENT_CLEAN_OUTPUT`
-to store results outside the checkout at a location of your choice.
+The light asset set's own checks run in their images from the assets repository:
+`sets/light/checks/run.sh <images> <this checkout> <scratch>`. See [docs/TESTING.md](docs/TESTING.md).
 
 ## Documentation
 
-- [Design](docs/design/problem.md)
-- [Engine overview](docs/method/engine-overview.md)
-- [Writing assets](docs/guides/assets/checklist.md)
-- [Library catalogue](docs/queries/index.md)
+- [How an agent uses hicrun](src/hicrun/USAGE.md)
+- [Configuration](CONFIG.md) and [dataset registration](data/registry/FIELDS.md)
+- [Testing](docs/TESTING.md)
 - [Evaluation](docs/evaluation/index.md), starting with [how we score](docs/evaluation/scoring.md)
-- [Field-level reference](docs/reference/index.md)
 
-The HiCAgent code is licensed under Apache-2.0. See [LICENSE](LICENSE) and
-[NOTICE](NOTICE) for third-party credits and terms.
+The HiCAgent code is licensed under Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for third-party credits
+and terms.

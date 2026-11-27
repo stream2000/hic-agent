@@ -20,7 +20,7 @@ Judging asks three things of every question, for each arm and each run, and repo
 
 Stability is reported for every repeated question, in three layers, each judged stable, partly stable or unstable. Runs are compared pairwise within an arm (three runs per question by default); between arms, differences are described but not scored as stability.
 
-**The engine arm starts from byte-identical products.** The same template with the same parameters on the same data gives the same object IDs and content hashes on every repeat ([method/provenance-and-reproducibility.md](../method/provenance-and-reproducibility.md)), so for runs that took the same path the product layer is settled by comparing hashes. What remains to judge for the engine arm is whether the agent took the same path and the same choices each time; for the coding arm, all three layers are read from its scripts and outputs.
+**The engine arm starts from byte-identical products.** The same template with the same parameters on the same data gives the same object IDs and content hashes on every repeat (the ledger records each job's recipe and image digests, inputs, parameters and output digests: `src/hicrun/ledger.py`), so for runs that took the same path the product layer is settled by comparing hashes. What remains to judge for the engine arm is whether the agent took the same path and the same choices each time; for the coding arm, all three layers are read from its scripts and outputs.
 
 | Layer | What is compared | How it is measured | Judged |
 | --- | --- | --- | --- |

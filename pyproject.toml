@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hicagent"
-dynamic = ["version"]
-description = "Verified Hi-C analysis queries for agents: an engine that finds, plans and runs registered analyses with provenance"
+version = "0.2.0.dev0"
+description = "Verified Hi-C queries and measures for agents: hicrun runs registered recipes in registered images, with a ledger"
 readme = "README.md"
 license = "Apache-2.0"
 authors = [{name = "stream2000"}]
 requires-python = ">=3.12"
 # Dependencies come from environment.yml (Conda; exact tested set in environment.lock.txt), not from pip.
-# Install editable (`pip install -e .`) inside that environment: the asset library is the assets/ submodule.
+# The `hic` command (bin/hic) needs only Python with PyYAML; the computation runs in the registered images.
 
 [project.urls]
 Homepage = "https://github.com/stream2000/hic-agent"
@@ -21,17 +21,13 @@ Issues = "https://github.com/stream2000/hic-agent/issues"
 [tool.setuptools]
 py-modules = ["hicagent_config"]
 
-[tool.setuptools.dynamic]
-version = {attr = "hicagent.__version__"}
-
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests/core", "tests/e2e"]
+testpaths = ["tests_light"]
 pythonpath = ["src", "."]
 addopts = "-ra --strict-markers"
-markers = ["full: e2e cases that run only with `tier.sh e2e --full` (the five other shipped queries, fresh-workspace identity)"]
 timeout = 300
-# A passing test's tmp_path is deleted when it ends (a core tier would otherwise keep ~17 GB); a failed test keeps its directory.
+# A passing test's tmp_path is deleted when it ends; a failed test keeps its directory.
 tmp_path_retention_policy = "failed"

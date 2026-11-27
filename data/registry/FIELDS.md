@@ -1,9 +1,15 @@
 # Registering a dataset
 
-No dataset ships with HiCAgent: register your own. A dataset is one YAML file in the registry directory (`registry`
-in the configuration, `HICAGENT_REGISTRY`, or `--registry`); its name is the file name without the extension. People
-who know the data write it once, before asking questions, and update it only when the data change. The engine reads it
-directly and never edits it.
+No dataset ships with HiCAgent: register your own. A dataset is one YAML file in a registry folder (`registry` in
+the hicrun configuration, or `HICRUN_REGISTRY`; see `CONFIG.md`); its name is the file name without the extension.
+People who know the data write it once, before asking questions, and update it only when the data change. hicrun
+reads it directly and never edits it (`src/hicrun/data.py`).
+
+This page was written for the old engine, which read the same registrations. hicrun reads the assembly, the samples
+with their condition, replicate, `paired_control`, files, unit fields and strata (`cohort`, `batch`, `series`),
+registered feature files, and the weight notes. It does not read `contig_base`, `external_sets`,
+`perturbation_target` or `alignment_stats`; where the text below says what "the engine" checks at compile or puts on
+a plan, that describes the old engine.
 
 ## A minimal registration
 
@@ -71,7 +77,8 @@ def mcool_record(path):
 | `samples.<name>.files.juicer_dense` | Juicer dense intra-chromosomal matrices: `normalization`, optional `what` (`observed`), and `resolutions.<bp>` with `chromsizes` and `files.<chrom>` records (`path`, `size`, `mtime_ns`, `sha256`). |
 | `samples.<name>.files.features` | Optional annotation files the dataset brings, by role (`tad`, `loop`), each a file record; registered calls are used where a measure can read them. |
 | `samples.<name>.alignment_stats` | Optional mapping and pairing reports (pairtools stats, Juicer `inter.txt`, HiC-Pro `.mpairstat`, CustardPy `mapping_stats.txt`), as a file record or a list. |
-| `samples.<name>.batch` | Optional sequencing or library batch, one value or a list. |
+| `samples.<name>.biological_unit` | Optional: the independent biological unit the sample comes from (donor, animal, patient, independently derived clone or differentiation). Samples sharing a value are not independent: a comparison averages them into one unit before testing (the mean on the measure's scale, on log2 for a log2-ratio effect; for a paired design the mean of the unit's pair differences), counts n in units and names the unit on the plan's design. When the field is absent the engine reads, in this order, a donor-type field the registry already has: `donor`, `donor_id`, `individual`, `individual_id`, `patient`, `patient_id`, `animal`, `animal_id`, `subject`, `subject_id`. With none of them each sample is its own unit, and the design says so. A treated and a control sample of one unit are a pair, as a `paired_control` makes one. A technical replicate (`biological_replicate_status: technical` with one `source_samples`) is its source's unit; a pooled or merged map compared beside the maps it was made of is no unit and is left out of the test. Sources: Hurlbert 1984; Lazic 2010 (PMID 20074371); Lazic et al. 2018 (PMID 29617358); Zimmerman et al. 2021 (PMID 33531494). |
+| `samples.<name>.batch` | Optional sequencing or library batch, one value or a list. A batch is not a pairing. A batch that holds samples of both compared conditions is a block of the design: the test compares the conditions inside each batch and combines them, as for `cohort` (limma User's Guide §9.4.2, design `~Block+Treatment`). When each batch holds one condition only, the design says that batch and condition cannot be separated. |
 | `samples.<name>.cohort` | Optional: the cohort, patient group or sequencing study a sample belongs to (one value, text or number). A comparison whose samples show two or more cohorts is tested within each cohort and the cohorts are combined (a stratified test), and the summary also gives one row per cohort; a sample without one is its own stratum and the row says so. |
 | `samples.<name>.perturbation_target`, `perturbation_agent` | Optional: what was perturbed (gene symbols, `[none]` for a control) and with what; `perturbation_target_evidence` records where it comes from. |
 | `samples.<name>.<time field>`, top-level `time_axis` | Optional time axis: `time_axis: {field: treatment_duration_hours, unit: h}` names the sample field that holds each sample's time. Only samples with a value lie on the axis. |

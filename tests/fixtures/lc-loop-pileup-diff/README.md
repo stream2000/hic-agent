@@ -1,5 +1,0 @@
-Synthetic chrToy: 1,600,000 bp, 10 kb bins, BED0 half-open. Three deterministic distance-decay matrices differ only in two injected peak counts (control 5000, treatment 1200, recovery 3000). Weight=1, ignore_diags=2. The files were made once, with direct cooltools.expected_cis, dots and pileup, and are frozen gold; the generator was retired (it wrote into asset paths that no longer exist and no test ran it).
-
-`direct-apa.tsv` and `direct-pileups.npz` are library-derived gold. `manifest.json` records file SHA256 values. On cooltools 0.7.0/pandas 3 the independent baseline temporarily restores pre-3 Series integer positional lookup, then restores the original method. The production operator instead uses an isolated snipper class with integer coordinate column labels; it does not patch library globals.
-
-Provenance tests model the loop_anchor_source treatment trap, a different control caller at 5 kb, and a same-size control subset. They do not claim that caller metadata is inferable from coordinates. Real counterparts need your own dataset.
