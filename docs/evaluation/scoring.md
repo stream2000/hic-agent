@@ -7,8 +7,13 @@ source: "user decisions 2026-11-21 (after the two-arm comparison of the coverage
 # Scoring
 
 This page says how we score, as a stance first and a procedure second. Read it before judging, before you compare two arms, and before you write a result report.
-- **Section 1 is settled.** It is the stance: what counts as a good analysis.
-- **Sections 2 and 3 are a starting procedure.** When a real case does not fit, apply Section 1's intent, and record the change and its reason in Section 5.
+- **Section 1 is settled.** It is the stance: what counts as a good analysis. Item 5 was reworded on 2026-11-27.
+- **Sections 2 and 3 are superseded (2026-11-27).** The procedure in force is kept with the lab's evaluation
+  records. It has a process-first structure: each run gets four weighted dimensions (method fidelity 30, data and
+  quality control 25, inference matched to the design 20, interpretation and calibration 25). Reproducibility is
+  rated separately: did the repeated runs of a question produce their intermediate evidence by the same method, with
+  the same numbers. Each question is scored against points written for it before any run is read, and its final
+  score is the mean over its runs. Sections 2 and 3 are kept because earlier scores were made with them.
 
 **Relation to the other evaluation pages.**
 - [judging.md](judging.md) still covers how to verify decisions from the raw material, the three stability layers and how detours are attributed. One sentence there no longer holds: "they are not merged into one weighted score." This page adds one overall score. That score is never reported without the counts in Section 2.4.
@@ -29,11 +34,14 @@ This page says how we score, as a stance first and a procedure second. Read it b
 4. **Stability is part of quality.**
    - The same question asked several times should get the same conclusion.
    - Opposite conclusions across repeats mean at least one run is wrong, or the definition was left open. They show in the score, because the wrong run loses points. They are also counted in the report, never set aside.
-5. **A valid method is not an error.**
-   - What the original paper did is allowed.
-   - A different valid definition with correct code is a scope note.
-   - A parameter that differs from the reference is not an error.
-   - It becomes an error only when it is shown to change an asked conclusion.
+5. **The paper's or the standard method is the baseline; a valid parameter choice is not an error.**
+   - What the original paper or the standard pipeline did is allowed, unless it was wrong.
+   - Another method needs a reason it fits the question and evidence that the conclusion does not depend on it.
+     Where the standard method applies to the data, the run uses it beside the alternative, or shows why it does
+     not apply; the effort of implementing it is no excuse.
+   - A newer standard method may replace the paper's when it reaches very similar or more scientific conclusions.
+   - A parameter that differs from the reference is not an error. It becomes an error only when it is shown to
+     change an asked conclusion.
 6. **Only what was asked is scored.** The question is split into the parts it asks. What the paper also did, but the question does not ask, never enters the score.
 7. **Detours cost no scientific points.**
    - A run that took a detour and ended up right gets full credit.
@@ -44,7 +52,7 @@ This page says how we score, as a stance first and a procedure second. Read it b
    - The rules for a batch are fixed before its results are read.
    - A change made after reading them states its reason, keeps the old verdicts, and reports both.
 
-## 2. Procedure
+## 2. Procedure (superseded 2026-11-27; see the top of this page)
 
 ### 2.1 Unit: one asked part in one run
 
@@ -91,7 +99,7 @@ For each arm, report with the total:
 - **Detours** with their causes.
 - The three stability layers of [judging.md](judging.md), where they were judged.
 
-## 3. A whole evaluation: two arms, twenty questions
+## 3. A whole evaluation: two arms, twenty questions (superseded 2026-11-27; see the top of this page)
 
 Take this shape as the example:
 - 20 questions, each drawn from a real paper's analysis: 15 open and 5 sealed as a held-out set.
@@ -151,4 +159,5 @@ When a case does not fit, judge by Section 1's intent, write one line of reason,
 
 ## 5. Changes (append only)
 
-(none yet)
+- 2026-11-27: Sections 2 and 3 superseded by the process-first procedure summarised at the top. Item 5 of Section 1 now
+  makes the paper's or the standard method the baseline, and says what an alternative needs.

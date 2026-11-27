@@ -1061,14 +1061,22 @@ def _is_number(x):
 
 
 def compare(values, ds, value=None, reference=None, conditions=None, strata='auto', effect_kind='difference',
-            samples=None, label=None, units='registry'):
+            samples=None, label=None, units='registry', within=None, level=None, factors=None):
     """Compare one value between conditions with the registry's design: units, strata, registered pairs.
     `values`: a MeasureResult (its values.tsv), a TSV path with a `sample` column (your own table too), or
     {sample: value}. `reference`: the reference condition; `conditions`: the ones compared with it (default: all
     others that have values). `strata`: 'auto' (cohort, batch or series when the samples span several), a registry
     field name, or None. `units`: 'registry' (the registered unit field; a registered pair member or a library with no
     unit registered is its own unit, said on the card), 'pooled' (a condition's replicate libraries with no registered
-    unit averaged into one unit), 'samples' (every library its own unit), or a registry field name."""
+    unit averaged into one unit), 'samples' (every library its own unit), or a registry field name.
+    `within`: a registry field (batch, series, cohort, or 'series' for the registry's declared series) inside which the
+    effect is formed: each value with both sides gives one effect, combined over them (exact sign-flip over the strata
+    when there are >= 3 with distinct units); it is the primary row. Without it the same rows are added when the
+    other rows give no test. `level`: a registry field compared instead of the condition (for a time course whose
+    condition names carry the batch: level='minutes_after_release', within='batch'; reference and conditions are then
+    values of that field, or condition names, which are read as their samples' value). `factors`: two factors for a
+    2 x 2 design and their interaction: {factor: [conditions in which it is altered]} or two registry field names
+    (a sample is altered where the field differs from the reference condition's value)."""
     if isinstance(ds, str):
         ds = load_dataset(ds)
     by_sample, column = _values_from(values, value)
@@ -1077,10 +1085,28 @@ def compare(values, ds, value=None, reference=None, conditions=None, strata='aut
         keep = {s if isinstance(s, str) else s.name for s in samples}
         chosen = [s for s in chosen if s.name in keep]
     unknown = sorted(set(by_sample) - {s.name for s in ds.samples()})
+    series = ds.record.get('series') or {}
+    if within == 'series':
+        within = series.get('by') or 'series'
+    if level == 'series':
+        level = series.get('time')
+    if level:
+        missing = [s.name for s in chosen if s.record.get(level) in (None, '')]
+        if len(missing) == len(chosen):
+            raise MeasureError(f'compare: level={level!r} is empty for every sample with a value')
+        names = {s.condition: _level_of(s, level) for s in chosen}
+        if reference in names:
+            reference = names[reference]
+        if conditions:
+            conditions = [names.get(c, c) for c in ([conditions] if isinstance(conditions, str) else conditions)]
+            conditions = list(dict.fromkeys(str(c) for c in conditions))
+        reference = None if reference is None else str(reference)
+        chosen = [s for s in chosen if s.name not in missing]
+    cond_of = (lambda s: _level_of(s, level)) if level else (lambda s: s.condition)
     present = []
     for s in chosen:
-        if s.condition not in present:
-            present.append(s.condition)
+        if cond_of(s) not in present:
+            present.append(cond_of(s))
     if reference is None:
         raise MeasureError(f'compare: give reference= (one of the conditions with values: {present})')
     if reference not in present:
@@ -1088,8 +1114,11 @@ def compare(values, ds, value=None, reference=None, conditions=None, strata='aut
     conditions = conditions or [c for c in present if c != reference]
     if isinstance(conditions, str):
         conditions = [conditions]
-    compared = [s for s in chosen if s.condition in set(conditions) | {reference}]
-    field_name = ds.stratum_field(compared) if strata == 'auto' else strata
+    compared = [s for s in chosen if cond_of(s) in set(conditions) | {reference}]
+    field_name = within or (ds.stratum_field(compared) if strata == 'auto' else strata)
+    if within and not any(s.stratum(within) for s in compared):
+        raise MeasureError(f'compare: within={within!r} is empty for every compared sample')
+    factor_sets = _factor_sets(factors, compared, cond_of, reference) if factors else None
     own_unit = []
     if units not in ('registry', 'samples', 'pooled'):
         own_unit = [s.name for s in compared if not s.stratum(units)]
@@ -1097,11 +1126,17 @@ def compare(values, ds, value=None, reference=None, conditions=None, strata='aut
             fields = sorted({k for s in compared for k, v in s.record.items() if isinstance(v, (str, int)) and k != 'files'})
             raise MeasureError(f'compare: units={units!r} is empty for every compared sample; registry fields: {fields}')
 
-    rows = [{'sample': s.name, 'value': by_sample[s.name], 'condition': s.condition, 'unit': _unit_of(s, units),
+    rows = [{'sample': s.name, 'value': by_sample[s.name], 'condition': cond_of(s), 'unit': _unit_of(s, units),
              'unit_basis': _unit_basis(s, units), 'stratum': s.stratum(field_name) if field_name else '',
              'pair_with': s.pair_with} for s in compared]
     params = {'reference': reference, 'conditions': list(conditions), 'effect_kind': effect_kind,
               'value_name': column, 'seed': 0}
+    if field_name:
+        params['strata_field'] = field_name
+    if within:
+        params['within'] = True
+    if factor_sets:
+        params['factors'] = factor_sets
     key = hashlib.sha256(json.dumps([rows, params], sort_keys=True).encode()).hexdigest()[:10]
     job = run_job('compare', label or column, 'compare.py', {'rows': rows}, params, {}, cores=1,
                   context={'dataset': ds.name, 'strata': field_name})
@@ -1114,13 +1149,42 @@ def compare(values, ds, value=None, reference=None, conditions=None, strata='aut
     (folder / 'comparison.tsv').write_text(Path(job.tables['comparison']).read_text())
     (folder / 'units.tsv').write_text(Path(job.tables['units']).read_text())
     design = {'reference': reference, 'conditions': list(conditions), 'strata_field': field_name,
-              'units': {c: sorted({_unit_of(s, units) for s in compared if s.condition == c}) for c in [reference, *conditions]},
+              'within': within, 'level': level, 'factors': factor_sets,
+              'series': series if series.get('by') and not within else None,
+              'units': {c: sorted({_unit_of(s, units) for s in compared if cond_of(s) == c}) for c in [reference, *conditions]},
               'unit_source': units, 'unit_line': _unit_line(compared, units),
-              'pairs': [(s.name, s.pair_with) for s in compared if s.pair_with and s.condition in conditions],
+              'pairs': [(s.name, s.pair_with) for s in compared if s.pair_with and cond_of(s) in conditions],
               'not_in_registry': unknown, 'own_unit': own_unit}
     _compare_card(folder, column, design, table)
     ledger.append(kind='compare', value=column, folder=str(folder), design=design, job=job.ledger_id)
     return CompareResult(folder, table, design)
+
+
+def _level_of(sample, level):
+    value = sample.record.get(level)
+    return '' if value is None else str(value)
+
+
+def _factor_sets(factors, compared, cond_of, reference):
+    """{factor: [conditions in which it is altered]} from the dict form, or from two registry fields (altered where the
+    field differs from the reference condition's value)."""
+    if isinstance(factors, dict):
+        out = {str(k): [str(c) for c in ([v] if isinstance(v, str) else v)] for k, v in factors.items()}
+    else:
+        fields = [factors] if isinstance(factors, str) else list(factors)
+        out = {}
+        for f in fields:
+            base = {str(s.record.get(f)) for s in compared if cond_of(s) == reference}
+            if not base or base == {'None'}:
+                raise MeasureError(f'compare: factor field {f!r} is empty on the reference condition {reference!r}')
+            out[f] = sorted({cond_of(s) for s in compared if str(s.record.get(f)) not in base})
+    if len(out) != 2:
+        raise MeasureError(f'compare: factors= takes two factors (a 2 x 2 design), got {list(out)}')
+    conds = {cond_of(s) for s in compared}
+    stray = sorted({c for v in out.values() for c in v} - conds)
+    if stray:
+        raise MeasureError(f'compare: factor conditions {stray} have no values (conditions: {sorted(conds)})')
+    return out
 
 
 def _compare_card(folder, column, design, table):
@@ -1133,6 +1197,19 @@ def _compare_card(folder, column, design, table):
              *([design['unit_line']] if design.get('unit_line') else []),
              *([f'Without the field {design["unit_source"]}, each its own unit: {", ".join(design["own_unit"])}']
                if design.get('own_unit') else []),
+             *([f'Compared on the registry field {design["level"]} (reference and conditions are its values)']
+               if design.get('level') else []),
+             *([f'Within {design["within"]}: each {design["within"]} with both sides gives one effect (stratum_effect rows); '
+                'the within_stratum row combines them and is primary when it has a test (exact sign-flip over >= 3 '
+                'strata with distinct units)'] if design.get('within') else []),
+             *([f'The registry declares a series by {design["series"].get("by")} with time {design["series"].get("time")}: '
+                f'level={design["series"].get("time")!r}, within={design["series"].get("by")!r} compares time points '
+                f'inside each {design["series"].get("by")} (one effect per {design["series"].get("by")})']
+               if design.get('series') and not design.get('level') else []),
+             *(['Factors: ' + '; '.join(f'{k} altered in {", ".join(v)}' for k, v in design['factors'].items())
+                + ' (simple_effect rows: each factor in the other\'s altered background; interaction row: '
+                  '(both - second) - (first - reference) of unit means, exact permutation within backgrounds)']
+               if design.get('factors') else []),
              '',
              'Tests: exact rank-sum over independent units (van Elteren across strata when strata exist), exact sign-flip '
              'on registered pairs, and when pairs and unmatched units are both present a restricted permutation with '
@@ -1142,17 +1219,24 @@ def _compare_card(folder, column, design, table):
              'smallest p the design allows. q_bh: Benjamini-Hochberg over this call\'s primary tests. p_counts: what n '
              'and the permutations count in that row (registered units, registered pairs, or libraries when no unit is '
              'registered).', '',
-             '| contrast | scope | test | primary | n_ref | n_cond | p_counts | effect | p | p_floor | q_bh | note |',
-             '|---|---|---|---|---|---|---|---|---|---|---|---|']
+             '| contrast | scope | design | test | primary | n_ref | n_cond | p_counts | effect | p | p_floor | q_bh | note |',
+             '|---|---|---|---|---|---|---|---|---|---|---|---|---|']
     for row in table:
-        lines.append('| ' + ' | '.join([row.get('contrast', ''), row.get('scope', ''), row.get('test', ''),
+        if row.get('design') == 'within_stratum':
+            agree = (f'per stratum {row.get("stratum_effects", "")}; {row.get("n_same_sign", "")} of '
+                     f'{row.get("n_strata", "")} share the sign of the mean')
+            row = {**row, 'note': agree + ('; ' + row['note'] if row.get('note') else '')}
+        if row.get('design') == 'interaction' and row.get('cell_means'):
+            row = {**row, 'note': f'cell means {row["cell_means"]}; units {row.get("cell_n", "")}'
+                   + ('; ' + row['note'] if row.get('note') else '')}
+        lines.append('| ' + ' | '.join([row.get('contrast', ''), row.get('scope', ''), row.get('design', ''), row.get('test', ''),
                                         'yes' if str(row.get('primary', '')).lower() == 'true' else '',
                                         _fmt(row.get('n_reference', '')), _fmt(row.get('n_condition', '')),
                                         row.get('p_counts', ''), _fmt(row.get('effect', '')), _fmt(row.get('p', '')), _fmt(row.get('p_floor', '')),
                                         _fmt(row.get('q_bh', '')),
                                         (row.get('note') or row.get('flags') or '')[:300]]) + ' |')
         if row.get('pair_differences'):
-            lines.append(f'|  | pair differences | {row["pair_differences"][:300]} |  |  |  |  |  |  |  |  |  |')
+            lines.append(f'|  | pair differences |  | {row["pair_differences"][:300]} |  |  |  |  |  |  |  |  |  |')
     lines += ['', f'Table: {folder}/comparison.tsv; units: {folder}/units.tsv (one value per unit)', '']
     (folder / 'CARD.md').write_text('\n'.join(lines))
 
