@@ -8,20 +8,41 @@ def _para(text, indent=''):
     return textwrap.fill(' '.join(str(text).split()), 110, initial_indent=indent, subsequent_indent=indent)
 
 
-def _param_lines(spec):
+def param_entry(key, entry):
+    """One parameter as describe prints it: the measure's own definition, with the shared definition of the name
+    (catalog.shared_parameters) filling what the measure leaves empty: its meaning (`says`), its source, and the text of
+    each value it accepts (`choices` other than the default, and `alternatives` keys written with no text). A locked
+    parameter is printed as defined. A number among the choices with no text is left to the choices list. Returns the
+    entry with `alternatives` as a list of (value, text or None)."""
+    entry = dict(entry) if isinstance(entry, dict) else {'default': entry}
+    own = entry.get('alternatives') or {}
+    shared = {} if entry.get('level') == 'locked' else (catalog.shared_parameters().get(key) or {})
+    told = {str(k): v for k, v in (shared.get('alternatives') or {}).items()}
+    for field in ('says', 'source'):
+        entry[field] = entry.get(field) or shared.get(field)
+    values = list(own) + [c for c in entry.get('choices') or [] if str(c) not in {str(v) for v in own}
+                          and str(c) != str(entry.get('default'))]
+    texts = [(v, own.get(v) or told.get(str(v))) for v in values]
+    entry['alternatives'] = [(v, t) for v, t in texts if t or v in own or isinstance(v, bool) or not isinstance(v, (int, float))]
+    return entry
+
+
+def _param_lines(spec, keys=None, above=()):
     lines = []
     for key, entry in (spec or {}).items():
-        entry = entry if isinstance(entry, dict) else {'default': entry}
+        if (keys is not None and key not in keys) or key in above:
+            continue
+        entry = param_entry(key, entry)
         line = f'  {key} = {entry.get("default")!r}'
         if entry.get('choices'):
             line += f'   (one of {entry["choices"]})'
         lines.append(line)
-        if entry.get('source'):
-            lines.append(_para(f'source: {entry["source"]}', '      '))
-        for alt, why in (entry.get('alternatives') or {}).items():
-            lines.append(_para(f'alternative {alt}: {why}', '      '))
         if entry.get('says'):
             lines.append(_para(entry['says'], '      '))
+        if entry.get('source'):
+            lines.append(_para(f'source: {entry["source"]}', '      '))
+        for alt, why in entry['alternatives']:
+            lines.append(_para(f'alternative {alt}: {why}' if why else f'alternative {alt}', '      '))
     return lines
 
 
@@ -39,20 +60,67 @@ def region_line(record):
             + '.')
 
 
+def method_lines(record):
+    """One line per method note the definition applies (`methods:`): its title and the reading to report."""
+    out = []
+    for name in record.get('methods') or []:
+        note = catalog.methods().get(name)
+        if note is None:
+            out.append(f'Method note {name}: not in this asset set.')
+            continue
+        out.append(' '.join(f'Method note {name} ({note.get("title", name)}): {note.get("report", "")} '
+                            f'(hic describe {name})'.split()))
+    return out
+
+
+def _describe_method(name, r):
+    lines = [f'{r.get("title", name)}  [method note {name}]', '', _para(r.get('says', '')), '']
+    for key, head in (('approach', 'Settled approach:'), ('report', 'Report:'), ('deviate', 'When to deviate:')):
+        items = r.get(key) or []
+        items = [items] if isinstance(items, str) else items
+        if items:
+            lines += [head, *[_para(f'- {x}', '  ') for x in items], '']
+    users = catalog.applied_by(name)
+    lines += [_para('Applied by: ' + (', '.join(users) if users else 'no measure or query yet')), '']
+    if r.get('sources'):
+        lines += ['Sources:', *[_para(f'- {x}', '  ') for x in r['sources']], '']
+    lines.append(f'Definition: {r["_path"]}')
+    return '\n'.join(lines)
+
+
+def family_lines(record):
+    """What a placed asset answers, what it does not, and its place in an analysis family (families.yaml)."""
+    if not record.get('question'):
+        return []
+    out = [_para(f'Answers: {record["question"]}')]
+    if record.get('not_for'):
+        out.append(_para(f'Not for: {record["not_for"]}'))
+    fams = catalog.families()
+    for fam, aspect in catalog.placements(record):
+        if fam in fams:
+            aspects = aspect if isinstance(aspect, list) else [aspect]
+            out.append(_para(f'Family: {fams[fam].get("title", fam)}, sub-question {", ".join(map(str, aspects))} '
+                             f'(the other sub-questions and their assets: hic catalog {fam})'))
+    return out + ['']
+
+
 def describe(name):
     kind, r = catalog.get(name)
-    lines = [f'{r.get("title", name)}  [{kind} {name}]', '', _para(r.get('says', '')), '']
+    if kind == 'method':
+        return _describe_method(name, r)
+    lines = [f'{r.get("title", name)}  [{kind} {name}]', '', *family_lines(r), _para(r.get('says', '')), '']
     items = r.get('read_first') or []
     items = [items] if isinstance(items, str) else items
     if items:
         lines += ['Read first:', *[_para(f'- {x}', '  ') for x in items]]
+    lines += [_para(x) for x in method_lines(r)]
     if r.get('robust'):
         lines.append(_para(f'Robust reading: {r["robust"]}'))
-    question = [(k, (v if isinstance(v, dict) else {'default': v}).get('default'))
-                for k, v in (r.get('parameters') or {}).items() if isinstance(v, dict) and v.get('level') == 'question']
+    question = [k for k, v in (r.get('parameters') or {}).items() if isinstance(v, dict) and v.get('level') == 'question']
     if question:
-        lines += ['Set for your question:', *[f'  {k} = {d!r}' for k, d in question]]
-    if items or r.get('robust') or question:
+        lines += ['Set for your question (each with its options; the other parameters are under Parameters):',
+                  *_param_lines(r.get('parameters'), keys=question)]
+    if items or r.get('robust') or question or r.get('methods'):
         lines.append('')
     if kind == 'query':
         if r.get('answers'):
@@ -83,7 +151,9 @@ def describe(name):
                             + f'; source: {spec.get("source", "")}' + (f'; off because {spec["why_off"]}' if spec.get('why_off') else '')), '']
         if r.get('p_counts'):
             lines += [_para('p and q count: ' + '; '.join(f'{k} = {v}' for k, v in r['p_counts'].items())), '']
-    lines += ['Parameters (default unless you set one; unknown names are refused):', *_param_lines(r.get('parameters')), '']
+    lines += ['Parameters (default unless you set one; unknown names are refused):',
+              *([_para(f'set for your question, above: {", ".join(question)}', '  ')] if question else []),
+              *_param_lines(r.get('parameters'), above=question), '']
     if r.get('limits'):
         lines += ['Limits:', *[_para(f'- {x}', '  ') for x in r['limits']], '']
     if kind == 'measure' and r.get('outputs'):

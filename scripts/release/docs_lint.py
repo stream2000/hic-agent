@@ -107,7 +107,7 @@ def inspect(repo: Path, rev: str, private: dict | None = None) -> Report:
         report.needs_rewrite += status == "needs-rewrite"
         cjk = len(rules["cjk"].findall(content))
         report.cjk_pages += cjk > 0
-        if status == "current" and cjk:
+        if status == "current" and cjk and not path.startswith("docs/zh/"):
             report.problems.append((path, f"current page contains {cjk} CJK characters"))
         for number, line in enumerate(lines, start=1):
             for category in (name for name in rules if name not in NOT_PRIVATE):

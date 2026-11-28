@@ -17,8 +17,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hicrun import catalog, config, ledger
-from hicrun.describe import region_line
+from hicrun import catalog, config, ledger, runlog
+from hicrun.describe import param_entry
 from hicrun.data import Dataset, Sample, dataset as load_dataset
 from hicrun.run import JobResult, run_job, run_many
 
@@ -27,6 +27,18 @@ CARD_ROWS = 40
 
 class MeasureError(ValueError):
     pass
+
+
+def _check_choice(name, key, entry, value):
+    """Refuse a value outside the parameter's choices (a list passes: it names chromosomes or several values), with
+    the default and each value's when-to-use text as describe prints them."""
+    choices = entry.get('choices') if isinstance(entry, dict) else None
+    if not choices or value in choices or isinstance(value, list):
+        return
+    told = param_entry(key, entry)
+    raise MeasureError(f'{name}: {key}={value!r} is not one of {choices}. '
+                       + '; '.join([f'{entry.get("default")!r} (default): {told.get("source") or ""}'.rstrip(': ')]
+                                   + [f'{v!r}: {t}' for v, t in told['alternatives'] if t]))
 
 
 def _resolve_params(record, given):
@@ -38,9 +50,8 @@ def _resolve_params(record, given):
     resolved, changed = {}, {}
     for key, entry in spec.items():
         value = given.get(key, entry.get('default'))
-        choices = entry.get('choices')
-        if choices and key in given and value not in choices and not isinstance(value, list):
-            raise MeasureError(f'{record["name"]}: {key}={value!r} is not one of {choices}')
+        if key in given:
+            _check_choice(record['name'], key, entry, value)
         if entry.get('type') == 'int' and value is not None and value not in ('finest', 'coarsest', 'nearest'):
             value = int(value)
         if entry.get('type') == 'float' and value is not None:
@@ -69,6 +80,8 @@ class MeasureResult:
     depth: dict = field(default_factory=dict)         # {sample: map_depth row} of the maps it read, directly or not
     equal_depth: list = field(default_factory=list)   # the equal-depth MeasureResults (one per draw), if drawn
     beside: list = field(default_factory=list)        # the registered reading beside the call (one MeasureResult), if any
+    log: dict = field(default_factory=dict)           # what its run log entry reads (status, findings, facts); no key
+    entry: int = None                                 # its run log entry number, when the agent made the call
 
     def tables(self, table=None):
         """{label: path} of one output table (the first declared output by default)."""
@@ -101,8 +114,8 @@ class MeasureResult:
         return (self.folder / 'CARD.md').read_text()
 
     def __repr__(self):
-        return (f'MeasureResult({self.name}, {len(self.jobs)} job(s), folder {self.folder}, '
-                f'{len(self.errors)} error(s); .card() for the summary)')
+        return (f'MeasureResult({self.name}, {len(self.jobs)} job(s), folder {self.folder}, {len(self.errors)} error(s)'
+                + (f'; run log entry {self.entry} in {runlog.path()}' if self.entry else '') + ')')
 
 
 def _named_inputs(record):
@@ -146,7 +159,7 @@ def _unit_basis(s, units='registry'):
 
 
 def _unit_line(samples, units='registry'):
-    """First-screen line on what n counts. With no unit registered, n counts libraries: said with the way to change it."""
+    """The line on what n counts (card, run log entry). With no unit registered, n counts libraries: said with the way to change it."""
     if units != 'registry':
         basis = sorted({_unit_basis(s, units) for s in samples})
         return f'Units: units={units!r}, so n counts: {"; ".join(basis)}.' if samples else ''
@@ -252,19 +265,13 @@ def _fmt(value):
     return f'{x:.4g}'
 
 
-def _source_text(item):
-    if isinstance(item, dict):
-        return ', '.join(f'{k}: {v}' for k, v in item.items())
-    return str(item)
-
-
 P_COLUMN = re.compile(r'^(p|q)(_|$)|_(p|q)$|^p_|_p_')
 DEPTH_COLUMNS = ('cis_contacts', 'cis_ratio_a_over_b')
 EQUAL = '_equal_depth'
 
 
 def _p_line(record, cols):
-    """First-screen line naming what each p or q column of the summary counts (the measure's `p_counts`, else the
+    """The line naming what each p or q column of the summary counts (the measure's `p_counts`, else the
     column's description in `outputs`)."""
     declared = record.get('p_counts') or {}
     described = {}
@@ -289,27 +296,26 @@ def _atomic_text(path, text):
     os.replace(tmp, path)
 
 
-def _first_screen(record):
-    """The definition's `read_first` cautions and its `robust` line (AUTHORING.md), for the card and the page."""
-    out = []
-    items = record.get('read_first') or []
-    if isinstance(items, str):
-        items = [items]
-    if items:
-        out += ['Read first:', *[f'  - {" ".join(str(x).split())}' for x in items]]
-    if record.get('robust'):
-        out.append(f'Robust reading: {" ".join(str(record["robust"]).split())}')
-    return out
+def _method_flags(result):
+    """{note: [text]} from the jobs' facts `method_flags`: what a job found that changes how the note's reading is
+    read in this call (for example an off-centre permutation null). Deduplicated, in job order."""
+    flags = {}
+    for job in result.jobs.values():
+        for note, items in ((getattr(job, 'facts', None) or {}).get('method_flags') or {}).items():
+            for text in ([items] if isinstance(items, str) else items):
+                if text not in flags.setdefault(note, []):
+                    flags[note].append(text)
+    return flags
 
 
 def _write_card(result, rows):
+    """The measure card: a record of one call for people (judges, the portal, auditing). The definition text (says,
+    cautions, robust reading, sources, limits) is on the asset definition page, so the card names it in one line."""
     r = result.record
-    lines = [f'# {r.get("title", result.name)} ({result.name})', '', ' '.join(str(r.get('says', '')).split()), '']
-    first = _first_screen(r)
-    if first:
-        lines += first + ['']
-    if r.get('sources'):
-        lines += ['Sources: ' + '; '.join(_source_text(x) for x in r['sources']), '']
+    lines = [f'# {r.get("title", result.name)} ({result.name})', '', f'Definition: `hic describe {result.name}`', '']
+    flags = _method_flags(result)
+    if flags:
+        lines += ['Method notes, found in this call: ' + '; '.join(f'{k}: {"; ".join(v)}' for k, v in flags.items()), '']
     shown = {k: v for k, v in result.params.items() if not k.startswith('_')}
     lines.append('Parameters: ' + ', '.join(f'{k}={v!r}' + (' (changed from default '
                                                           f'{result.changed[k]["default"]!r})' if k in result.changed else '')
@@ -318,12 +324,9 @@ def _write_card(result, rows):
         lines.append('Inputs: ' + '; '.join(f'{k}: {v}' for k, v in result.params['_inputs'].items()))
     if result.params.get('_resolved'):
         lines.append('Defaults resolved: ' + '; '.join(result.params['_resolved']))
-    for key in ('_units', '_depth_line', '_equal_line', '_beside_line', '_p_line'):
+    for key in ('_units', '_weights_line', '_depth_line', '_equal_line', '_beside_line', '_p_line'):
         if result.params.get(key):
             lines.append(result.params[key])
-    region = region_line(r)
-    if region:
-        lines.append(region)
     lines.append('')
     if result.errors:
         lines += ['## Failed jobs', *[f'- {e.splitlines()[0]} {e.splitlines()[-1]}' for e in result.errors], '']
@@ -345,8 +348,6 @@ def _write_card(result, rows):
     notes += result.notes
     if notes:
         lines += ['## Facts to read', *[f'- {n}' for n in notes[:60]], '']
-    if r.get('limits'):
-        lines += ['## Limits', *[f'- {x}' for x in r['limits']], '']
     lines += ['## Files', f'- per job: {result.folder}/jobs.tsv (job folders with out/ tables, facts in result.json, log.txt)',
               *([f'- depth per sample: {result.folder}/depth.tsv (map_depth)'] if result.depth else []),
               f'- definition: {r["_path"]}; recipe: {catalog.recipe_path(r)}', '']
@@ -399,7 +400,7 @@ def _depth_rows(job):
 
 
 def _depth_line(depth, resolution, samples_order):
-    """First-screen line: each sample's contacts and map resolution, and the depth ratio of the compared maps."""
+    """The card's depth line: each sample's contacts and map resolution, and the depth ratio of the compared maps."""
     names = [n for n in samples_order if n in depth] or list(depth)
     if not names:
         return ''
@@ -514,9 +515,13 @@ def _merged_columns(rows, cols):
 
 
 def _row_key(row, merged, names=()):
-    # a group measure's row is labelled by its job (sample = 'group' or the call's label), not by a sample: not a key
-    return tuple((k, str(v)) for k, v in row.items() if k not in merged and k not in DEPTH_COLUMNS
-                 and EQUAL not in k and k != 'unit' and not (k == 'sample' and str(v) not in names))
+    # a group measure's row is labelled by its job (sample = 'group' or the call's label), not by a sample: not a key.
+    # An empty value counts as absent: a registry field set on some samples only (replicate) is a key of those rows,
+    # and a row read back from values.tsv carries it empty on the others. Sorted: a row built in memory and one read
+    # back from values.tsv list their columns in different orders (paired_control set on one condition only)
+    return tuple(sorted((k, str(v)) for k, v in row.items() if k not in merged and k not in DEPTH_COLUMNS
+                        and EQUAL not in k and k != 'unit' and not (k == 'sample' and str(v) not in names)
+                        and v is not None and str(v) != ''))
 
 
 def _merge_equal(rows, branches, cols, names=()):
@@ -549,6 +554,20 @@ def _add_depth_columns(rows, depth):
 
 def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='registry', depth_draws=None, _draw=None,
             _beside=None, **given):
+    with runlog.call() as top:
+        try:
+            result = _measure(name, ds, samples, cores_per_job, label, units, depth_draws, _draw, _beside, **given)
+        except Exception as exc:
+            if top:
+                runlog.failed('measure', name, exc)
+            raise
+        if top:
+            result.entry = runlog.write('measure', name, runlog.measure_entry(result), label=label)
+        return result
+
+
+def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='registry', depth_draws=None,
+             _draw=None, _beside=None, **given):
     """Run a measure. Per-sample measures run one job per sample in parallel; group measures run one job.
     `samples`: names, Sample objects, or None (every sample of the dataset with a map). Inputs other than the map are
     keyword arguments named as in the measure's `inputs:` (see describe(name)).
@@ -564,13 +583,17 @@ def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='
     of its jobs gets the call's tables as `beside_of`)."""
     kind, record = catalog.get(name)
     if kind != 'measure':
-        raise MeasureError(f'{name} is a verified query: use query({name!r}, ...)')
+        raise MeasureError(f'{name} is a verified query: use query({name!r}, ...)' if kind == 'query' else
+                           f'{name} is a method note: hic describe {name}')
     if isinstance(ds, str):
         ds = load_dataset(ds)
     call = {'samples': [s.name if isinstance(s, Sample) else s for s in samples] if samples is not None else None,
             'given': dict(given), 'label': label, 'units': units, 'cores_per_job': cores_per_job}
     input_names = set((record.get('inputs') or {}).keys())
     inputs_given = {k: given.pop(k) for k in list(given) if k in input_names and k != 'map'}
+    if record.get('maps_with') and record['maps_with'] not in inputs_given:
+        # an optional maps input read only beside another input (object_change reads maps with objects=)
+        input_names -= {'maps'}
     params, changed = _resolve_params(record, given)
     remade = _inputs_at(record, params, inputs_given, call['given'])
     cores = cores_per_job or int((record.get('cost') or {}).get('cores', 1))
@@ -626,10 +649,22 @@ def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='
     bound_desc = {}
     uris = {}
     reads_maps = bool(input_names & {'map', 'maps'})
+    if reads_maps and params.get('resolution') is None and 'resolution' in (record.get('parameters') or {}):
+        raise MeasureError(f'{name}: give resolution= (the map layer it reads)')
     if reads_maps:
-        uris, conv_notes = _map_uris(ds, sample_objs, params['resolution'], draw=_draw)
+        uris, conv_notes = _map_uris(ds, sample_objs, params['resolution'], draw=_draw,
+                                     carried=_carried_weight(name, record, params))
         notes += conv_notes
         sample_objs = [s for s in sample_objs if s.name in uris]
+        if _draw is None:
+            uris, weights_line, forced = _map_weights(ds, name, record, params, call['given'], sample_objs, uris, map_norm,
+                                                     job_extra)
+            if weights_line:
+                params['_weights_line'] = weights_line
+            if forced:
+                # hicrun, not the default, chose it: the card and the ledger say so like any changed parameter
+                changed['balance_scope'] = {'default': record['parameters']['balance_scope'].get('default'),
+                                            'value': 'cis-only'}
     unit_of = lambda s: _unit_of(s, units)
     registered, reg_notes = _registered_features(name, record, input_names, sample_objs, _draw)
     notes += reg_notes
@@ -692,8 +727,10 @@ def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='
         if 'maps' in input_names:
             if not sample_objs:
                 raise MeasureError(f'{name}: give samples= (the maps it reads)')
+            strata_of = _strata_of(record, params, ds, sample_objs)
             job_inputs['maps'] = [{'label': s.name, 'path': uris[s.name], 'group': s.condition,
-                                   'unit': unit_of(s), 'unit_basis': _unit_basis(s, units), 'pair_with': s.pair_with or ''}
+                                   'unit': unit_of(s), 'unit_basis': _unit_basis(s, units), 'pair_with': s.pair_with or '',
+                                   **strata_of(s)}
                                   for s in sample_objs]
             if _draw is None:
                 for s in sample_objs:
@@ -707,8 +744,9 @@ def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='
             elif isinstance(value, MeasureResult) and value.per == 'sample':
                 chosen = sample_objs or [ds.sample(l) for l in value.tables()]
                 paths = value.tables()
+                strata_of = _strata_of(record, params, ds, [s for s in chosen if s.name in paths])
                 job_inputs[key] = [{'label': s.name, 'path': str(paths[s.name]), 'group': s.condition, 'unit': unit_of(s),
-                                    'unit_basis': _unit_basis(s, units), 'pair_with': s.pair_with or ''}
+                                    'unit_basis': _unit_basis(s, units), 'pair_with': s.pair_with or '', **strata_of(s)}
                                    for s in chosen if s.name in paths]
                 bound_desc[key] = f'{value.name} of {len(job_inputs[key])} samples'
                 params['_members'] = [x['label'] for x in job_inputs[key]]
@@ -826,11 +864,73 @@ def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='
                                       'reused': r.reused, 'error': r.error.splitlines()[0] if r.error else '',
                                       **{f'table:{k}': v for k, v in r.tables.items()}} for r in results])
     _write_card(result, rows)
+    result.log = _log_info(result, record, sample_objs, depth, read_resolution, order, draws, spec,
+                           reads_maps and _draw is None and _ice_weight(name, record, params) is not None,
+                           balance_note)
     ledger.append(kind='measure', measure=name, folder=str(folder), params=params, changed=changed,
                   jobs=[r.ledger_id for r in results], errors=len(result.errors),
                   dataset=ds.name if ds else None, equal_depth=[str(b.folder) for b in result.equal_depth],
                   **({'beside': [str(b.folder) for b in result.beside]} if result.beside else {}))
     return result
+
+
+measure.__doc__ = _measure.__doc__ + '''
+    The agent's own call (not one inside a query or inside another call) appends its entry to the run log
+    (<work>/RUNLOG.md) when it ends and prints one line naming it.'''
+
+
+def _depth_status(depth, resolution, names):
+    """(maps whose map resolution is coarser than the read layer, {value, low, high} of the cis depth ratio or None)."""
+    names = [n for n in names if n in depth] or list(depth)
+    finer = []
+    if _is_number(resolution):
+        for n in names:
+            res = depth[n].get('map_resolution_bp')
+            if not (_is_number(res) and float(res) == float(res) and float(res) <= float(resolution)):
+                finer.append(n)
+    cis = {n: float(depth[n]['cis_contacts']) for n in names if _is_number(depth[n].get('cis_contacts'))}
+    ratio = None
+    if len(cis) >= 2 and min(cis.values()) > 0 and max(cis.values()) != min(cis.values()):
+        hi, lo = max(cis, key=cis.get), min(cis, key=cis.get)
+        ratio = {'value': cis[hi] / cis[lo], 'low': f'{_count(cis[lo])} {lo}', 'high': f'{_count(cis[hi])} {hi}'}
+    return finer, ratio
+
+
+def _split_sample(text, names):
+    """(sample, rest) when a note starts with a sample name ('<sample>: ...' or '<sample> (conversion): ...')."""
+    for n in sorted(names, key=len, reverse=True):
+        if text.startswith(n + ': '):
+            return n, text[len(n) + 2:]
+        if text.startswith(n + ' (') and '): ' in text:
+            return n, text[len(n) + 1:]
+    return '', text
+
+
+def _log_info(result, record, sample_objs, depth, resolution, order, draws, spec, reads_ice, balance_note):
+    """What the run log entry of this call reads: status inputs, findings and per-sample facts. Kept on the result,
+    never in params (params name the result folder and go into the ledger)."""
+    names = [s.name for s in sample_objs] or list(result.params.get('_members') or []) or list(result.jobs)
+    finer, ratio = _depth_status(depth, resolution, order or names) if depth else ([], None)
+    equal = ''
+    if result.equal_depth:
+        equal = 'redone'
+    elif ratio and result.call and not str(result.params.get('_equal_line', '')).startswith('Registered reading'):
+        equal = 'off'
+    elif depth and len(depth) >= 2 and not ratio and spec:
+        equal = 'same'
+    facts = [(job.label if job.label in names else '', note) for job in result.jobs.values() for note in job.notes]
+    facts += [_split_sample(n, names) for n in result.notes if n != balance_note]
+    findings = []
+    for note, found in _method_flags(result).items():
+        findings.append(f'method note {note}: ' + '; '.join(found[:6])
+                        + (f'; {len(found) - 6} more on the measure card' if len(found) > 6 else '')
+                        + f' (hic describe {note})')
+    for key in ('_beside_line', '_units', '_p_line'):
+        if result.params.get(key):
+            findings.append(result.params[key])
+    return {'facts': facts, 'samples': names, 'findings': findings, 'finer': finer, 'resolution': resolution,
+            'ratio': ratio, 'equal': equal, 'reads_ice': reads_ice, 'balance_note': balance_note,
+            'weights_line': result.params.get('_weights_line', '')}
 
 
 def _one_balance(record, per, jobs, results, params, given, cores):
@@ -921,6 +1021,23 @@ def _registered_features(name, record, input_names, samples, draw):
     return out, notes
 
 
+def _strata_of(record, params, ds, samples):
+    """For a measure with a stratum_field parameter: resolve 'auto' to the registry field that splits these samples
+    (cohort, batch or series; none when no field does) and give each sample's item its stratum. Other measures get
+    nothing, so no other job key moves."""
+    if 'stratum_field' not in (record.get('parameters') or {}):
+        return lambda s: {}
+    field_name = params.get('stratum_field')
+    if field_name == 'auto':
+        field_name = ds.stratum_field(samples) if ds is not None else None
+    elif field_name in (None, '', 'none'):
+        field_name = None
+    params['stratum_field'] = field_name or 'none'
+    if not field_name:
+        return lambda s: {}
+    return lambda s: {'stratum': s.stratum(field_name) or ''}
+
+
 def _optional_inputs(record):
     """Inputs whose description starts with or says 'optional'."""
     return {k for k, v in (record.get('inputs') or {}).items() if 'optional' in str(v).lower()}
@@ -955,10 +1072,33 @@ def _coarsest_shared(record, samples):
     return max(shared)
 
 
-def _map_uris(ds, samples, resolution, draw=None):
+def _carried_weight(name, record, params):
+    """True when the measure reads its maps with a Juicer vector carried by hic_to_cool (weight juicer_*_mult), so a
+    .hic map needs no ICE for it."""
+    return (name not in WEIGHT_STEPS and 'weight' in (record.get('parameters') or {})
+            and str(params.get('weight') or '').startswith('juicer_'))
+
+
+def _ice_conversion_done(ds, sample, resolution):
+    """True when the ICE conversion of this .hic at this resolution is already in the work folder (it carries the
+    Juicer columns too), so a reading of a carried vector reuses it instead of converting again."""
+    from hicrun import run as run_mod
+    _, record = catalog.get('hic_to_cool')
+    params, _ = _resolve_params(record, {'resolution': int(resolution), 'normalization': 'ICE'})
+    rec = (sample.record.get('files') or {}).get('hic') or sample.map_record()[1]
+    nuclear = ds.nuclear_chromosomes() if ds is not None else None
+    key, _ = run_mod.job_key(config.assets() / 'recipes' / record['recipe'], record.get('image', 'custardpy-3.6.1'),
+                             {'hic': rec['path']}, params, {}, nuclear_chromosomes=nuclear,
+                             map_normalization=sample.map_normalization() or None)
+    return (config.work() / 'jobs' / 'hic_to_cool' / f'{sample.name}-{key}' / 'result.json').is_file()
+
+
+def _map_uris(ds, samples, resolution, draw=None, carried=False):
     """({sample: cooler URI}, notes). Samples registered as .hic are converted first (hic_to_cool, reused when done);
-    a sample whose conversion fails is left out and named in the notes. With `draw` ({targets, seed}), every map is then
-    drawn to the targets (map_draw, reused when done) and the drawn maps are returned."""
+    a sample whose conversion fails is left out and named in the notes. With `carried` (the measure reads a Juicer
+    vector the conversion carries), the conversion skips ICE (normalization juicer) unless the ICE conversion is
+    already done. With `draw` ({targets, seed}), every map is then drawn to the targets (map_draw, reused when done)
+    and the drawn maps are returned."""
     uris, notes = {}, []
     hic = []
     for s in samples:
@@ -967,7 +1107,14 @@ def _map_uris(ds, samples, resolution, draw=None):
         else:
             uris[s.name] = s.map_uri(resolution)
     if hic:
-        conv = measure('hic_to_cool', ds, samples=hic, resolution=int(resolution))
+        mode = 'ICE'
+        if carried and draw is None:
+            try:
+                ice_done = all(_ice_conversion_done(ds, s, resolution) for s in hic)
+            except (KeyError, TypeError):
+                ice_done = False
+            mode = 'ICE' if ice_done else 'juicer'
+        conv = measure('hic_to_cool', ds, samples=hic, resolution=int(resolution), normalization=mode)
         done = []
         for s in hic:
             job = conv.jobs.get(s.name)
@@ -980,8 +1127,10 @@ def _map_uris(ds, samples, resolution, draw=None):
             # the conversion's own facts (cis-only fallback, retries, unconverged chromosomes) reach every card that reads it
             notes += [f'{s.name} (conversion): {n}' for n in job.notes]
         if done:
-            notes.append(f'{len(done)} samples read from their .hic converted at {resolution} bp (hictk convert, ICE '
-                         f'balanced into weight; Juicer vectors as juicer_*_mult columns): card {conv.folder}/CARD.md')
+            notes.append(f'{len(done)} samples read from their .hic converted at {resolution} bp (hictk convert, '
+                         + ('ICE balanced into weight; ' if mode == 'ICE' else
+                            'no ICE: this measure reads a carried Juicer vector; ')
+                         + f'Juicer vectors as juicer_*_mult columns): card {conv.folder}/CARD.md')
     if draw is not None and uris:
         _, record = catalog.get('map_draw')
         params, _ = _resolve_params(record, {'targets': draw['targets'], 'seed': draw['seed'],
@@ -1003,6 +1152,83 @@ def _map_uris(ds, samples, resolution, draw=None):
     return uris, notes
 
 
+WEIGHT_STEPS = ('hic_to_cool', 'map_draw', 'map_weights', 'map_depth')
+
+
+def _ice_weight(name, record, params):
+    """The ICE weight column a measure reads its maps with, or None (no weight parameter, raw values, a Juicer vector)."""
+    if name in WEIGHT_STEPS or 'weight' not in (record.get('parameters') or {}):
+        return None
+    weight = str(params.get('weight') or '')
+    if not weight or weight.upper() == 'NONE' or weight.startswith('juicer_') or weight in ('KR', 'VC', 'SQRT_VC', 'VC_SQRT'):
+        return None
+    return weight
+
+
+def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra=None):
+    """(uris, weights line, forced): every map the measure reads with an ICE weight is checked once by map_weights
+    (reused when done): a map whose weights are unusable or unconverged in the chosen chromosomes is recovered once
+    (prepare_weights retries) and every job reads the recovered copy. When the maps then differ in scope (one has only
+    cis-only weights) and the measure has a balance_scope parameter the caller did not set, every map is asked for
+    cis-only weights, so the compared maps share one balancing (forced True; params balance_scope becomes cis-only)."""
+    weight = _ice_weight(name, record, params)
+    if weight is None or not samples:
+        return uris, '', False
+    try:
+        _, step = catalog.get('map_weights')
+    except KeyError:
+        return uris, '', False      # an asset set without the step: each recipe reads the weights it is given
+    chroms = params.get('chroms', 'autosomes')
+
+    def run(names, scope):
+        jobs = [dict(measure='map_weights', label=n, recipe_name=step['recipe'], inputs={'map': uris[n]},
+                     params={'resolution': int(params['resolution']), 'weight': weight, 'chroms': chroms, 'scope': scope},
+                     references={}, image_name=step.get('image', 'custardpy-3.6.1'),
+                     **(extra or {}), **({'map_normalization': map_norm[n]} if n in map_norm else {}),
+                     context={'dataset': ds.name if ds else None, 'for': name}) for n in names]
+        return dict(zip(names, run_many(jobs, cores_per_job=int((step.get('cost') or {}).get('cores', 1)))))
+
+    names = [s.name for s in samples]
+    checked = run(names, 'stored')
+    scopes = {n: (j.facts or {}).get('weight_scope') for n, j in checked.items() if not j.error}
+    cis = sorted(n for n, sc in scopes.items() if sc == 'cis-only')
+    forced = False
+    has_scope = 'balance_scope' in (record.get('parameters') or {})
+    if cis and len(cis) < len(scopes) and has_scope and 'balance_scope' not in given \
+            and params.get('balance_scope') != 'cis-only':
+        params['balance_scope'] = 'cis-only'
+        forced = True
+        checked.update(run([n for n in names if n not in cis], 'cis-only'))
+    elif has_scope and params.get('balance_scope') == 'cis-only':
+        checked.update(run([n for n in names if scopes.get(n) != 'cis-only'], 'cis-only'))
+    out, parts = dict(uris), []
+    for n in names:
+        job = checked[n]
+        if job.error:
+            parts.append(f'{n}: the weight check failed ({job.error.splitlines()[0]}); read with its stored weights')
+            continue
+        facts = job.facts or {}
+        if 'cool' in job.files:
+            out[n] = job.files['cool']
+            rec = facts.get('recovery') or {}
+            masked = rec.get('masked_chromosomes')
+            how = (f"{rec.get('scope')} ICE" + (f" with {', '.join(masked)} masked" if masked else '')
+                   + ('' if all(a.get('converged') for a in (rec.get('attempts') or [])[-1:]) else ', not converged'))
+            parts.append(f'{n}: {how} ({rec.get("reason")})')
+    line = ''
+    if parts:
+        line = (f'Weights recovered once per map (map_weights, {weight!r} at {params["resolution"]} bp; every job reads '
+                'the recovered copy): ' + '; '.join(parts) + '.')
+    if forced:
+        line += (f' {", ".join(cis)}: only per-chromosome (cis-only) ICE gave usable converged weights, so every one of '
+                 f'the {len(names)} maps is read with cis-only ICE weights (balance_scope=\'cis-only\'); give '
+                 "balance_scope='stored' to read each map with its own weights.")
+    elif cis and len(cis) < len(scopes):
+        line += (f' {", ".join(cis)} carry only cis-only weights and the other maps genome-wide weights (this measure '
+                 'has no balance_scope).')
+    return out, line.strip(), forced
+
+
 def _has_map(sample):
     try:
         sample.map_record()
@@ -1018,6 +1244,7 @@ class CompareResult:
     folder: Path
     rows: list
     design: dict
+    entry: int = None              # its run log entry number, when the agent made the call
 
     @property
     def path(self):
@@ -1027,7 +1254,7 @@ class CompareResult:
         return (self.folder / 'CARD.md').read_text()
 
     def __repr__(self):
-        return f'CompareResult({self.path}; .card() for the summary)'
+        return f'CompareResult({self.path}' + (f'; run log entry {self.entry} in {runlog.path()}' if self.entry else '') + ')'
 
 
 def _values_from(values, column):
@@ -1062,6 +1289,22 @@ def _is_number(x):
 
 def compare(values, ds, value=None, reference=None, conditions=None, strata='auto', effect_kind='difference',
             samples=None, label=None, units='registry', within=None, level=None, factors=None):
+    with runlog.call() as top:
+        try:
+            result = _compare(values, ds, value, reference, conditions, strata, effect_kind, samples, label, units,
+                              within, level, factors)
+        except Exception as exc:
+            if top:
+                runlog.failed('compare', value or 'value', exc)
+            raise
+        if top:
+            result.entry = runlog.write('compare', result.design.get('value') or value or 'value',
+                                        runlog.compare_entry(result), label=label)
+        return result
+
+
+def _compare(values, ds, value=None, reference=None, conditions=None, strata='auto', effect_kind='difference',
+             samples=None, label=None, units='registry', within=None, level=None, factors=None):
     """Compare one value between conditions with the registry's design: units, strata, registered pairs.
     `values`: a MeasureResult (its values.tsv), a TSV path with a `sample` column (your own table too), or
     {sample: value}. `reference`: the reference condition; `conditions`: the ones compared with it (default: all
@@ -1148,7 +1391,7 @@ def compare(values, ds, value=None, reference=None, conditions=None, strata='aut
         table = list(csv.DictReader(handle, delimiter='\t'))
     (folder / 'comparison.tsv').write_text(Path(job.tables['comparison']).read_text())
     (folder / 'units.tsv').write_text(Path(job.tables['units']).read_text())
-    design = {'reference': reference, 'conditions': list(conditions), 'strata_field': field_name,
+    design = {'value': column, 'reference': reference, 'conditions': list(conditions), 'strata_field': field_name,
               'within': within, 'level': level, 'factors': factor_sets,
               'series': series if series.get('by') and not within else None,
               'units': {c: sorted({_unit_of(s, units) for s in compared if cond_of(s) == c}) for c in [reference, *conditions]},
@@ -1187,8 +1430,20 @@ def _factor_sets(factors, compared, cond_of, reference):
     return out
 
 
+def _clip(text, n=300):
+    """text cut at a separator or space before n characters, never inside a word, with where the rest is."""
+    text = str(text or '')
+    if len(text) <= n:
+        return text
+    cut = max(text.rfind('; ', 0, n), text.rfind(', ', 0, n), text.rfind(' ', 0, n))
+    return text[:cut if cut > 0 else n].rstrip(' ,;') + ' ... (whole in comparison.tsv)'
+
+
 def _compare_card(folder, column, design, table):
-    lines = [f'# Comparison of {column}', '',
+    """The comparison card, a record for people: the primary test row of each contrast first, then the design and
+    every row."""
+    lines = [f'# Comparison of {column}', '', 'Primary test (the test over the design):',
+             *[f'- {runlog.test_row_text(r)}' for r in runlog.primary_rows(table)], '',
              f'Reference: {design["reference"]}; compared: {", ".join(design["conditions"])}; strata: '
              f'{design["strata_field"] or "none"}; units per condition: '
              + '; '.join(f'{c} {len(u)}' for c, u in design['units'].items()),
@@ -1221,7 +1476,7 @@ def _compare_card(folder, column, design, table):
              'registered).', '',
              '| contrast | scope | design | test | primary | n_ref | n_cond | p_counts | effect | p | p_floor | q_bh | note |',
              '|---|---|---|---|---|---|---|---|---|---|---|---|---|']
-    for row in table:
+    for row in sorted(table, key=lambda r: str(r.get('primary', '')).lower() != 'true'):
         if row.get('design') == 'within_stratum':
             agree = (f'per stratum {row.get("stratum_effects", "")}; {row.get("n_same_sign", "")} of '
                      f'{row.get("n_strata", "")} share the sign of the mean')
@@ -1234,9 +1489,9 @@ def _compare_card(folder, column, design, table):
                                         _fmt(row.get('n_reference', '')), _fmt(row.get('n_condition', '')),
                                         row.get('p_counts', ''), _fmt(row.get('effect', '')), _fmt(row.get('p', '')), _fmt(row.get('p_floor', '')),
                                         _fmt(row.get('q_bh', '')),
-                                        (row.get('note') or row.get('flags') or '')[:300]]) + ' |')
+                                        row.get('note') or row.get('flags') or '']) + ' |')
         if row.get('pair_differences'):
-            lines.append(f'|  | pair differences |  | {row["pair_differences"][:300]} |  |  |  |  |  |  |  |  |  |')
+            lines.append(f'|  | pair differences |  | {_clip(row["pair_differences"])} |  |  |  |  |  |  |  |  |  |')
     lines += ['', f'Table: {folder}/comparison.tsv; units: {folder}/units.tsv (one value per unit)', '']
     (folder / 'CARD.md').write_text('\n'.join(lines))
 
@@ -1248,19 +1503,39 @@ class QueryResult:
     name: str
     folder: Path
     results: dict = field(default_factory=dict)       # step name -> MeasureResult / CompareResult
+    answer: str = ''                                  # the result answer block (Markdown), supplied by the query code
+    entry: int = None                                 # its run log entry number, when the agent made the call
 
     def report(self):
         return (self.folder / 'REPORT.md').read_text()
 
     def __repr__(self):
-        return f'QueryResult({self.name}, report {self.folder}/REPORT.md; steps: {", ".join(self.results)})'
+        return (f'QueryResult({self.name}, query report {self.folder}/REPORT.md'
+                + (f', run log entry {self.entry} in {runlog.path()}' if self.entry else '')
+                + f'; steps: {", ".join(self.results)})')
 
 
 def query(name, ds, **params):
-    """Run a verified query: a sourced, tested composition of measures and comparisons for one question type."""
+    """Run a verified query: a sourced, tested composition of measures and comparisons for one question type. The
+    agent's own call appends its entry to the run log when it ends: status over its steps, then the query's result
+    answer block, then where its tables are. The measures and comparisons inside it write no entry of their own."""
+    with runlog.call() as top:
+        try:
+            out = _query(name, ds, **params)
+        except Exception as exc:
+            if top:
+                runlog.failed('query', name, exc)
+            raise
+        if top and isinstance(out, QueryResult):
+            out.entry = runlog.write('query', name, runlog.query_entry(out))
+        return out
+
+
+def _query(name, ds, **params):
     kind, record = catalog.get(name)
     if kind != 'query':
-        raise MeasureError(f'{name} is a measure: use measure({name!r}, ...)')
+        raise MeasureError(f'{name} is a measure: use measure({name!r}, ...)' if kind == 'measure' else
+                           f'{name} is a method note: hic describe {name}')
     if isinstance(ds, str):
         ds = load_dataset(ds)
     spec = record.get('parameters') or {}
@@ -1268,6 +1543,8 @@ def query(name, ds, **params):
     if unknown:
         raise MeasureError(f'{name}: unknown parameter(s) {unknown}; parameters: '
                            + '; '.join(f'{k} (default {v.get("default")!r})' for k, v in spec.items()))
+    for key, value in params.items():
+        _check_choice(name, key, spec[key], value)
     resolved = {k: params.get(k, v.get('default')) for k, v in spec.items()}
     path = catalog.query_code(record)
     module_spec = importlib.util.spec_from_file_location(f'hicrun_query_{name}', path)

@@ -43,7 +43,7 @@ def test_hic_bound_beside_a_cooler_and_left_out_of_an_equal_depth_branch(tmp_pat
         raise RuntimeError('stop')
 
     monkeypatch.setattr(api.catalog, 'get', lambda name: ('measure', record))
-    monkeypatch.setattr(api, '_map_uris', lambda ds, samples, res, draw=None: ({'a': f'{cool}::/resolutions/5000'}, []))
+    monkeypatch.setattr(api, '_map_uris', lambda ds, samples, res, draw=None, carried=False: ({'a': f'{cool}::/resolutions/5000'}, []))
     monkeypatch.setattr(api, 'run_many', fake_run_many)
     ds = hicrun.dataset(str(reg))
     for draw, want in ((None, str(hic)), ({'targets': {}, 'seed': 0}, None)):
@@ -98,7 +98,7 @@ def _two_maps(tmp_path, monkeypatch, cis):
         return out
 
     monkeypatch.setattr(api.catalog, 'get', lambda name: ('measure', depth_record if name == 'map_depth' else record))
-    monkeypatch.setattr(api, '_map_uris', lambda ds, samples, res, draw=None: (
+    monkeypatch.setattr(api, '_map_uris', lambda ds, samples, res, draw=None, carried=False: (
         {s.name: f'{tmp_path}/{"drawn-" if draw else ""}{s.name}.mcool::/resolutions/5000' for s in samples}, []))
     monkeypatch.setattr(api, 'run_many', fake_run_many)
     monkeypatch.setattr(Sample, 'weight_notes', lambda self, *a, **k: [])

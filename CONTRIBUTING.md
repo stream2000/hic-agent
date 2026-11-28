@@ -4,6 +4,12 @@ Set up the environment using the [README](README.md). Tell readers what user-vis
 reproduce it, and what you verified. Keep field and interface documentation beside the code that defines it
 (`src/hicrun/USAGE.md` is what an agent reads).
 
+Change the documents in the same commit as the code. A change to what an agent sees (a command, a parameter, an
+output, a section of a report or card) updates `src/hicrun/USAGE.md`. A change to the definition fields updates the
+asset set's `sets/light/AUTHORING.md`. A change to configuration updates `CONFIG.md`; a change to the tier updates
+`docs/TESTING.md`. A document with a Chinese mirror (`docs/zh/MIRRORS.tsv`) gets its mirror updated in the same
+commit; `python3 scripts/docs/zh_status.py` lists the mirrors whose source changed.
+
 Use synthetic fixtures for tests and put work folders and output files in temporary directories. When you find a
 recurring failure, add a check that would have caught it if you can.
 

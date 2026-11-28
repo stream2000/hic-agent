@@ -45,6 +45,9 @@ PATTERNS_HEADER = ["category", "regex", "note"]
 PUBLIC_EMAIL_DOMAINS = {"users.noreply.github.com", "example.com", "example.org", "example.net"}
 PUBLIC_IDENTITY = "stream2000 <39240496+stream2000@users.noreply.github.com>"
 ALLOW_PATH = "scripts/release/ALLOW.tsv"
+# The Chinese mirrors of the English documents (docs/zh/, register docs/zh/MIRRORS.tsv) may hold CJK text; every other
+# rule still applies to them.
+CJK_DIRS = ("docs/zh/",)
 BIG_LIMIT = 1_000_000
 # Intentional release assets are approved by content and path. All still appear
 # in the size inventory.
@@ -244,6 +247,8 @@ def scan(repo, rev, private=None, public=False):
         line_hits = set()
         for number, line in enumerate(blob_lines(path, data, symlink), start=1):
             for category, rule in rules.items():
+                if category == "cjk" and path.startswith(CJK_DIRS):
+                    continue
                 if matches(category, rule, line):
                     digest = hashlib.sha256(line.encode("utf-8", "surrogateescape")).hexdigest() if allowed else ""
                     if (path, digest, category) in allowed:

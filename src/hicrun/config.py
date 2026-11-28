@@ -1,4 +1,5 @@
-"""Where things are. One small YAML file (HICRUN_CONFIG) or environment variables; nothing else is configured.
+"""Where things are. One small YAML file (HICRUN_CONFIG, else /etc/hicrun/config.yaml when it exists) or environment
+variables; nothing else is configured.
 
   assets:      the light asset set (measures/, queries/, recipes/, images.yaml)
   references:  the references root (<assembly>/gc.<bin>.parquet, <assembly>/arms.tsv)
@@ -7,6 +8,9 @@
   work:        where results and the ledger go (default ./hic under the current folder)
   cores:       cores this session may use (default: os.cpu_count())
   gpu:         a CUDA device (index or UUID) for measures whose cost asks for one (HICRUN_GPU; default none)
+  cache:       config file only, default none: a read-only folder of finished heavy job folders (<measure>/<label>-<key>/,
+               e.g. harvested from earlier runs); a heavy job that misses in the work folder is copied from it when its
+               folder is there, then reused as usual
 """
 import os
 from functools import lru_cache
@@ -15,6 +19,7 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
+SYSTEM_CONFIG = Path('/etc/hicrun/config.yaml')
 
 
 def _defaults():
@@ -32,7 +37,7 @@ def _defaults():
 @lru_cache(maxsize=None)
 def config():
     values = _defaults()
-    path = os.environ.get('HICRUN_CONFIG')
+    path = os.environ.get('HICRUN_CONFIG') or (str(SYSTEM_CONFIG) if SYSTEM_CONFIG.is_file() else '')
     if path:
         loaded = yaml.safe_load(Path(path).read_text()) or {}
         values.update({k: v for k, v in loaded.items() if v not in (None, '')})
@@ -75,3 +80,9 @@ def registry_roots():
     value = config().get('registry') or ''
     items = value if isinstance(value, list) else [x for x in str(value).split(os.pathsep) if x]
     return [Path(x) for x in items]
+
+
+def cache():
+    """The read-only heavy-job cache folder (`cache:` in the config file), or None."""
+    value = config().get('cache') or ''
+    return Path(value) if value else None

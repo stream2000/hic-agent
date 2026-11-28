@@ -3,15 +3,16 @@
 HiCAgent gives AI agents Hi-C analyses whose steps are already verified. The runtime, `hicrun`, is plain Python with
 a command line, `hic`. It reads a flat asset set and runs each registered recipe in its registered image:
 
-- a **verified query** answers one type of question end to end and writes a `REPORT.md` in which every number links
-  to its table and to the definition behind it;
+- a **verified query** answers one type of question end to end; its result answer block gives the reading of each
+  sub-question, and its `REPORT.md` holds that block and every table;
 - a **measure** is one defined quantity, computed by a recipe that calls the standard tool (cooltools, cooler,
-  CustardPy and others) in a registered image; every parameter has a default and a source, and the measure writes
-  a `CARD.md` with its values, the facts to read, its limits and its files;
+  CustardPy and others) in a registered image; every parameter has a default and a source, and its `CARD.md` is the
+  full record of the call;
 - a **compare** tests one value between conditions with the dataset's registered design (biological units, strata,
   pairs).
 
-Every job is recorded in a ledger (`<work>/ledger.jsonl`): recipe and image digests, inputs, parameters (default or
+Every call the agent makes appends one entry to the run log (`<work>/RUNLOG.md`) when it ends: its status, what it
+found and where its tables are ([interaction design](docs/interaction-design.md)). Every job is recorded in a ledger (`<work>/ledger.jsonl`): recipe and image digests, inputs, parameters (default or
 changed) and output digests. The same job asked again in one work folder is answered from its folder. Input maps can
 be cooler/mcool or Juicer `.hic`.
 

@@ -62,28 +62,48 @@ def test_timeout_exit_and_read_only(tmp_path):
     *_, lock = _jobs(tmp_path)
     before = _snapshot(tmp_path)
     out = io.StringIO()
-    assert run.wait(timeout=0.3, poll=0.05, work=tmp_path, out=out) == run.WAIT_EXIT_TIMEOUT
+    assert run.wait(timeout=0.3, poll=0.05, work=tmp_path, out=out) == 0
     assert 'still running' in out.getvalue() and 'running  compartment_baseline pooled' in out.getvalue()
     assert _snapshot(tmp_path) == before
     lock.close()
 
 
-def test_returns_when_a_job_finishes(tmp_path):
+def test_a_finished_job_does_not_end_the_wait_a_failed_one_does(tmp_path):
+    _, running, _, lock = _jobs(tmp_path)
+    other = running.parent / 'second-k9'
+    other.mkdir()
+    (other / '.lock').write_text('')
+    (other / 'job.json').write_text('{}')
+    held = open(other / '.lock')
+    fcntl.flock(held, fcntl.LOCK_EX)
+
+    def finish_then_fail():
+        time.sleep(0.2)
+        (running / 'result.json').write_text('{}')      # a job finishes: inside a query this happens all the time
+        lock.close()
+        time.sleep(0.4)
+        held.close()                                    # a job ends without a result: failed
+
+    threading.Thread(target=finish_then_fail).start()
+    out = io.StringIO()
+    started = time.time()
+    assert run.wait(timeout=10, poll=0.05, work=tmp_path, out=out) == 0
+    assert 0.5 < time.time() - started < 5
+    assert '1 job(s) failed' in out.getvalue()
+
+
+def test_returns_when_no_job_runs_and_no_call_ends(tmp_path):
     _, running, _, lock = _jobs(tmp_path)
 
     def finish():
-        time.sleep(0.2)
+        time.sleep(0.1)
         (running / 'result.json').write_text('{}')
         lock.close()
 
     threading.Thread(target=finish).start()
     out = io.StringIO()
-    started = time.time()
-    assert run.wait(timeout=10, poll=0.05, work=tmp_path, out=out) == 0
-    assert time.time() - started < 5
-    text = out.getvalue()
-    assert '1 job(s) changed' in text and 'jobs: 2 done, 0 running, 1 failed' in text
-    assert 'done     compartment_baseline pooled  just now' in text
+    assert run.wait(timeout=10, poll=0.05, work=tmp_path, out=out, idle=0.3) == 0
+    assert 'no job has run for' in out.getvalue()
 
 
 def test_nothing_running_and_cli(tmp_path, monkeypatch, capsys):

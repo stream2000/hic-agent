@@ -268,6 +268,23 @@ def _site_pairs_v1(result, params, folder=None):
 _LEGACY_V1 = {'hic_to_cool.py': _hic_to_cool_v1, 'loop_calls.py': _loop_calls_v1, 'site_pairs.py': _site_pairs_v1}
 
 
+def _from_cache(measure, recipe, folder):
+    """A heavy job that misses in the work folder is copied from the read-only cache (config.cache()) when the same
+    folder (<measure>/<label>-<key>/) is finished there, then reused as usual. File times are kept: a later job that
+    reads one of its files holds the file's mtime_ns in its key. result.json is copied last, so a partial copy is never
+    taken for a finished job. Nothing else of the cache is read, so only the jobs asked for appear in the work folder."""
+    cache = config.cache()
+    if cache is None or recipe.name not in HEAVY:
+        return False
+    source = cache / measure / folder.name
+    if not (source / 'result.json').is_file():
+        return False
+    shutil.copytree(source, folder, copy_function=shutil.copy2, dirs_exist_ok=True,
+                    ignore=lambda d, names: ['result.json'] if Path(d) == source else [])
+    shutil.copy2(source / 'result.json', folder / 'result.json')
+    return True
+
+
 def run_job(measure, label, recipe_name, inputs, params, references, cores=1, image_name='custardpy-3.6.1',
             context=None, nuclear_chromosomes=None, map_normalization=None):
     """nuclear_chromosomes: the dataset's nuclear chromosomes (Dataset.nuclear_chromosomes); map_normalization: how the
@@ -305,6 +322,8 @@ def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, param
                     context, recipe_name, device=None):
     result_path = folder / 'result.json'
     started = time.time()
+    if not result_path.exists():
+        _from_cache(measure, recipe, folder)
     earlier = None if result_path.exists() else _earlier_heavy(measure, recipe, identity, inputs, params, references,
                                                                image_name)
     if result_path.exists() or earlier:
@@ -523,7 +542,7 @@ class _Progress:
             line = self.line()
             if line:
                 if first:
-                    line += ' (from another shell, `hic wait` returns when a job changes)'
+                    line += ' (from another shell, `hic wait` returns when the call ends)'
                     first = False
                 print(line, file=sys.stderr, flush=True)
 
@@ -548,7 +567,7 @@ class _Progress:
 
 # ------------------------------------------------------------------------------------- hic wait: read-only job states
 WAIT_SECONDS = 540        # default and cap of `hic wait`: under the 600 s limit common to agent shell tools
-WAIT_EXIT_TIMEOUT = 124   # as coreutils `timeout`
+WAIT_IDLE_SECONDS = 60    # `hic wait` returns when no job has run this long and no call ended
 WAIT_SHOWN = 10
 
 
@@ -647,28 +666,46 @@ def wait_summary(states, changed=(), work=None, now=None, shown=WAIT_SHOWN):
     return '\n'.join(lines)
 
 
-def wait(timeout=WAIT_SECONDS, poll=2.0, work=None, out=None):
-    """Block until a job in the work folder finishes, fails or starts, or until `timeout` seconds (at most
-    WAIT_SECONDS); print the summary. Returns 0 when something changed or nothing is running, WAIT_EXIT_TIMEOUT when
-    the time ran out with jobs still running. Reads only: nothing goes into job folders, keys or the ledger."""
+def wait(timeout=WAIT_SECONDS, poll=2.0, work=None, out=None, idle=WAIT_IDLE_SECONDS):
+    """Block until a call ends (a new run log entry) or a job fails, or until `timeout` seconds (at most
+    WAIT_SECONDS); print the summary, and one line naming each new run log entry. A job that finishes or starts does
+    not end the wait: inside a query that happens all the time. If no job has run for `idle` seconds and no call
+    ended, it returns too (the call is computing on the host, or it stopped). Returns 0 when a call ended, a job
+    failed or nothing is running, and 0 too when the time ran out with the call still running (its first line says
+    so): a wait that ran out is not a failed command.
+    Reads only: nothing goes into job folders, keys, the ledger or the run log."""
+    from hicrun import runlog
     out = out or sys.stdout
     timeout = max(0.0, min(float(timeout), WAIT_SECONDS))
     start = time.time()
     before = job_states(work)
+    logged = runlog.entries(work)
     if not any(state == 'running' for state, _ in before.values()):
         # name the folder: an agent in another current folder (HICRUN_WORK unset) would otherwise read "nothing"
         print(f'hic wait: nothing is running in {Path(work or config.work())}.', file=out)
         print(wait_summary(before, work=work), file=out)
+        if logged:
+            print('last ' + runlog.pointer(logged[-1][0], logged[-1][2], work), file=out)
         return 0
+    idle_since = None
     while True:
         time.sleep(poll)
         now = job_states(work)
         changed = [f for f in set(before) | set(now) if before.get(f, (None,))[0] != now.get(f, (None,))[0]]
-        if changed:
-            print(f'hic wait: {len(changed)} job(s) changed after {_minutes(time.time() - start)}.', file=out)
+        failed = [f for f in changed if now.get(f, (None,))[0] == 'failed']
+        new = runlog.entries(work)[len(logged):]
+        running = any(state == 'running' for state, _ in now.values())
+        idle_since = None if running else (idle_since or time.time())
+        if new or failed or (idle_since and time.time() - idle_since >= idle):
+            what = [f'{len(new)} call(s) ended'] if new else []
+            what += [f'{len(failed)} job(s) failed'] if failed else []
+            print(f'hic wait: {", ".join(what) or f"no job has run for {_minutes(idle)} and no call ended"}'
+                  f' after {_minutes(time.time() - start)}.', file=out)
             print(wait_summary(now, changed, work=work), file=out)
+            for number, _, name in new:
+                print(runlog.pointer(number, name, work), file=out)
             return 0
         if time.time() - start >= timeout:
-            print(f'hic wait: no job changed in {_minutes(timeout)}; still running. Run `hic wait` again.', file=out)
-            print(wait_summary(now, work=work), file=out)
-            return WAIT_EXIT_TIMEOUT
+            print(f'hic wait: no call ended in {_minutes(timeout)}; still running. Run `hic wait` again.', file=out)
+            print(wait_summary(now, changed, work=work), file=out)
+            return 0

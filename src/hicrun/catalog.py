@@ -1,4 +1,6 @@
-"""The asset catalog: measures (the semantic layer) and verified queries, read from flat YAML. Nothing is compiled."""
+"""The asset catalog: measures (the semantic layer), verified queries and method notes (a decision that applies across
+measures, written once: methods/), read from flat YAML, and the analysis families that place them (families.yaml: the
+standard sub-questions of one kind of analysis, and which query or measure answers each). Nothing is compiled."""
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -8,7 +10,6 @@ import yaml
 from hicrun import config
 
 WORD = re.compile(r'[a-z0-9]+')
-LOCUS = re.compile(r'\bchr[0-9a-z_]+\s*:\s*[0-9]', re.I)    # a named region, chr5:157-160 Mb
 STOP = {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'to', 'is', 'are', 'how', 'do', 'does', 'what', 'which',
         'between', 'with', 'by', 'for', 'from', 'use', 'maps', 'map', 'data', 'hi', 'c', 'hic', 'their', 'there',
         'that', 'this', 'be', 'it', 'as', 'at', 'differ', 'difference', 'change', 'changes'}
@@ -35,6 +36,139 @@ def queries():
 
 
 @lru_cache(maxsize=None)
+def methods():
+    """Method notes (`methods/*.yaml`): a cross-cutting decision the set has settled with its reason (the problem, the
+    approach, the reading to report, when to deviate), named by every measure that applies it (`methods: [name]`)."""
+    return _load('methods')
+
+
+@lru_cache(maxsize=None)
+def families():
+    """Analysis families (`families.yaml` of the set): {name: {title, guide, source, aspects: {aspect: sub-question}}}.
+    A query or measure joins one by its own fields: `family`, `aspect` (a query: the list of aspects it runs), `question`
+    (the scientific question it answers and how it differs from its neighbours; `answers` is taken: a query's example
+    questions), `not_for` (what it does not answer and which asset does), and at most one `also_in: <family>/<aspect>`.
+    Assets without `family` are not placed yet. These fields do not enter find's word matching: the ranking stays."""
+    path = config.assets() / 'families.yaml'
+    return (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
+
+
+def placements(record):
+    """[(family, aspect or [aspects])] of one record: its own family and its also_in."""
+    out = []
+    if record.get('family'):
+        out.append((record['family'], record.get('aspect')))
+    also = record.get('also_in')
+    if also and '/' in str(also):
+        fam, aspect = str(also).split('/', 1)
+        out.append((fam, aspect))
+    return out
+
+
+def members(family):
+    """{'queries': [(name, record, aspects)], 'aspects': {aspect: [(kind, name, record)]}} of one family, in the family's
+    aspect order; a query's `aspects` are the ones it runs in this family (its own `aspect` list, or its `also_in`
+    aspect); within an aspect, queries first."""
+    order = list((families().get(family) or {}).get('aspects') or {})
+    out = {'queries': [], 'aspects': {a: [] for a in order}}
+    for kind, records in (('query', queries()), ('measure', measures())):
+        for name, record in records.items():
+            for fam, aspect in placements(record):
+                if fam != family:
+                    continue
+                aspects = aspect if isinstance(aspect, list) else [aspect]
+                if kind == 'query':
+                    out['queries'].append((name, record, aspects))
+                for a in aspects:
+                    out['aspects'].setdefault(a, []).append((kind, name, record))
+    return out
+
+
+def _one(text):
+    return ' '.join(str(text or '').split())
+
+
+def family_block(family, shown=(), full=False, names_only=False):
+    """The text of one family. In full: its title, guide and source, the verified queries that run it, then each
+    sub-question with the assets that answer it. Assets under one sub-question are alternatives; the sub-questions
+    complement each other. Each asset gets its `question` line unless it is in `shown` (find printed it above); `full`
+    (hic catalog <family>) adds `not_for`. `names_only` (a further family on one find page, and the bare hic catalog)
+    is the title line and one line of names per sub-question, queries first."""
+    f = families().get(family) or {}
+    m = members(family)
+    lines = [f'== {f.get("title", family)} [family {family}; whole family: hic catalog {family}] ==']
+    runs = {}
+    for name, _, aspects in m['queries']:
+        for a in aspects:
+            runs.setdefault(a, []).append(name)
+    if names_only:
+        for i, (aspect, rows) in enumerate(m['aspects'].items(), 1):
+            names = runs.get(aspect, []) + [n for k, n, _ in rows if k != 'query']
+            lines.append(f'{i}. {aspect}: {", ".join(names) or "(no asset yet)"}')
+        return '\n'.join(lines)
+    if f.get('guide'):
+        lines.append(_one(f['guide']))
+    if f.get('source'):
+        lines.append(f'Breakdown from: {_one(f["source"])}')
+    for name, record, aspects in m['queries']:
+        lines.append(f'Verified query {name} runs sub-questions {", ".join(str(a) for a in aspects)}'
+                     + (' (above)' if name in shown else f': {_one(record.get("question"))}'))
+    lines.append('Sub-questions (assets under one are alternatives; different sub-questions complement each other):')
+    asked = (f.get('aspects') or {})
+    for i, (aspect, rows) in enumerate(m['aspects'].items(), 1):
+        lines.append(f'{i}. {aspect}: {_one(asked.get(aspect, ""))}'
+                     + (f' [run by {", ".join(runs[aspect])}]' if aspect in runs else ''))
+        rows = [x for x in rows if x[0] != 'query']
+        if not rows and aspect not in runs:
+            lines.append('   (no asset yet: compute it yourself and say so)')
+        for kind, name, record in rows:
+            if name in shown and not full:
+                lines.append(f'   - {name} (above)')
+                continue
+            lines.append(f'   - {name}: {_one(record.get("question"))}')
+            if full and record.get('not_for'):
+                lines.append(f'     not for: {_one(record["not_for"])}')
+    return '\n'.join(lines)
+
+
+def catalog_text(family=None):
+    """`hic catalog [family]`. With a family: that family in full (guide, source, each asset's question and not_for).
+    Without: every family by its title and one line of names per sub-question, then the queries and measures not
+    placed in a family yet, by name and title."""
+    fams = families()
+    if family is not None:
+        if family not in fams:
+            raise KeyError(f'no family {family!r}; families: {", ".join(fams) or "none yet"}')
+        return family_block(family, full=True)
+    out = []
+    if fams:
+        out.append('Analysis families: each sub-question with the queries and measures that answer it. hic catalog '
+                   '<family> prints one in full: its guide, source and what each asset answers.\n')
+    out += [family_block(f, names_only=True) + '\n' for f in fams]
+    placed = {n for f in fams for n, _, _ in members(f)['queries']} | {
+        n for f in fams for rows in members(f)['aspects'].values() for _, n, _ in rows}
+    rest = [(k, n, r) for k, recs in (('query', queries()), ('measure', measures())) for n, r in recs.items()
+            if n not in placed]
+    if rest:
+        out.append('Not placed in a family yet (hic find reaches them by words; hic describe <name> for the page):')
+        out += [f'  [{k}] {n}: {_one(r.get("title"))}' for k, n, r in rest]
+    return '\n'.join(out)
+
+
+def applied_by(name):
+    """The queries and measures that declare method note `name`."""
+    return [n for records in (queries(), measures()) for n, r in records.items() if name in (r.get('methods') or [])]
+
+
+@lru_cache(maxsize=None)
+def shared_parameters():
+    """The set's shared parameter definitions (`parameters.yaml`): {name: {says, source, alternatives}}, written once for
+    a name that means the same in every measure; describe uses them where a measure has no text of its own."""
+    path = config.assets() / 'parameters.yaml'
+    return (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
+
+
+@lru_cache(maxsize=None)
 def images():
     return yaml.safe_load((config.assets() / 'images.yaml').read_text())
 
@@ -44,8 +178,10 @@ def get(name):
         return 'query', queries()[name]
     if name in measures():
         return 'measure', measures()[name]
-    known = sorted(list(queries()) + list(measures()))
-    raise KeyError(f'no query or measure {name!r}; known: {", ".join(known)} (hic find "<words>" searches them)')
+    if name in methods():
+        return 'method', methods()[name]
+    known = sorted(list(queries()) + list(measures()) + list(methods()))
+    raise KeyError(f'no query, measure or method note {name!r}; known: {", ".join(known)} (hic find "<words>" searches them)')
 
 
 # words that carry no topic, for matching a user phrase by its words (STOP also drops topic-light words such as
@@ -80,31 +216,61 @@ def _text(record):
 
 
 def find(text, limit=8):
-    """Queries and measures ranked by word overlap with `text` (title, says, user phrases). A user phrase found in
+    """Queries, measures and method notes ranked by word overlap with `text` (title, says, user phrases; a method note
+    by its name, title and user phrases only, so it does not crowd out the measures on an analysis question). A user phrase found in
     `text` adds 2; a phrase of two or more words whose words all occur in `text` (plurals folded, in any order, other
-    words between) adds 1, at most 2 per record. A text naming a region (chr5:157-160 Mb) adds 2 to every measure that
-    takes a region. Verified queries first at equal score: they answer a whole
-    question type with verified steps."""
+    words between) adds 1, at most 2 per record. Verified queries first at equal score: they answer a whole question
+    type with verified steps; method notes last. The family table find_text appends lists what the cut leaves out."""
     want = set(_words(text))
     lowered = ' '.join(str(text).lower().split())
     words = _content(text)
-    locus = bool(LOCUS.search(str(text)))
     rows = []
-    for kind, records in (('query', queries()), ('measure', measures())):
+    for kind, records in (('query', queries()), ('measure', measures()), ('method', methods())):
         for name, record in records.items():
-            have = _words(_text(record))
+            have = _words(_text(record if kind != 'method' else {k: v for k, v in record.items() if k != 'says'}))
             phrases = [' '.join(p.lower().split()) for p in (record.get('user_says') or []) + (record.get('answers') or [])]
             exact = sum(2 for p in phrases if p and p in lowered)
             loose = sum(1 for p in phrases if p and p not in lowered and len(_content(p)) >= 2 and _content(p) <= words)
             score = len(want & set(have)) + exact + min(2, loose)
-            if locus and 'region' in (record.get('parameters') or {}):
-                score += 2      # the text names a region: measures that take one (region=) draw or count it
             if score:
-                rows.append((score + (0.5 if kind == 'query' else 0), kind, name, record))
+                rows.append((score + {'query': 0.5, 'measure': 0, 'method': -0.25}[kind], kind, name, record))
     rows.sort(key=lambda r: -r[0])
     return [{'kind': k, 'name': n, 'title': r.get('title', ''), 'score': round(s, 1),
-             'says': ' '.join(str(r.get('says', '')).split())[:300], 'definition': r['_path']}
+             'says': ' '.join(str(r.get('says', '')).split())[:300], 'definition': r['_path'],
+             **({'question': _one(r['question']), 'not_for': _one(r.get('not_for')),
+                 'family': r.get('family') if r.get('family') in families() else None,
+                 'aspect': r.get('aspect')} if r.get('question') else {})}
             for s, k, n, r in rows[:limit]]
+
+
+def find_text(text, limit=8):
+    """What `hic find` prints: the ranked rows (a placed asset by its `question` and `not_for` lines, uncut; any other by
+    the first 300 characters of `says`), then the sub-question table of the family most shown rows belong to (their own `family`; `also_in` lists an
+    asset in a second family's table without appending that table), and of any other family by names only, so an asset that answers another part of the same
+    analysis is listed even when no word of `text` matches it."""
+    rows = find(text, limit)
+    lines, fams = [], []
+    for row in rows:
+        lines.append(f'[{row["kind"]}] {row["name"]} (score {row["score"]}): {row["title"]}')
+        if row.get('question'):
+            lines.append(f'    answers: {row["question"]}')
+            if row.get('not_for'):
+                lines.append(f'    not for: {row["not_for"]}')
+            if row.get('family') and row['family'] not in fams:
+                fams.append(row['family'])
+        else:
+            lines.append(f'    {row["says"]}')
+        lines.append('')
+    if not rows:
+        lines.append('(no match: try the words of the analysis, e.g. "boundary change between conditions"; '
+                     'hic catalog lists the families)')
+    shown = {r['name'] for r in rows}
+    hits = [r.get('family') for r in rows]
+    fams.sort(key=lambda f: -hits.count(f))      # stable: at equal count, the family of the better-ranked row first
+    for i, f in enumerate(fams):      # the family with the most rows shown in full, any other by names
+        lines += [family_block(f, shown, names_only=i > 0), '']
+    return '\n'.join(lines).rstrip() + '\n'
+
 
 
 def recipe_path(record):
