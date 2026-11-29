@@ -7,7 +7,7 @@ small on purpose: a test that fails while the code is right costs more than it s
 
 | tier | where | what it guards | when it runs | blocks |
 |---|---|---|---|---|
-| **core** (alias `all`) | `tests_light/` | behaviors a caller of hicrun relies on: job keys and reuse, heavy-step reuse (conversion, balancing), GPU jobs, inputs and registered feature files, `hic wait` | every commit, every hand-back | **yes** |
+| **core** (alias `all`) | `tests_light/` | behaviors a caller of hicrun relies on: job keys and reuse, heavy-step reuse (conversion, balancing), GPU jobs, inputs and registered feature files, the call result and the run log, the definition fields (`readings:`, `problems:`, `auto:`) | every commit, every hand-back | **yes** |
 
 The light asset set's own checks (recipes run in their registered images on tiny synthetic inputs) are not in this
 repository. They run from the assets repository against a core checkout:

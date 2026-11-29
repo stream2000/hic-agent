@@ -46,6 +46,50 @@ def _param_lines(spec, keys=None, above=()):
     return lines
 
 
+def decision_lines(record):
+    """The parameters marked `decision:` and the `auto:` rules: value, why, when to change it."""
+    out = []
+    for key, entry in (record.get('parameters') or {}).items():
+        if not isinstance(entry, dict) or not (entry.get('decision') or entry.get('auto')):
+            continue
+        out.append(f'  {key} = {entry.get("default")!r}' + (f'   (one of {entry["choices"]})' if entry.get('choices') else ''))
+        if entry.get('decision'):
+            out.append(_para(entry['decision'], '      '))
+        auto = entry.get('auto')
+        if auto:
+            needs = ', '.join(auto.get('needs') or [])
+            out.append(_para(f'rule: {auto["rule"]}' + (f' (source: {auto["source"]})' if auto.get('source') else ''),
+                             '      '))
+            if needs or 'fallback' in auto:
+                out.append(_para((f'reads: {needs}. ' if needs else '') + (f'Without it: {auto.get("fallback")!r}, '
+                                 'reported as a problem of the call.' if 'fallback' in auto else ''), '      '))
+    return out
+
+
+def reading_lines(record):
+    """`readings:` as the page prints it: the main reading, then each reading to read beside it."""
+    spec = record['readings']
+    summary = (record.get('summary') or {}).get('table')
+
+    def where(r):
+        table = r.get('table') or summary
+        file = 'values.tsv' if table == summary and not r.get('where') else \
+            ((record.get('outputs') or {}).get(table) or {}).get('file', table)
+        rows = ', '.join(f'{k}={v}' for k, v in (r.get('where') or {}).items())
+        return f'{r["column"]} in {file}' + (f' (rows {rows})' if rows else '')
+
+    main = spec['main']
+    out = [_para(f'Main reading: {where(main)}' + (f': {main["answers"]}' if main.get('answers') else ''))]
+    for b in spec.get('beside') or []:
+        out.append(_para(f'Read beside it: {where(b)}' + (f': {b["answers"]}' if b.get('answers') else '')
+                         + (f' (differs by {b["differs_by"]}' + (f'; another way to read {b["of"]}' if b.get('of')
+                                                                    else '') + ')' if b.get('differs_by') else ''), '  '))
+    if spec.get('change'):
+        out.append(_para('These readings are changes: a beside reading of the other sign is reported as a problem '
+                         '(depends on choice); report both and say which one each claim uses.', '  '))
+    return out
+
+
 def region_line(record):
     """A pointer to the region figure on the card of a measure that reads maps and does not draw a region itself."""
     inputs = set(record.get('inputs') or {})
@@ -114,13 +158,18 @@ def describe(name):
     if items:
         lines += ['Read first:', *[_para(f'- {x}', '  ') for x in items]]
     lines += [_para(x) for x in method_lines(r)]
-    if r.get('robust'):
+    decided = decision_lines(r)
+    if decided:
+        lines += ['Decisions in this measure (each call lists their values under Choices):', *decided]
+    if r.get('readings'):
+        lines += reading_lines(r)
+    elif r.get('robust'):
         lines.append(_para(f'Robust reading: {r["robust"]}'))
     question = [k for k, v in (r.get('parameters') or {}).items() if isinstance(v, dict) and v.get('level') == 'question']
     if question:
         lines += ['Set for your question (each with its options; the other parameters are under Parameters):',
                   *_param_lines(r.get('parameters'), keys=question)]
-    if items or r.get('robust') or question or r.get('methods'):
+    if items or r.get('robust') or r.get('readings') or decided or question or r.get('methods'):
         lines.append('')
     if kind == 'query':
         if r.get('answers'):

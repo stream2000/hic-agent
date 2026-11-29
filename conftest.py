@@ -4,13 +4,16 @@
 
 Before anything is collected, the settings a developer or a lab machine may have exported are cleared and the XDG
 directories point into a private temporary directory, so no test reads a lab registry, asset set, image folder or
-work folder. A test that needs one builds it under its own tmp_path and sets it there. Set HICAGENT_TEST_KEEP_ENV=1
+work folder. A test that needs one builds it under its own tmp_path and sets it there. A test that sets no work
+folder writes its results and run log under its own tmp_path (`<tmp_path>/hic`), never into the checkout. Set HICAGENT_TEST_KEEP_ENV=1
 to keep the caller's settings.
 """
 import os
 import shutil
 import tempfile
 from pathlib import Path
+
+import pytest
 
 # Settings read by hicrun.config and hicagent_config.Config, and model credentials no test may use.
 CLEARED = ('HICRUN_CONFIG', 'HICRUN_ASSETS', 'HICRUN_REFERENCES', 'HICRUN_IMAGES', 'HICRUN_REGISTRY', 'HICRUN_WORK',
@@ -38,3 +41,11 @@ def pytest_configure(config):
 def pytest_unconfigure(config):
     if _private is not None:
         shutil.rmtree(_private, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _work_under_tmp_path(tmp_path, monkeypatch):
+    if os.environ.get('HICAGENT_TEST_KEEP_ENV') == '1':
+        return
+    from hicrun import config
+    monkeypatch.setattr(config, 'work', lambda: tmp_path / 'hic')

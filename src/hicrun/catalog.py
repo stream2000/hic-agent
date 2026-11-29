@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from hicrun import config
+from hicrun.result import check_record
 
 WORD = re.compile(r'[a-z0-9]+')
 STOP = {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'to', 'is', 'are', 'how', 'do', 'does', 'what', 'which',
@@ -21,6 +22,8 @@ def _load(kind):
     for path in sorted(root.glob('*.yaml')):
         record = yaml.safe_load(path.read_text())
         record['_path'] = str(path)
+        if kind == 'measures':
+            check_record(record)      # readings, problems, decision, auto: a malformed field is refused by name
         out[record['name']] = record
     return out
 
@@ -88,6 +91,81 @@ def _one(text):
     return ' '.join(str(text or '').split())
 
 
+DECISION_LINE = 360        # characters of the forks line before it is cut
+GIST = 60                  # characters of what one fork's other reading answers
+FORK_GISTS = 1             # other readings shown for one fork before +N more
+
+
+def _gist(text, n=GIST):
+    """The first clause of a text (up to its first ';', ' (' or sentence end), cut at a word before n characters."""
+    text = ' '.join(str(text or '').split())
+    for stop in ('; ', ' (', '. '):
+        i = text.find(stop)
+        if i > 0:
+            text = text[:i]
+    text = text.rstrip(' .:,')
+    return text if len(text) <= n else text[:n].rsplit(' ', 1)[0].rstrip(' ,:') + ' ...'
+
+
+def decision_line(record):
+    """The forks of one measure or query in one line, for find and catalog, built from what the definition already
+    declares (no field of its own): the parameters marked `decision:` or `auto:` (with their other values, or, for one
+    the question sets, what the decision is about), then each fork reading (a beside reading with `differs_by`), named
+    by what it differs by and followed by what it answers (its bracketed choices when it says nothing). A fork reading whose `differs_by` names a decision
+    parameter (as its head or in its brackets), or whose column ends with one of its values, is that parameter's fork
+    and is not written again;
+    readings whose `differs_by` share a head ('background (a comparison set)', 'background (shifted positions)') are
+    one fork with their answers side by side. A beside reading with no `differs_by` is not a fork. A query's readings
+    come from `readings_by_aspect`. '' when the record declares no fork; cut at a fork past DECISION_LINE
+    characters."""
+    forks, params = [], {}
+    for key, entry in (record.get('parameters') or {}).items():
+        if not isinstance(entry, dict) or not (entry.get('decision') or entry.get('auto')):
+            continue
+        default = entry.get('default')
+        others = [str(c) for c in entry.get('choices') or [] if str(c) != str(default)]
+        if default is None:
+            about = _gist(entry.get('decision') or (entry.get('auto') or {}).get('rule'))
+            forks.append([f'{key} (you set it)' + (f': {about}' if about else ''), []])
+        else:
+            forks.append([f'{key} = {default}' + (f' (or {", ".join(others)})' if others else ''), []])
+        params[key] = [str(c) for c in entry.get('choices') or []]
+    if record.get('readings_by_aspect'):
+        besides = [b for spec in record['readings_by_aspect'].values() for b in (spec or {}).get('beside') or []]
+    else:
+        besides = list((record.get('readings') or {}).get('beside') or [])
+    heads = {}
+    for b in besides:
+        text = ' '.join(str(b.get('differs_by') or '').split())
+        if not text:
+            continue
+        column = str(b.get('column') or '')
+        head, _, rest = text.partition(' (')
+        rest = rest[:-1] if rest.endswith(')') else rest
+        if any(head == k or rest == k or ('_' in k and re.search(rf'\b{re.escape(k)}\b', rest))
+               or any(column.endswith(f'_{c}') for c in choices) for k, choices in params.items()):
+            continue                          # the fork of a decision parameter, written above
+        if head not in heads:
+            heads[head] = [head, []]
+            forks.append(heads[head])
+        gist = _gist(b.get('answers')) or rest
+        if gist and gist not in heads[head][1]:
+            heads[head][1].append(gist)
+    if not forks:
+        return ''
+    readings = any(b.get('differs_by') for b in besides)
+    tail = f' — hic describe {record.get("name")}' + (' gives each reading' if readings else ' says why')
+    line = 'forks: '
+    for i, (name, gists) in enumerate(forks):
+        shown = gists[:FORK_GISTS] + ([f'+{len(gists) - FORK_GISTS} more'] if len(gists) > FORK_GISTS else [])
+        piece = ('; ' if i else '') + name + (f': {" / ".join(shown)}' if gists else '')
+        if len(line) + len(piece) > DECISION_LINE:
+            line += '; ...' if i else piece[:DECISION_LINE - len(line)].rsplit(' ', 1)[0] + ' ...'
+            break
+        line += piece
+    return line + tail
+
+
 def family_block(family, shown=(), full=False, names_only=False):
     """The text of one family. In full: its title, guide and source, the verified queries that run it, then each
     sub-question with the assets that answer it. Assets under one sub-question are alternatives; the sub-questions
@@ -113,6 +191,8 @@ def family_block(family, shown=(), full=False, names_only=False):
     for name, record, aspects in m['queries']:
         lines.append(f'Verified query {name} runs sub-questions {", ".join(str(a) for a in aspects)}'
                      + (' (above)' if name in shown else f': {_one(record.get("question"))}'))
+        if full and name not in shown and decision_line(record):
+            lines.append(f'  {decision_line(record)}')
     lines.append('Sub-questions (assets under one are alternatives; different sub-questions complement each other):')
     asked = (f.get('aspects') or {})
     for i, (aspect, rows) in enumerate(m['aspects'].items(), 1):
@@ -128,6 +208,8 @@ def family_block(family, shown=(), full=False, names_only=False):
             lines.append(f'   - {name}: {_one(record.get("question"))}')
             if full and record.get('not_for'):
                 lines.append(f'     not for: {_one(record["not_for"])}')
+            if full and decision_line(record):
+                lines.append(f'     {decision_line(record)}')
     return '\n'.join(lines)
 
 
@@ -237,6 +319,7 @@ def find(text, limit=8):
     rows.sort(key=lambda r: -r[0])
     return [{'kind': k, 'name': n, 'title': r.get('title', ''), 'score': round(s, 1),
              'says': ' '.join(str(r.get('says', '')).split())[:300], 'definition': r['_path'],
+             'decisions': decision_line(r) if k != 'method' else '',
              **({'question': _one(r['question']), 'not_for': _one(r.get('not_for')),
                  'family': r.get('family') if r.get('family') in families() else None,
                  'aspect': r.get('aspect')} if r.get('question') else {})}
@@ -260,6 +343,8 @@ def find_text(text, limit=8):
                 fams.append(row['family'])
         else:
             lines.append(f'    {row["says"]}')
+        if row.get('decisions'):
+            lines.append(f'    {row["decisions"]}')
         lines.append('')
     if not rows:
         lines.append('(no match: try the words of the analysis, e.g. "boundary change between conditions"; '

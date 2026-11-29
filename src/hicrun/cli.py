@@ -11,12 +11,9 @@
   hic measure <name> <dataset> [--samples a,b] [input=path ...] key=value ...   run one measure
   hic compare <table.tsv> <dataset> --value <column> --reference <condition> [--conditions a,b] [--strata auto|none|<field>] [--units registry|pooled|samples|<field>]
   hic ledger [kind]                           what was computed in this work folder
-  hic wait [--timeout SECONDS]                for a background hic call: blocks until a call ends (a new run log
-                                              entry) or a job fails (at most 540 s), then lists running jobs with
-                                              their last log line; exit 0 (also when it ran out: "still running")
 
-query, measure and compare append one entry to the run log, <work>/RUNLOG.md, when they end, and print one line
-naming it. Values are read as YAML: resolution=100000, chroms=[chr1,chr6], qrange=[0,1]."""
+query, measure and compare print their result (RESULT.md in the call's folder) when they end and add one line to the
+run log, <work>/RUNLOG.md. Values are read as YAML: resolution=100000, chroms=[chr1,chr6], qrange=[0,1]."""
 import argparse
 import json
 import sys
@@ -63,7 +60,6 @@ def main(argv=None):
     p.add_argument('--strata', default='auto'); p.add_argument('--effect', default='difference')
     p.add_argument('--units', default='registry')
     p = sub.add_parser('ledger'); p.add_argument('kind', nargs='?')
-    p = sub.add_parser('wait'); p.add_argument('--timeout', type=float, default=None)
     argv = list(sys.argv[1:] if argv is None else argv)
     pairs = [a for a in argv if '=' in a and not a.startswith('-')]
     args = parser.parse_args([a for a in argv if a not in pairs])
@@ -93,7 +89,7 @@ def main(argv=None):
                     row.update({k: d.get(k, '') for k in ('total_contacts', 'cis_contacts', 'map_resolution_bp')})
             print(_table(rows))
         elif args.cmd == 'query':
-            hic.query(args.name, args.dataset, **_kv(args.kv))       # prints the run log line
+            hic.query(args.name, args.dataset, **_kv(args.kv))       # prints its result
         elif args.cmd == 'measure':
             samples = args.samples.split(',') if args.samples else None
             hic.measure(args.name, args.dataset, samples=samples, **_kv(args.kv))
@@ -102,9 +98,6 @@ def main(argv=None):
             hic.compare(args.table, args.dataset, value=args.value, reference=args.reference,
                         conditions=args.conditions.split(',') if args.conditions else None, strata=strata,
                         effect_kind=args.effect, units=args.units)
-        elif args.cmd == 'wait':
-            from hicrun import run
-            return run.wait(run.WAIT_SECONDS if args.timeout is None else args.timeout)
         elif args.cmd == 'ledger':
             for row in hic.ledger.read(args.kind):
                 print(json.dumps(row, default=str))

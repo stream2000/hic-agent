@@ -14,11 +14,12 @@ runs each registered recipe in its registered image. Nothing is compiled and the
   sub-question it runs; its `REPORT.md` holds that block and every table.
 - A **measure** is one defined quantity. Its recipe calls the standard tool in a registered image; every parameter
   has a default, a level and a source; its `CARD.md` is the full record of the call.
-
-Every call the agent makes appends one entry to the run log, `<work>/RUNLOG.md`, when it ends: its status, what it
-found and where its tables are.
 - A **compare** tests one value between conditions using the dataset's registered design: independent units,
   strata and pairs.
+
+Every call the agent makes writes its result, `RESULT.md` in the call's folder, and prints it whole when it ends:
+its status, the problems to handle, the key choices, where the answer is and which file holds what. The run log,
+`<work>/RUNLOG.md`, lists the calls, one line each.
 
 Every job is recorded in the ledger (`src/hicrun/ledger.py`): recipe and image digests, inputs, parameters and output
 digests. What an agent reads first is `src/hicrun/USAGE.md`.
@@ -33,7 +34,7 @@ evidence for it, is in the asset set's `sets/light/MEASURE-DESIGN.md`; how to wr
 ## Interaction
 
 What the agent is shown at each step, what it decides there and why, with the name of each output (task prompt,
-asset definition page, run log entry, result answer block, …), is in [interaction design](interaction-design.md).
+asset definition page, call result, result answer block, …), is in [interaction design](interaction-design.md).
 
 ## Evaluation
 

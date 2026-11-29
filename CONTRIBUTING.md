@@ -5,10 +5,16 @@ reproduce it, and what you verified. Keep field and interface documentation besi
 (`src/hicrun/USAGE.md` is what an agent reads).
 
 Change the documents in the same commit as the code. A change to what an agent sees (a command, a parameter, an
-output, a section of a report or card) updates `src/hicrun/USAGE.md`. A change to the definition fields updates the
+output, a section of a call result, report or card) updates `src/hicrun/USAGE.md`. A change to the definition fields updates the
 asset set's `sets/light/AUTHORING.md`. A change to configuration updates `CONFIG.md`; a change to the tier updates
 `docs/TESTING.md`. A document with a Chinese mirror (`docs/zh/MIRRORS.tsv`) gets its mirror updated in the same
 commit; `python3 scripts/docs/zh_status.py` lists the mirrors whose source changed.
+
+What the runtime shows an agent follows one rule: a choice the library settles is not shown; a choice that depends
+on the data is shown with the facts to judge it, at the top of the call result; a fork the data cannot settle shows
+both readings together and reports when they disagree in sign ([AGENTS.md](AGENTS.md)). The job cache is keyed on
+content (the recipe and its helpers, the image digest, the inputs, the parameters, the reference tables); put nothing
+in the key that does not change a result.
 
 Use synthetic fixtures for tests and put work folders and output files in temporary directories. When you find a
 recurring failure, add a check that would have caught it if you can.

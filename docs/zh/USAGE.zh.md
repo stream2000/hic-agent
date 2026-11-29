@@ -1,10 +1,10 @@
 ---
 title: "验证过的 Hi-C 分析：`hic` 与 `import hicrun`"
 status: current
-source: "src/hicrun/USAGE.md (git blob c5ff208099f2)"
+source: "src/hicrun/USAGE.md (git blob df8b7f52c894)"
 ---
 
-> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob c5ff208099f2，2026-11-28 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob f3279a2c8509，2026-11-29 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 验证过的 Hi-C 分析：`hic` 与 `import hicrun`
 
@@ -17,12 +17,12 @@ source: "src/hicrun/USAGE.md (git blob c5ff208099f2)"
   - 没有登记单位的文库自成一个单位，所以 n 数的是文库，每条检验记录的 `p_counts` 会说明这一点。如果这些文库是同一来源的技术重复，传 `units='pooled'`（一个条件的各重复文库合成一个单位）或 `units=<registry field>`。
   - 队列（cohort）或批次（batch）分层：每层内做秩和检验，跨层用 van Elteren 检验。
   - 登记了配对的，做精确的符号翻转（sign-flip）检验。
-  - 某一侧只有两个或更少的单位时，给出数值，不给 p。
+  - 某一侧只有两个或更少的单位时，给出数值，写出每个比较条件的值落在参照单位范围之内、之上还是之下，不给 p。
   - 每个 p 都同时给出该设计所能达到的最小 p。
 
   比较的一行就是在设计上做的检验。不必在它旁边再自己算一个检验。
 
-分三步工作：调用之前做规划，调用之后读运行日志，数字从表里取。
+分三步工作：调用之前做规划，调用之后读它的调用结果，数字从表里取。
 
 ## 1. 调用之前：用资产搜索结果和资产定义页做规划
 
@@ -30,8 +30,9 @@ source: "src/hicrun/USAGE.md (git blob c5ff208099f2)"
 
 1. `hic find "<words of the analysis>"` 对查询和量排序，然后附上多数结果所属族的表，以及其他族（只列名字），所以问题里没提到的部分也会列出来。`hic catalog` 列出每个族；`hic catalog <family>` 完整打印一个族。
 2. 写下你的问题问了哪些子问题。同一个子问题下的资产是互相替代的（一个回答它，另一个是稳健性读法）；不同子问题互相补充，被问到的每一部分都需要各自的资产。
+   读每个命中的 `forks:` 一行：这个分析里可能改变结论的选择，每个只写一次：一个参数和它的其他取值（由问题来定的参数写它决定什么），或者并排读数因什么不同、那种读法回答什么。为你的问题定下每一个，或者两种读数都报，并说明每条结论用的是哪一种；`hic describe` 给出每个读数和它在哪里。
 3. 如果有验证过的查询运行了这些子问题，就运行它；否则每个子问题取一个量。
-4. 调用之前先 `hic describe <name>`：看它回答什么、不回答什么，为你的问题要设置的参数及其来源，方法说明，稳健读法，已知的偏差和局限。
+4. 调用之前先 `hic describe <name>`：看它回答什么、不回答什么，为你的问题要设置的参数及其来源，这个量里的关键决定，方法说明，主读数和要并排读的读数，已知的偏差和局限。
 5. 如果你漏掉了被问到的某个子问题，在回答里说明原因。
 
 描述的是分析，不是数据集：`hic find "loop strength change between conditions"`、`hic find "contact decay slope by distance range"`、`hic find "contacts between two named regions"`。细胞名、处理和登录号（accession）什么也匹配不到。一个被归位的资产这样打印：
@@ -40,42 +41,59 @@ source: "src/hicrun/USAGE.md (git blob c5ff208099f2)"
 [measure] <name> (score 6): <title>
     answers: <the question it answers, against its neighbours>
     not for: <what it does not answer, and which asset does>
+    forks: <parameter> = <default> (or <other values>); <parameter you set> (you set it): <what it decides>; <what a beside reading differs by>: <what it answers> / +N more — hic describe <name> gives each reading
 == <family title> [family <id>; whole family: hic catalog <id>] ==
 3. <sub-question id>: <sub-question> [run by <query>]
    - <asset>: <the question it answers>
 ```
 
-页面上的另一个族只打印标题行和 `<n>. <sub-question id>: <query>, <asset>, ...`；`hic
+只有声明了分叉的资产才打印 `forks:` 一行；`hic describe <name>` 解释每一项。页面上的另一个族只打印标题行和 `<n>. <sub-question id>: <query>, <asset>, ...`；`hic
 catalog <id>` 或 `hic describe <asset>` 会给出每个资产回答什么。没有归入任何族的资产在 `hic catalog` 末尾按名字列出；对它们，同样自己规划各部分。
 
 例子：“How do loops change in <condition B> against <condition A>?” `hic find "loop change between conditions at
-fixed loops"` 列出环（loop）相关的量。规划：用两个条件的 loop 检出结果得到一组固定的 loop 集合（`reference_loops`）；这些 loop 是否仍被检出（`loop_retention`）；它们在固定位置上有多强（`loop_strength`）；哪些单个 loop 发生了变化，并在设计上做检验（带 `objects=` 的 `object_change`）。然后逐个 describe、调用，并读它的运行日志条目；锚点（anchor）motif 方向没有纳入，因为问题没问它。
+fixed loops"` 列出环（loop）相关的量。规划：用两个条件的 loop 检出结果得到一组固定的 loop 集合（`reference_loops`）；这些 loop 是否仍被检出（`loop_retention`）；它们在固定位置上有多强（`loop_strength`）；哪些单个 loop 发生了变化，并在设计上做检验（带 `objects=` 的 `object_change`）。然后逐个 describe、调用，并读它的调用结果；锚点（anchor）motif 方向没有纳入，因为问题没问它。
 
-## 2. 调用之后：读运行日志里的新条目
+## 2. 调用之后：读它的调用结果
 
-每个 `hic query`、`hic measure` 和 `hic compare`，以及它们背后的 Python 调用，在结束时都会往运行日志（run log）`$HICRUN_WORK/RUNLOG.md`（`/workspace/hic/RUNLOG.md`）追加一条记录。调用只打印一行，指明这条记录：
+每个 `hic query`、`hic measure` 和 `hic compare`，以及它们背后的 Python 调用，都会写下它的**调用结果**（call result，调用文件夹里的 `RESULT.md`），并在调用结束时整份打印到 stdout。它很短（一般 15–40 行；查询的多出它的回答块那么长），格式固定：
 
 ```text
-run log: /workspace/hic/RUNLOG.md, entry 12 (boundary_comparison), lines 405-453
+# measure compartment_eigenvector (label fetal_vs_adult): 1 problem
+6 samples at 100 kb. Folder: /workspace/hic/compartment_eigenvector/fetal_vs_adult-ab12cd34ef
+
+## Problems
+1. Validity (axis, 3 of 6 samples). The axis rule had no gene table, so E1 was used. E1 may not follow the A/B pattern.
+   -> genes=<gene table> lets the rule run; axis=gc picks by GC
+
+## Choices
+- axis = auto: no gene table -> E1 in every one of 6 samples
+- chroms = 'autosomes+X' (your change; default 'autosomes')
+
+## Result
+Main: A_fraction (values.tsv): 0.31 to 0.39 over 6 rows
+Beside: <column> (<table>): ... Answers: <what it answers>. Same sign as the main reading in 6 of 6
+
+## Files
+values.tsv  one row per sample: sample, A_fraction, regions_off_axis, ...
+e1.tsv      one per sample (jobs.tsv; result.tables('e1')): E1, E1_raw/E2_raw/E3_raw, GC
+CARD.md     every fact of this call, for people
 ```
 
-每次调用之后，在以这些数字为基础往下做之前，先读 `RUNLOG.md` 里它的新条目。每条记录以 `## <number>. <kind> <name>[ (label <label>)], <HH:MM:SS> UTC` 开头。在那里判断结果能不能用、要不要重跑或改参数，以及什么会改变这些数字的读法：
+在基于这些数字往下做之前先读它：
 
-- **状态（Status）。** 没有问题时只有一行。否则每个问题都会点名：失败的作业及其第一行错误、平衡（balancing）已恢复或未收敛、读取的层比某张图的分辨率更细、被排除的图。被比较的图的深度比，以及这个量是否在相等深度下重做过（列 `<name>_equal_depth`）。
-- **改动的参数**，连同它们的默认值，以及被解析出来的默认值（某个层、某种归一化）。
-- **本次调用的发现（Findings）**：方法说明的标志、并排运行的登记读法、它的 p 数的是什么、n 数的是什么。
-- **事实（Facts）**，跨样本合并：对许多样本都成立的事实只打印一次并给出样本数；只关于某一张图的事实排在前面。
-- **比较的条目**：它的设计，以及每个对比的主检验行（检验、n 及 n 数的是什么、效应、p、该设计所能达到的最小 p、q）。
-- **查询的条目**：各步骤的状态，然后是它的**结果回答块**（result answer block，“For your answer”）：每个子问题一部分，含主要读法及其数字、会改变能说什么的限定条件（写成可以紧挨着它所限定的数字一起带走的句子）、结论一致的稳健读法、一行设计说明和一行“Not run”。把你的问题问到的部分连同它们的限定条件，带进你的回答。
-- **表在哪里。**
+- **标题行**给出状态：`ok`、`<k> problem(s)` 或 `failed`。
+- **Problems（问题）**只列你必须处理、或必须在回答里说明的事，最严重的排前面：失败的作业、被排除的图、平衡没有收敛、读取的层比某张图的分辨率更细、深度不同的图没有在等深度下重做、规则用不上、量里声明的检查被触发、并排读数的正负号取决于选择、p 数的不是生物学单位的设计。每条写明发生在几个对象里的几个上、意味着什么，`->` 后面写你可以怎么做（一个参数值、一列要报的数或一次调用）。问题只在会改变你读结果的方式时才报：没有 p 的比较不报单位问题，传了 `units=` 之后也不报；量写明了深度为什么不改它的期望值时，深度写成一行选择；量把某个 p 列为读数时，它在 Result 那一行写明比的是什么，不再报成问题。“Depends on choice” 只在这次调用自己的散布把正负号和 0 分开时才把它算作方向（它的区间，先取块区间；或比较两边每个单位的值；每边只有两个值的范围，例如两个文库对，不算散布）：两个读数的散布都含 0 时不报；一个和 0 分得开、另一个分不开时，写成一种选择下有变化、另一种下没有；翻号时印出两边各自的区间，这次调用没有任何散布时照报，并写明分不出正负号是不是噪声。查询里同一件事在两种选择下的计数（各个轴下 A->B 对 B->A 的换区数）只在它写明的检验把两者和「一样多」分开时才有方向（compartment_comparison：两侧二项检验，p < 0.05），所以 1 对 0 没有方向。从输入结果带来的问题只写一行，`From input <name>: the same problem, written in full there (run log line <n>, <它的 RESULT.md>)`，带类别、对象和数量；只有这次调用自己也发现了、或者这里的数量变了，才在这里写全文。查询把各步的问题写全文，写明是哪几步。没有问题就不出这一节。
+- **Choices（选择）**给出这次调用的关键决定以及每个是怎么来的：你的改动（连同默认值）、hicrun 解析出的默认值、`auto` 规则选了什么（几个里有几个）、量或查询里标出的决定。
+- **Result（结果）**说明答案在哪里：主读数和要并排报告的读数，以及这次的数字（这次没有值的并排读数不印；主读数没有值时写明原因，例如作业失败）。主读数的每个值后面跟它自己那一行的区间，先取块区间；键分不开的几行编上号（`#1`、`#2`）。只读表中某些行的读数写明是哪几行（`rows reading=vs activity_matched`）。比较给出它的设计一行和每个对比的主检验行（n 及其数的是什么、效应、p、这个设计能给出的最小 p、q）；没有检验时（某一侧两个或更少的单位），这一行后面跟一行 `values: reference <condition> <values> (range <low> to <high>); <condition> <value> inside it, <value> above it`，只作描述，不设阈值。每行下面跟着同一件事的其他读法，用同一设计比较（`beside <reading> (differs by <choice>): effect, p; same sign | opposite sign`）；异号是一条问题，“depends on choice”，判法同上。这个量里测别的东西的读数不比较，`hic describe` 列出它们。查询给出它的**结果回答块**（result answer block）：每个子问题一部分，含主读数及其数字、写成可以紧挨着所限定数字一起带走的句子的限定条件、结论一致的读数、一行设计说明和一行“Not run”。把你的问题问到的部分连同它们的限定条件，带进你的回答。
+- **Files（文件）**列出各张表和它装的东西。
 
-在查询里面发出的调用不会单独写一条记录；查询的条目已经覆盖它。失败的调用也会以一条记录结束。量的结果卡（`CARD.md`）、比较的卡和查询报告（`REPORT.md`）是给人看的记录：查询报告以同一个结果回答块开头，然后是每一张表。
+在 Python 里，结果对象上有同样的内容：`.problems`、`.choices`、`.text`、`.status`、`.result_path`（量的结果还有 `.readings`）。在查询里或在另一次调用里发出的调用什么都不打印；外层调用的结果涵盖它。一个发出很多次调用的脚本会打印每次调用的结果：把它的输出写进一个文件再读，或者读各个 `RESULT.md`。运行日志（run log）`$HICRUN_WORK/RUNLOG.md`（`/workspace/hic/RUNLOG.md`）列出你的调用，每次调用结束时一行：`<n>. <HH:MM:SS> <kind> <name>[ (label <label>)]: <status>[ (<problems>)] — <它的 RESULT.md>`。`<k> problems` 后面逐条写问题的类别、对象和数量，例如 `3 problems (validity: genomic_objects_not_independent 1/1 jobs; depends on choice: regions 4/6 samples, from call 6; design: units)`：`from call 6` 表示这条问题是从运行日志第 6 行那次调用做出的输入带来的，全文在那份结果里。太长时末尾写 `+N more`。失败的调用在那里给出它的错误。量的卡片（`CARD.md`）、比较卡片和查询报告（`REPORT.md`）是给人看的记录：查询报告以同一个回答块开头，然后是所有的表。
 
 ## 3. 取数字：表
 
 - 每样本的值表 `values.tsv`，每个样本一行（Python 里是 `result.values()`）。
 - 比较表 `comparison.tsv`，每个检验一行，带它的范围（全部分层、一个分层或登记的配对）、n、n 数的是什么（`p_counts`）、效应、p、p_floor 和 q_bh。每个对比的主行就是在设计上做的检验。
-- 量的表里的 p 数的可能是 bin、基因、区域或环形移位（circular shift），而不是生物学单位：运行日志条目的 “p and q count” 一行会说明。
+- 量的表里的 p 数的可能是 bin、基因、区域或环形移位（circular shift），而不是生物学单位：量的定义页（`hic describe`，“p and q count”）会说明。
 - 表里没有结论性的词。数字支持什么，由你来判断。
 
 ## 命令
@@ -90,7 +108,6 @@ hic query <name> <dataset> reference='<condition>' condition='<condition>' [key=
 hic measure <name> <dataset> --samples a,b [key=value ...]
 hic compare <table.tsv> <dataset> --value <column> --reference '<condition>' [--units registry|pooled|samples|<field>]
 hic ledger                             # 这个工作文件夹里算过的一切
-hic wait                               # 后台运行的调用：等它结束（它的运行日志条目）或有作业失败
 ```
 
 ## Python
@@ -100,7 +117,7 @@ hic wait                               # 后台运行的调用：等它结束（
 ```python
 import hicrun as hic
 ds = hic.dataset('<dataset>')
-out = hic.query('compartment_comparison', ds, reference='...', condition='...')   # 然后读它的运行日志条目
+out = hic.query('compartment_comparison', ds, reference='...', condition='...')   # 打印它的调用结果
 e1 = out.results['e1']                        # 每一步的结果：.values()、.tables()、.folder
 s = hic.measure('compartment_strength', ds, samples=[...], track=e1, n_groups=38)   # 改动的参数：会被记录
 hic.compare(s, ds, value='strength', reference='...')
@@ -109,12 +126,12 @@ hic.compare('/workspace/my_values.tsv', ds, value='my_score', reference='...')  
 
 ## 深度
 
-- 每个读取接触图（map）的量，都会数出每个样本的总接触数和 cis 接触数，以及它的图分辨率（Rao et al. 2014：至少 80 % 的 bin 含有至少 1,000 个接触的最小存储 bin 大小）。它的运行日志条目给出被比较的图之间的深度比，并点出图分辨率比读取的层更粗的样本。`values.tsv` 增加 `cis_contacts`（每样本）或 `cis_ratio_a_over_b`（每对）。只给数字，不拒绝任何东西。`hic measure map_depth <dataset>` 或 `hic samples <dataset> --depth` 给出完整的表。
+- 每个读取接触图（map）的量，都会数出每个样本的总接触数和 cis 接触数，以及它的图分辨率（Rao et al. 2014：至少 80 % 的 bin 含有至少 1,000 个接触的最小存储 bin 大小）。调用结果给出被比较的图之间的深度比，并点出图分辨率比读取的层更粗的图。`values.tsv` 增加 `cis_contacts`（每样本）或 `cis_ratio_a_over_b`（每对）。只给数字，不拒绝任何东西。`hic measure map_depth <dataset>` 或 `hic samples <dataset> --depth` 给出完整的表。
 - 数值随深度变化的量（计数和已检出特征的集合），在被比较的深度不同时，会在抽到相等深度的图上重做一遍，并在全深度的各列旁边加上 `<column>_equal_depth`。`depth_draws=1` 对任何读取接触图的量要求这样做；`depth_draws=0` 关掉它。
 
 ## 其他
 
-- 你可以改参数。改动及其默认值会记录在运行日志和记账（ledger）里。请写明你的理由。
+- 你可以改参数。改动及其默认值会列在调用结果的 Choices 里，并记录在记账（ledger）里。请写明你的理由。
 - 如果没有查询或量覆盖你需要的内容，就像平常一样自己计算，并说明这一点。`/opt/images` 里的镜像可以使用。
-- 长时间的调用每分钟向 stderr 打印一行进度。在后台启动一个调用之后，运行 `hic wait`：它在那个调用结束时返回并指出它的运行日志条目（或在有作业失败时返回），所以不需要设短的超时，也不需要去列作业文件夹、日志或进程。它显示每个在跑作业的最后一行日志和它的典型耗时；540 秒后它返回（退出码 0，“still running”），调用仍在运行，你再运行一次。
+- 调用在结束时才返回；一个查询可能要 30 分钟以上。
 - 结果存放在 `$HICRUN_WORK`（`/workspace/hic`）下。如果你再次请求同一个作业，会复用已存的结果。

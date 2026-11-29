@@ -1,10 +1,10 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob accb4dbf8a7f)"
+source: "README.md (git blob dd1167a7fa2c)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob accb4dbf8a7f，2026-11-28 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob dd1167a7fa2c，2026-11-28 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
@@ -14,7 +14,7 @@ HiCAgent 给 AI agent 提供每一步都已验证的 Hi-C 分析。运行时 `hi
 - **量（measure）**是一个有明确定义的量，由一个调用标准工具（cooltools、cooler、CustardPy 等）的配方在登记的镜像里计算；每个参数都有默认值和来源，它的 `CARD.md` 是这次调用的完整记录；
 - **比较（compare）**按数据集登记的设计（生物学单位、分层、配对）检验一个值在不同条件之间的差异。
 
-agent 发出的每次调用在结束时，都会往运行日志（run log，`<work>/RUNLOG.md`）追加一条记录：它的状态、发现了什么、表在哪里（[交互设计](../interaction-design.md)）。每个作业都记录在记账（ledger，`<work>/ledger.jsonl`）里：配方和镜像的摘要（digest）、输入、参数（默认的或改过的）和输出的摘要。在同一个工作文件夹里再次请求同一个作业，会直接从它的文件夹里回答。输入的接触图可以是 cooler/mcool 或 Juicer `.hic`。
+agent 发出的每次调用在结束时，都会写下它的调用结果（call result，调用文件夹里的 `RESULT.md`）并整份打印出来：它的状态、要处理的问题、关键的选择、答案在哪里、每个文件装什么；运行日志（run log，`<work>/RUNLOG.md`）每次调用一行，列出这些调用（[交互设计](../interaction-design.md)）。每个作业都记录在记账（ledger，`<work>/ledger.jsonl`）里：配方和镜像的摘要（digest）、输入、参数（默认的或改过的）和输出的摘要。在同一个工作文件夹里再次请求同一个作业，会直接从它的文件夹里回答。输入的接触图可以是 cooler/mcool 或 Juicer `.hic`。
 
 agent 怎么用它：`src/hicrun/USAGE.md`。改了什么：`CHANGELOG.md`。
 
@@ -86,5 +86,7 @@ scripts/test/tier.sh core          # tests_light：轻量运行时，只用合�
 - 配置（`CONFIG.md`）和数据集登记（`data/registry/FIELDS.md`）
 - [测试](../TESTING.md)
 - [评测](../evaluation/index.md)，从[我们怎么打分](../evaluation/scoring.md)开始
+- 评测题和本机起跑器：取自已发表分析的 21 道题，带数据、判分说明和判分点，以及在沙箱里把一道题交给你自己的 agent 的
+  `eval/run.py`。它们只在实验室的仓库副本里（`eval/`），不在这里发布，免得答案进公开的仓库。
 
 HiCAgent 的代码以 Apache-2.0 授权。第三方的署名和条款见 `LICENSE` 和 `NOTICE`。

@@ -11,8 +11,9 @@ a command line, `hic`. It reads a flat asset set and runs each registered recipe
 - a **compare** tests one value between conditions with the dataset's registered design (biological units, strata,
   pairs).
 
-Every call the agent makes appends one entry to the run log (`<work>/RUNLOG.md`) when it ends: its status, what it
-found and where its tables are ([interaction design](docs/interaction-design.md)). Every job is recorded in a ledger (`<work>/ledger.jsonl`): recipe and image digests, inputs, parameters (default or
+Every call the agent makes writes its result (`RESULT.md` in the call's folder) and prints it whole when it ends: its
+status, the problems to handle, the key choices, where the answer is and which file holds what; the run log
+(`<work>/RUNLOG.md`) lists the calls, one line each ([interaction design](docs/interaction-design.md)). Every job is recorded in a ledger (`<work>/ledger.jsonl`): recipe and image digests, inputs, parameters (default or
 changed) and output digests. The same job asked again in one work folder is answered from its folder. Input maps can
 be cooler/mcool or Juicer `.hic`.
 
@@ -91,6 +92,9 @@ The light asset set's own checks run in their images from the assets repository:
 - [Configuration](CONFIG.md) and [dataset registration](data/registry/FIELDS.md)
 - [Testing](docs/TESTING.md)
 - [Evaluation](docs/evaluation/index.md), starting with [how we score](docs/evaluation/scoring.md)
+- Evaluation questions and the local runner: 21 questions from published analyses, with their data, judging sheets
+  and scoring points, and `eval/run.py`, which puts one to your own agent in a sandbox. They are kept in the lab's
+  copy of this repository (`eval/`) and are not published here, so that the answers stay out of public trees.
 
 The HiCAgent code is licensed under Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for third-party credits
 and terms.

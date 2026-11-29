@@ -1,14 +1,14 @@
 ---
 title: Interaction design
 status: current
-source: "settled with the user 2026-11-28; 62 light Sol runs with a transcript (coverage waves); the five check runs of 2026-11-28 (Q06 r7, Q12 r9, Q18 r6, Q01 r9, Q17 r6) and their judging; post-release/interaction-design/REPORT.md in the lab"
+source: "settled with the user 2026-11-28; the call result: decision-design-1128/DESIGN.md in the lab; 62 light Sol runs with a transcript (coverage waves); the five check runs of 2026-11-28 (Q06 r7, Q12 r9, Q18 r6, Q01 r9, Q17 r6) and their judging; post-release/interaction-design/REPORT.md in the lab"
 ---
 
 # Interaction design
 
 This page describes what hicrun shows the agent while it works on a task: which output it sees at each step, what
 it decides there, and why the outputs are cut the way they are. How a measure is designed (one meaning per name,
-sourced parameters, robust readings, method notes) is in the asset set's `sets/light/MEASURE-DESIGN.md`. How a run is
+sourced parameters, main and beside readings, method notes) is in the asset set's `sets/light/MEASURE-DESIGN.md`. How a run is
 scored is in [evaluation/scoring.md](evaluation/scoring.md). The portal is for people and is not covered here.
 
 The page follows the usual order of an architecture document: goals, context, names, the solution as a whole, each
@@ -66,9 +66,9 @@ own discussion; the Chinese name of each is in the Chinese mirror, [zh/interacti
 | Planning | Output of `hic find "<words>"` | asset search results |
 | Planning | `hic catalog [family]`, and the families at the end of the asset search results | analysis family table |
 | Before a call | `hic describe <name>`, for a query, a measure or a method note | asset definition page |
-| After a call | `<work>/RUNLOG.md`, one entry per call the agent made | run log |
-| After a call | One call's part of the run log | run log entry |
-| Inside a query's entry | The query's readings per sub-question, headed "For your answer" | result answer block |
+| After a call | `RESULT.md` in the call's folder, printed whole when the agent's call ends | call result |
+| After a call | `<work>/RUNLOG.md`, one line per call the agent made | run log |
+| Inside a query's call result | The query's readings per sub-question, in the Result section (headed "For your answer" in REPORT.md) | result answer block |
 | Taking numbers | `values.tsv`, one row per sample | per-sample values table |
 | Taking numbers | `comparison.tsv`, one row per test | comparison table |
 | Record for people | A measure's `CARD.md` | measure card |
@@ -76,8 +76,8 @@ own discussion; the Chinese name of each is in the Chinese mirror, [zh/interacti
 | Record for people | A query's `REPORT.md`: its result answer block, then every table | query report |
 | End | The agent's final text | final answer |
 
-Retired, not to be used: "first screen", "headline", "What to report", "report" for the final answer, and
-"card" with no scope.
+Retired, not to be used: "first screen", "headline", "What to report", "report" for the final answer,
+"card" with no scope, and "run log entry" (the run log holds one line per call since the call result, 2026-11-28).
 
 ## 4. Solution overview
 
@@ -94,8 +94,8 @@ The task has three checkpoints, and the agent passes them on every path. Each ch
     call (hic measure / compare / query, or the same in Python; often in the background)
         │
         ▼
- ② call ends       one line on stderr ──► RUNLOG.md, entry N          (hic wait returns here too)
-                                         run log entry
+ ② call ends       RESULT.md printed whole on stdout (kept in the call's folder; one line in RUNLOG.md)
+                   call result
         │            decides: can the result be used, rerun or change a parameter, what qualifies its numbers
         ▼
  ③ taking numbers  values.tsv / comparison.tsv
@@ -110,12 +110,12 @@ The task has three checkpoints, and the agent passes them on every path. Each ch
 Five rules hold the design together.
 
 1. **Each checkpoint has one output.** Everything that can be said before the numbers exist is on the asset
-   definition page. Everything about one call is in its run log entry. The numbers are in the tables. A text that
+   definition page. Everything about one call is in its call result. The numbers are in the tables. A text that
    fits one of these is written there and nowhere else.
-2. **Each output leads with what its checkpoint decides.** For an entry, that is the status line first, then the
-   findings, then the facts.
-3. **The agent sees each text in one place.** An entry's text exists only in `RUNLOG.md`. The call, and `hic wait`,
-   print a single line that names the entry and its lines.
+2. **Each output leads with what its checkpoint decides.** For a call result, that is the heading with its status
+   first, then the problems, then the choices, then where the answer is.
+3. **The agent sees each text in one form.** A call result is the file `RESULT.md`; the call prints that file whole,
+   so the printed text and the file are the same. The run log only lists the calls.
 4. **Records for people carry no job for the agent.** They are full and they are kept, but no step of the task
    depends on opening them.
 5. **Queries may decide; measures lay out the choices.** A query's result answer block names the main reading for
@@ -132,8 +132,8 @@ Each part below gives its responsibility, what it holds, what it leaves to other
 - **Holds:**
   - the three levels (verified query, measure, compare) and what a compare row counts;
   - how to plan with the asset search results and the asset definition page;
-  - "after each call, read its new entries in the run log", with the form of the pointer line and of an entry
-    heading;
+  - "after each call, read its result", with the fixed form of a call result (heading and status, Problems,
+    Choices, Result, Files) and the form of a run log line;
   - where the numbers are;
   - the commands, the Python calls, and how depth is handled.
 - **One copy.** The launcher builds the task prompt's library section from `USAGE.md`
@@ -151,16 +151,29 @@ Each part below gives its responsibility, what it holds, what it leaves to other
 - **Responsibility:** turn the words of the question into a plan: the sub-questions, and the asset that answers
   each.
 - **Holds:**
-  - the top eight queries and measures, each with what it answers and what it does not;
+  - the top eight queries and measures, each with what it answers and what it does not, and, for one that declares
+    forks, one `forks:` line built from its definition (no field of its own): the parameters marked `decision:` or
+    `auto:` with their other values (one with no default, which the question sets: its name and the first clause of
+    its `decision:`, never `= None`), and what its beside readings differ by (`differs_by`; a query's from
+    `readings_by_aspect`) followed by the first clause of what that other reading answers, one shown and `+N more`.
+    Each fork is named once: a reading whose `differs_by` names a decision parameter (as its head or in its
+    brackets) or whose column ends with one of its values is that parameter's fork. No column names; it ends with a
+    pointer to `hic describe`;
   - then the family most of those results belong to, in full: its sub-questions, and the assets under each
     sub-question;
   - any other family on the page, by names only;
-  - `hic catalog <family>` prints one family in full.
-- **Leaves to the asset definition page:** parameters, sources, readings and limits.
+  - `hic catalog <family>` prints one family in full, with the same `forks:` line under each asset.
+- **Leaves to the asset definition page:** parameters, sources, readings and limits; why each decision is made.
 - **Why:** a question usually asks several parts of one kind of analysis. The family table lists the parts the
   question's words did not name. The rule "one asset per asked sub-question" keeps agents from answering three parts
   with one measure. The top eight is a cut of the ranked rows only: the family table still lists every asset of the
-  family, so no part of the analysis is hidden.
+  family, so no part of the analysis is hidden. The `forks:` line is there because agents choose here: in
+  Q14, Q16, Q19 and Q01 the other way was on the definition page, but the agent found, then described only a few
+  hits, and never saw the fork (DECISION-POINTS: the other way is visible where the method is chosen). It names the
+  forks in the field's words and no columns: column names matter only after the call, and a beside reading with no
+  `differs_by` is not a fork. Each fork says what the other reading answers (READ-2: the line printed
+  `flank_bp = None (your choice)`, the diagonal fork twice, and names like "statistic and class set" that said
+  nothing of what the other reading answers).
 
 ### 5.3 Asset definition page
 
@@ -169,59 +182,126 @@ Each part below gives its responsibility, what it holds, what it leaves to other
   - what the asset answers and does not;
   - each parameter with its default, its level and its source;
   - the read-first cautions;
-  - the robust reading;
+  - the decisions in the measure: the parameters marked `decision:` (why this value, what the other would do, when
+    to change it) and the `auto:` rules (what the rule reads, and what it falls back to);
+  - the main reading and the readings to read beside it (`readings:`);
   - the method notes it applies, one line each with the reading the note leads with;
   - known biases and limits;
   - its outputs.
-- **Leaves to the run log entry:** anything that depends on this call's data.
+- **Leaves to the call result:** anything that depends on this call's data.
 - **Why:** this is the most-read output: more than a thousand calls in 62 runs, most printed whole. It is where the
   agent decides how to read a result, so a definition's meaning lives here alone. The measure card used to repeat
   it, and the repeat was 39% of every card's text: 27% at the top and 12% of limits at the end.
 
-### 5.4 Run log and run log entry
+### 5.4 Call result and run log
 
 - **Responsibility:** for each call the agent made, what this call found that decides whether its result can be
-  used and how its numbers are read.
-- **Where:** `<work>/RUNLOG.md`, one entry appended when the call ends, under a file lock.
-  - The heading is `## <n>. <kind> <name>[ (label <label>)], <HH:MM:SS> UTC`.
-  - The call prints one line to stderr:
-    `run log: /workspace/hic/RUNLOG.md, entry 12 (boundary_comparison), lines 405-453`.
-  - The line gives the entry's line range, because agents running calls from their own scripts went to the file
-    with `tail` and `sed`.
-- **Which calls write one:** the agent's own measure, compare and query calls, from the command line or from Python.
-  - A call inside another call writes none: a measure inside a query (its ledger caller is the query), an
-    equal-depth branch, a converted input, a reading run beside the main one. The outer call's entry covers them.
-  - A call that raises still ends with an entry (`Status: FAILED, nothing was written for this call: …`), so a
-    background call never ends silently.
-  - `hic samples --depth` writes none, since it is part of a listing.
-- **A measure's entry**, in decision order:
-  1. folder;
-  2. **status**, one line when nothing is wrong, for example
-     `Status: no failed jobs; maps balanced; depth ratio 3.23 (…), not redone at equal depth (depth_draws=1 redoes it).`
-     Otherwise one line per problem: failed jobs with their first error line, balancing recovered or not converged,
-     a read layer finer than a map's resolution, maps left out;
-  3. changed parameters with their defaults, and resolved defaults (a layer, a normalisation);
-  4. **findings of this call**: method-note flags, the registered reading run beside it, what its p counts, what n
-     counts;
-  5. facts, merged across samples. A fact whose text is the same for every sample, once its numbers and sample
-     names are set aside, prints once with the number of samples and the range of the numbers. Facts held by fewer
-     samples come first, and at most 20 are shown;
-  6. where its per-sample values table and its measure card are.
-- **A comparison's entry:** the design (units per condition, strata, pairs), what n counts, the primary test row of
-  each contrast (test, n, effect, p, the smallest p the design allows, q), and where the comparison table is.
-- **A query's entry:** status over its steps, with a problem several steps share printed once and naming them; then
-  the query's result answer block (5.5); then where its tables and query report are.
-- **Why one log for all three kinds:** a call's status matters the same way whatever the kind. Before this design,
-  measures had no checkpoint after the call. Measure cards were opened for about a quarter of the measures run, and
-  the one problem that mattered could sit 15th among identical per-sample lines. Query output never reached the
-  agent, because queries ran in the background. One file the agent reads after each call, written the same way for
-  all three kinds, gives every call the same checkpoint.
-- **Why one place:** printing the entry and also writing it would give two copies. The printed copy is lost when the
-  call runs in a script or in the background, which is the usual case. The file is always there, and the pointer
-  line tells the agent where to look.
-- **Why the entry stays outside the job keys:** the entry is written after the call's jobs and its ledger record.
-  What it needs is kept on the result (`result.log`), never in the parameters, so no cache key or folder name
-  changes.
+  used and how its numbers are read, and where the answer is.
+- **Where:** `RESULT.md` in the call's folder, written for every call. The agent's own call prints it whole on
+  stdout when it ends (Python calls too). The run log, `<work>/RUNLOG.md`, gets one line per call under a file lock:
+  `<n>. <HH:MM:SS> <kind> <name>[ (label <label>)]: <status>[ (<problems>)] — <its RESULT.md>`. After `<k> problems`
+  the line names each problem as `<kind>: <object> <n>/<of> <unit>`, one carried from an input marked `from call <n>`
+  (the run log line of the call whose result holds it in full) or `from input <name>`, cut at about 240 characters
+  with `+N more`. `runlog.entries()` gives `status` and `problems` apart; an older line without the list still parses.
+  Why: the agents of the first decision-point runs (2026-11-29) chained calls in Python scripts, sent stdout to logs
+  and read the results with `tail` and the run log (Q01 read the run log 79 times and opened 5 of 98 result files,
+  Q19 95 times and 1 of 52); a line that said only "1 problem" told them nothing, and `tail` cut off the Problems at
+  the top of every result but the last.
+- **Form**, the same for the three kinds, usually 15–40 lines:
+  1. **heading** `# <kind> <name>[ (label <label>)]: <status>`, the status being `ok`, `<k> problem(s)` or
+     `failed`; a second line with the samples, the read layer and the folder;
+  2. **Problems**, left out when there are none: one item each, as
+     `<Kind> (<object>, <n> of <of> <unit>: <first items>). <what happened> <what it means>`, then `-> <what to do>`,
+     which names only a registered parameter value, column or call, and `From <step or input>` for one carried from
+     upstream. A problem carried from an input result is one line, `<Kind> (<object>, <counts>: <items>). From input
+     <name>: the same problem, written in full there (run log line <n>, <its RESULT.md>)`: the full text stays in the
+     result of the call that found it (Q01 r10 printed the same 900-character axis problem in 22 results). It is
+     written in full when this call also found it or its counts changed here. A query writes its steps' problems in
+     full, as before. The kinds, in order: failed jobs, left out, balance, resolution, depth, validity, depends on
+     choice, design;
+  3. **Choices**: each key decision with its value and how it was made: the agent's change (with the default), a
+     default hicrun resolved, what an `auto` rule picked (in how many of how many), a parameter marked `decision:`
+     at its default (a measure's or a query's), whether a measure that follows depth was redone at equal depth (a measure not marked as
+     following depth says nothing about depth: the library settled it). A measure whose `depth_sensitive` has
+     `draws: 0` and a `why_off` has settled that depth leaves its expected value alone: maps of different depth give
+     a choice line, `depth_draws = 0 (default): not redone at equal depth although the maps differ in depth (<ratio>),
+     because <why_off>; depth_draws=1 redoes it`, not a depth problem (Q19 r4: the loop_strength depth problem said
+     both that depth does not move the expected value and that a difference can come from depth);
+  4. **Result**: the main reading and each reading beside it, with this call's numbers and whether the beside
+     reading has the sign of the main one. A beside reading with no value in this call is left out (Q01, Q15, Q19
+     printed empty readings: `class_a=A-to-B ,`, `no value in this call`); the main reading is always printed, and
+     with no value it says why (`the jobs failed`, or that no row of its table holds it). A reading read in some
+     rows given as a pattern names the rows it matched (`rows reading=vs activity_matched`, not `vs *`). A comparison gives its design line and each contrast's primary test row
+     (test, n and what n counts, effect, p, the smallest p the design allows, q), and every reading joined to the
+     compared one by forks (`differs_by`, `of`: its base, the base's other forks, its own forks and theirs) compared
+     with the same design, each with the choices it differs by on the way and whether its effect has the same sign. Beside readings
+     with no `differs_by` measure something else and are not compared (on Q14 the region's outside contacts,
+     compared beside its inside contacts, gave four "depends on choice" problems for what was a different
+     question); they are not named in the result either (READ-2: in ten runs the line naming them never led to a
+     comparison the agent had not planned). A row with no test (two units or fewer on a side) is followed by a `values:` line: the
+     reference units' values and range, and each condition value inside, above or below it, with no threshold and no
+     verdict word (in Q11 an engine run called a value inside the reference range a small increase). A query gives its result answer block (5.5);
+  5. **Files**: one line per file, what it holds.
+- **Problems are structure where they are found.** hicrun makes each one where it learns of it (a failed job, a
+  conversion that left a map out, balancing recovered or not converged, a read layer finer than a map's resolution,
+  maps of different depth not redone, a method flag, a design whose p counts genes). The measure's YAML adds
+  `problems:` checks over its summary columns, judged per sample and merged into one item; a check's `facts:`
+  columns print this call's values (a range over the samples where it holds), the facts to judge it by, so a
+  fact does not have to pose as a beside reading. A problem upstream (an
+  input result, an equal-depth branch, a query step) is carried into the downstream result, and items of the same
+  kind and object merge into one with its sources. Nothing is found by matching text.
+- **A problem is raised only where it changes the reading, and its `->` can be done in this design.** compare's
+  unit problem (n counts libraries) is raised only when a row of the call gives a p and the agent left `units` at
+  `registry`: with no p nothing is overstated (Q01 r10: 30 compare results with no p said "the p is too small"), and
+  after `units='pooled'` the problem told the agent to pass `units='pooled'` (Q16 r4); the Choices line of `units=`
+  says what n counts. A measure's p over genes, bins or regions with two or fewer units a side says that the p shows
+  the objects differ between the pooled samples, not that the conditions differ, and to lead with the effect size and
+  each sample's value (Q01 r10: the old `->` asked for the values per unit and `hic.compare`, which one RNA library
+  per stage could not give). A p the measure declares as a reading raises no such problem: its `answers` say on the
+  Result line what it compares, which is the reading itself (a problem with one right fix is a default to change,
+  DECISION-POINTS; Q01 headlined the gene-level p in three rounds while the problem was raised on every call).
+- **"Depends on choice" counts a direction only where the call's own spread settles it.** A row's sign is a
+  direction when every interval the row gives for that value excludes 0 (`<column>_block_low/_high` first, then
+  `<column>_low/_high` and `<column>_ci_low/_high`, each also with the column's initials such as `md_block_low`,
+  else the row's `block_low/high`, `ci_low/high` or `pair_min/max`) and, on a compare row, the two sides' values per
+  unit do not overlap. No threshold is added: only spread the call measured. The two sides' evidence must be alike: a
+  range over fewer than three library pairs (`n_pairs`), or fewer than three values per unit on a side, is no spread,
+  as `replicates_are_the_unit` gives no test with fewer than three units a side (READ-3: Q19 r7
+  `vs_flanks_bp_weighted` 0.036 over two library pairs was "apart from 0" against the main reading's block interval
+  -0.024 to 0.018). The block interval is read first because a measure's object bootstrap (`<column>_low/_high`)
+  treats the objects as independent; the main reading prints each row's own interval, carried with the row, not
+  looked up by its label (READ-3: Q12 r13 `matched_culture_E1`, two rows of one label, printed the second row's
+  interval for both). A flip prints each side's interval (READ-3: Q19 ICF 0.0087 against -0.0154 gave the values
+  only). Opposite signs where neither is apart from 0, or
+  where one holds 0 and the other has no spread, raise nothing; one apart and one holding 0 is written as a change
+  under one choice and none under the other; opposite signs with no spread on either side are reported, saying the
+  call cannot tell the sign from noise (the fork is not hidden because the data cannot settle it). READ-2: Q12
+  spearman 0.0052 (interval -0.032 to 0.040) against pearson -0.0041, Q19 vs_flanks 0.011 (block -0.010 to 0.036)
+  against the comparison set -0.0045, Q15 S4 -0.021 (block -0.021 to 0.037) against 0.999 were each reported as a
+  fork and helped no decision.
+- **Counts set against each other need the same least evidence.** A query's counts of one thing under two choices
+  have a direction only where its own test sets them apart from equal: compartment_comparison counts the switches
+  A->B against B->A under each axis with a two-sided exact binomial test at 0.05 (no parameter of the query sets an
+  alpha). Two axes with no direction raise no flip; one with a direction beside one without is written as such
+  (READ-3: Q12 r13 "depends on the axis" from 1/0 against 0/1, carried into the answer). This replaces the special
+  case of 0/0 (K3).
+- **A validity problem's `->` names the number to report.** A method note's `flag_report:` names the columns that
+  hold it (`perm_z_mean`, `z`, `p_perm` for an off-centre permutation null) and what they say; the problem's `->` is
+  `report <columns> of these rows (values.tsv): <what they say>` when the call's values hold them, else the note's
+  page (READ-2: with `->` pointing to `hic describe genomic_objects_not_independent`, Q01 did not report the shift in
+  three rounds; Q15, told in one sentence, did each time).
+- **Which calls write a line and print:** the agent's own measure, compare and query calls, from the command line or
+  from Python. A call inside another call prints nothing and writes no line: a measure inside a query (its ledger
+  caller is the query), an equal-depth branch, a converted input, a reading run beside the main one. Its result file
+  is still written, and the outer call's result carries its problems. A call that raises ends with a line giving the
+  error, so a background call never ends silently. `hic samples --depth` writes none.
+- **Why printed whole and kept as a file:** the agent reads what a call prints. A call run in a script or in the
+  background prints into the script's output, which the agent can send to a file; the result file is there either
+  way, and the run log line points to it. The old pointer line made the agent open the file at a line range, and
+  the entry it pointed to was mostly text repeated at every call (10.3).
+- **Why it stays outside the job keys:** the result is written after the call's jobs and its ledger record. What it
+  needs is kept on the result object (`result.problems`, `.choices`, `.readings`), never in the job parameters, so
+  no job key changes.
 
 ### 5.5 Result answer block
 
@@ -230,17 +310,17 @@ Each part below gives its responsibility, what it holds, what it leaves to other
 - **Holds:**
   - one part per sub-question, named as in the analysis family table. Each part has the main reading with its
     numbers, the qualifiers that change what may be said (as the sentence to carry, beside the number), and the
-    robust readings that agree, each as one clause with its number;
+    readings beside it that agree, each as one clause with its number;
   - one design line: units per condition, the test, the smallest p, and what a p counts when it is not units;
   - one "Not run" line: the parts skipped and the switch that adds them.
-- **Where its content comes from:** the measures' `robust:` fields, the method notes and the query's existing
+- **Where its content comes from:** the measures' `readings:`, the method notes and the query's existing
   disagreement checks. Those checks look at sign or order only and add no thresholds of their own. Where a count is
   cut, the cut is the measure's registered parameter (for example `fdr: 0.05` of `object_change`, sourced to the
   diffHic guide).
 - **It states readings; it does not give instructions.** Telling the agent what to write was tried and withdrawn
   (decision 6 in section 7).
 - **Written by** the query code (`boundary_comparison`, `compartment_comparison` and `subcompartment_profile` so
-  far). It appears in the query's run log entry and again at the top of its query report.
+  far). It is the Result section of the query's call result, and the top of its query report.
 - **Why:** in Q06 r6 the agent read the caveat "the ranking depends on the caller" about ten lines below the counts
   it qualifies, and dropped it from the answer. In Q12 r8 the compartment part named no reading, so the agent chose
   its own framing. With the qualifier on the line of its number, Q06 r7 carried the DI-HMM ranking reversal and the
@@ -261,31 +341,31 @@ Each part below gives its responsibility, what it holds, what it leaves to other
 ### 5.7 Records for people
 
 - **Responsibility:** the full record of one call, for judges, the portal and auditing.
-- **Measure card:** one line naming the definition (`Definition: hic describe <name>`), the method-note findings,
-  the parameters, the depth, units and p lines, failed jobs, the values, every fact, and the files.
+- **Measure card:** one line naming the definition (`Definition: hic describe <name>`), the call's problems and
+  choices (rendered from the same structure as the call result), the parameters, the depth, units and p lines, the
+  values, every fact, and the files.
 - **Comparison card:** the primary test rows first, then the design and every row.
-- **Query report:** the same result answer block as the query's entry, then every table.
+- **Query report:** the same result answer block as the query's call result, then every table.
 - **The CLI no longer prints a card or a report.**
 - **Why:** of about 250 measure and compare calls in the 62 runs, 6 printed a card to the agent. Keeping the cards
   as records costs nothing. Letting them hold the agent's checkpoint lost the checkpoint. In the five check runs,
   card reads fell from 3–18 per run to 0–2, and report reads from 18–35 to 1–12. The reads left are targeted, for
   example a `grep` for a table that is not in the answer block.
 
-### 5.8 `hic wait`
+### 5.8 Waiting for a call
 
-- **Responsibility:** tell an agent that started a call in the background when that call has ended.
-- **Behaviour:**
-  - It returns when a call ends (a new run log entry) or a job fails, and prints the entry's pointer line.
-  - If no job has run for 60 s and no call has ended, it also returns, because the call is then computing on the
-    host or has stopped.
-  - It returns after at most 540 s with exit 0 and "still running". A wait that ran out is not a failed command.
-- **Why:** it used to return whenever any job started or finished. Inside a query that happens all the time, so
-  agents polled 22–83 times per run. The return now matches the checkpoint: a call ended. Replaying the five runs'
-  calls needs 8, 4, 10 and 11 waits.
+A call returns when it has ended, so the agent waits for it as for any long command. `hic wait`, a command that
+returned when some call in the work folder ended, was removed (user, 2026-11-28). It did not lower the cost of
+waiting: in Q12, the run with the fixed `hic wait` made 21 waits but 227 commands and 25.0M input tokens, against
+132 commands and 19.8M in the baseline, which waited on its own commands. The agent's shell, not hicrun, decides how
+often it looks (section 10.1). The progress line a call printed to stderr every minute was removed with it: it reached
+the agent's context at every poll (up to 76 times in a run), no agent's reasoning or message in six runs referred to
+it, and agents that wanted progress counted the run log headings or the job folders' `result.json` files.
 
 ## 6. A task, step by step
 
-Take Q12 r9, which asks for boundary and compartment changes between two conditions.
+Take Q12 r9, which asks for boundary and compartment changes between two conditions. It ran before the call result
+(2026-11-28), so step 5 reads run log entries; the call result now holds the same status as its heading and Problems.
 
 1. **Task prompt.** Its library section is the usage guide, so the agent learns the three checkpoints before its
    first command.
@@ -293,8 +373,8 @@ Take Q12 r9, which asks for boundary and compartment changes between two conditi
    compartment family table. The agent lists the parts the question asks.
 3. **Asset definition pages.** It describes the 9 assets it then calls, every one before its first call. In the
    baseline it described 7 of 9.
-4. **Calls.** It starts both queries in the background and runs `hic wait`. Each wait returns with the pointer line
-   of the call that ended.
+4. **Calls.** It starts both queries side by side, each in its own shell command, and waits for them (with
+   `hic wait`, removed since).
 5. **Run log entries.** It reads each entry. Entries 1–2 say "not redone at equal depth (depth_draws=1 redoes it)".
    The agent reruns the boundary insulation change at equal depth, which becomes entries 33–35. It acted on a status,
    which is checkpoint ② doing its job.
@@ -310,31 +390,45 @@ Each decision gives what was decided, why, and what was rejected.
 1. **Three checkpoints, one output each** (user, 2026-11-28). The steps an agent always passes are fixed: plan, a
    call ends, take numbers. Tying each output to one of them gives each output one job. *Rejected:* an "after the
    run" report, a summary on `hic wait` only, a separate output per kind.
-2. **One run log for measures, comparisons and queries** (user, 2026-11-28). A query report and a measure card
-   could not be merged into one form; a log entry per call can. *Rejected:* keeping query reports as the agent's
-   output beside measure entries.
-3. **The entry's text lives only in the file** (user, 2026-11-28). The call prints a pointer line, never the entry.
-   *Rejected:* printing the entry at the end of the call and in `hic wait`, which makes two copies, and the printed
-   one is lost in background runs.
+2. **One form of call result for measures, comparisons and queries** (user, 2026-11-28). A query report and a
+   measure card could not be merged into one form; a call result per call can. *Rejected:* keeping query reports as
+   the agent's output beside measure results.
+3. **The call result is printed whole and kept as a file** (user, 2026-11-28, decision-design). It replaced the
+   pointer line and the long run log entry: the printed text and the file are one text, short enough to read whole,
+   and the run log is an index of one line per call. *Rejected:* the pointer line with the entry only in the file
+   (the agent had to go and read it at a line range, and most of each entry repeated earlier ones).
 4. **Definitions only on the asset definition page.** The measure card names `hic describe <name>` and does not
    quote it. *Rejected:* repeating the cautions on every card, which made them 39% of each card's text, often
    skipped.
-5. **Nested calls write no entry.** A context variable marks the agent's outermost call, together with the ledger's
-   `caller`. One entry per decision the agent can take; the query's entry covers its steps.
+5. **Nested calls print nothing.** A context variable marks the agent's outermost call, together with the ledger's
+   `caller`. One printed result per decision the agent can take; the query's result covers its steps and merges
+   their problems.
 6. **The result answer block states readings; it does not instruct.** A test prefixed each main reading with
    "Report:" and told the agent to report it (assets `c1f4e981`). In the test run, Q12 r10, the agent printed the
    retention line with its "Report:" prefix and still answered with two other numbers. The change was withdrawn: it
    tunes the wording of the final answer, which is the agent's job and a non-goal here (section 1), it changes no
    responsibility, and it did not work.
 7. **The block's lead readings come from what is registered.** A query chooses which reading leads, from the
-   measures' `robust:` fields and the method notes. It does not set a new standard. Where the block first replaced a
+   measures' `readings:` (formerly `robust:`) and the method notes. It does not set a new standard. Where the block first replaced a
    reading the old query showed, the reading was put back: the per-chromosome E1 correlation, the papers' statistic,
    which the old compartment output had on line 6 (assets `2c10dc78`).
 8. **The usage guide is the prompt's library section.** One copy, built by the launcher.
-9. **`hic wait` returns when a call ends.** It matches checkpoint ②. A wait that ran out exits 0.
-10. **Facts merged in the entry, every fact on the card.** The entry needs to show a fact about one map, such as one
-    map whose balancing did not converge, ahead of a fact repeated for every map. The card keeps every line for
-    people.
+9. **No `hic wait`** (user, 2026-11-28). A call returns when it has ended; how often the agent looks is its shell's
+   matter. The command and the per-minute progress line were removed (section 5.8).
+10. **Problems as structure, facts on the card** (decision-design, 2026-11-28). A problem is made where it is found,
+    with its kind, object, count, meaning and action; the call result lists problems, not facts. The card keeps every
+    fact for people. *Rejected:* merging facts across samples and finding problems in them by regular expressions,
+    which dropped a reworded fact silently.
+11. **Decisions and readings are declared in the measure** (decision-design, 2026-11-28). A key parameter carries
+    `decision:` (why, the other value, when to change), a data-dependent default carries an `auto:` rule whose result
+    the recipe reports (`facts.choices`), the readings to report carry `readings:` (main, beside), and a check over
+    the summary columns carries `problems:`. The definition page prints them before the call, the call result
+    reports their outcome after it. A fork (a beside reading with `differs_by`; `of` names the reading it is
+    another way to read, the main one by default) of the other sign is a problem, "depends on choice"; a beside
+    reading with no `differs_by` measures something else and is never sign-compared.
+    The asset search results and `hic catalog <family>` print one line of them per asset (2026-11-29), so the fork
+    is seen while choosing a method. *Rejected:* a separate asset field for that line, which would drift from the
+    definition.
 
 What is not done, on purpose:
 - no task prompt line that requires particular content in the final answer;
@@ -373,7 +467,7 @@ What is not done, on purpose:
 | Q06 | 4 of 4 | every call | 1 / 0 (13 / 22) | yes, the point of Q06 | 91.9 (87.1) |
 
 Baselines are in brackets. No new errors. Q12 handed in while its optional DI-HMM caller was still running; that
-choice belongs to the query's design (section 10). Jobs reading only registered files kept their cache keys: 56 of
+choice belongs to the query's design (section 11). Jobs reading only registered files kept their cache keys: 56 of
 56, 40 of 40 and 7 of 7. The per-run detail is in the lab's `post-release/interaction-design/REPORT.md`.
 
 ## 9. Review of the code against the design
@@ -382,9 +476,9 @@ The review of 2026-11-28 read the branch `t3/interaction-design` (core and asset
 What holds:
 
 - **Each output has one job.** Definitions are only on the asset definition page. Run-specific facts reach the agent
-  only through its run log entry. Numbers are only in the tables. The CLI prints no card or report.
+  only through its call result (then: its run log entry). Numbers are only in the tables. The CLI prints no card or report.
 - **The entry never reaches a job key.** `runlog.write` runs after the ledger record, and its inputs are on
-  `result.log`, not on the parameters.
+  the result object, not on the parameters.
 - **The answer blocks apply registered readings.** `boundary_comparison` checks sign only, and its one cut is
   `object_change`'s registered `fdr`. `compartment_comparison` leads with the per-chromosome E1 correlation, which the
   query already showed, and follows `e1_concordance`'s `robust:` field for switching.
@@ -410,31 +504,120 @@ Where the code still mixes jobs, and the change each one needs:
 4. **Method notes call their lead reading `report:`.** The field and the page's "Report:" heading use "report" for
    the reading that leads. *Change:* rename the field to `reading:` the next time the method notes are edited.
 
-None of these changes what the agent sees. They make the next change smaller.
+None of these changes what the agent sees. They make the next change smaller. Items 1–3 were done with the call
+result (2026-11-28): the entry builders and the fact matching are gone, problems are made where they are found, and
+the depth status is derived once and rendered into the card and the call result.
 
-## 10. How to change it
+## 10. After a call: how the agent waits and what it reads
+
+Since 2026-11-28 a call ends with its call result (5.4), printed whole. This section sets down how the agent runs and
+waits for a call, what it receives, what was wrong with the outputs before the call result, and the rules the call
+result meets.
+
+### 10.1 How the tested agent runs a call
+
+- **hicrun calls are synchronous.** `hic measure`, `hic compare`, `hic query` and their Python forms return when the
+  call has ended. Nothing in hicrun is asynchronous.
+- **The tested agent's shell hands control back before the command ends.** Codex `exec` (its unified exec tool)
+  runs each shell command in a session and returns to the model after a short attachment window, with the output so
+  far. To see more, the model polls the session. Codex gives no notice when a command ends; its own instructions tell
+  the model to wait with long timeouts and to lengthen them at each wait.
+- **Each poll is one model turn over the whole conversation.** In the five check runs agents called `hic wait` 6–76
+  times each, and input tokens rose 1.15–2.0 times over the baselines, mostly in those turns. Waiting is the largest
+  avoidable cost of this part.
+- **One command's output is cut to a token budget** (10,000 tokens by default). An output longer than that reaches
+  the agent cut.
+- **Running calls side by side is the agent's choice.** It does so when it has independent work, for example the
+  compartment and boundary queries of Q12 with the cores split between them.
+
+### 10.2 What the agent receives after a call
+
+| Output | What it holds | Where the agent meets it |
+|---|---|---|
+| call result (`RESULT.md`) | heading with the status; Problems; Choices; Result (main and beside readings, a comparison's primary rows, a query's answer block); Files | on stdout when its own call ends; in the call's folder |
+| run log line | number, time, kind, name, label, status with each problem's kind and object (carried ones marked `from call <n>`), the path of the call result | `<work>/RUNLOG.md`, one line per call: the list of the calls that ended |
+| tables | the numbers | read by the agent's own scripts |
+| query report, measure card | everything, for people | not needed for any step |
+
+Before the call result, the five check runs read the run log entries 17–28 times per run (by line range or `tail`),
+listed the headings with `grep '^## ' RUNLOG.md` 8–36 times, and opened a report or card 0–12 times, mostly to find a
+table the entry did not name.
+
+### 10.3 What was wrong before the call result
+
+1. **Most of an entry is not about the call.** A median measure entry of Q01 is 2.5 kB. About 500 characters of it
+   belong to this call: the status, the changed parameters and two facts (bins left out, genes left out). The rest is
+   the same at every call:
+   - the dataset's unit note;
+   - what the p counts and how the test works, which is definition text and is on the asset definition page;
+   - the assembly's missing arms table.
+
+   Across the five run logs, 69–94% of the entry text repeats an earlier entry, numbers aside. The entries took over
+   the measure card's explanatory lines instead of being cut down to what this call found.
+2. **The heading, the part agents read most, says only that a call ended**, not whether anything in it needs action.
+3. **The entry names files but not where each number is.** Agents searched the query report or a card for a table
+   or a column (the gene-axis rows, the within-pair table, the equal-depth columns) because the entry did not say
+   which file and column hold it.
+4. **A Python call prints nothing on stdout.** The agent learns of its entry from the stderr pointer line or by
+   reading the file.
+5. **The usage guide did not say how to wait**, so agents polled with short timeouts. It now says that a call
+   returns when it has ended; `hic wait` and the progress line are removed.
+
+Each of these is answered by the call result: only what this call found (problems, choices); the status on the
+heading; a Files section and the readings naming file and column; Python calls print their result too.
+
+### 10.4 Rules the call result meets (user, 2026-11-28)
+
+1. **The agent knows the format before it writes its script.** What a call returns, and how to read it, has one
+   fixed form, written in the usage guide, so the agent's script and the agent can rely on it.
+2. **The output carries what the decision at call end needs, and nothing else.** That is:
+   - the status;
+   - what this call found about its own data;
+   - for a query, the reading of each sub-question with its qualifiers;
+   - an index of where each number is (file and column).
+3. **What must be read whole is read whole.** No output the agent must read may reach it cut. It fits within the
+   shell's output budget, or it is split into files that are each read whole, and the usage guide says which ones.
+4. **Room for decisions after a call.** Later checkpoints after a call may carry decision logic. An item that asks for
+   an action states its condition and the action, as "not redone at equal depth (depth_draws=1 redoes it)" does now,
+   so new items take the same form.
+5. **Waiting costs a model turn.** A call blocks until it ends, so the agent needs no polling for a call it runs on
+   its own. When it runs calls side by side, one wait lasts until the next call ends.
+
+How they are met: the form is in the usage guide (rule 1); the call result holds the status, the problems, the
+choices, where the answer is and the files, and no definition text (rule 2); it is 15–40 lines for a measure or
+comparison, 50–70 for a query with its answer block, well below the budget (rule 3); a problem states what happened,
+what it means and `->` the action (rule 4); a call blocks until it ends (rule 5).
+
+### 10.5 Still open
+
+- Measures without `readings:` show their summary columns as ranges in Result, with a pointer to `hic describe`. As
+  measures get `readings:`, the Result section names the column that answers.
+- A query's step problems that share their kind but not their object stay separate items; a query with many depth-
+  sensitive steps not redone at equal depth lists one depth item per step.
+
+## 11. How to change it
 
 **Where a new thing goes.** Decide by when the agent needs it:
 
 | The agent needs to know… | Put it in | Not in |
 |---|---|---|
-| what an asset answers, how to set it, how to read it, its biases | the asset definition page: the measure's or query's YAML (`says`, `read_first`, `robust`, `params`, `limits`), or a method note | the run log entry, the card, the task prompt |
-| something this call found about its own data | the run log entry: a status problem, a finding, or a fact the recipe or hicrun emits | the definition page |
+| what an asset answers, how to set it, how to read it, its biases | the asset definition page: the measure's or query's YAML (`says`, `read_first`, `readings`, `parameters` with `decision:` and `auto:`, `limits`), or a method note | the call result, the card, the task prompt |
+| something this call found about its own data | the call result: a problem made where it is found (`hicrun.result.problem`), a `problems:` check in the measure's YAML, or a rule's choice the recipe reports (`facts.choices`) | the definition page |
 | the main reading of a sub-question a query runs, with its qualifiers | the query's result answer block, taken from registered readings | the measure's YAML (measures stay general) |
 | a number | a column of the per-sample values table or the comparison table | text |
 | how to work with the library as a whole | the hicrun usage guide (the prompt follows it) | the task prompt by hand |
 
-A new measure needs no interaction code. Its definition page, its entry, its card and its tables come from its YAML
-and its recipe's outputs and facts.
+A new measure needs no interaction code. Its definition page, its call result, its card and its tables come from its
+YAML and its recipe's outputs and facts.
 
 **Checking a change.** Run five questions once each with the same tested model and launcher as their latest runs,
 which serve as the baseline. The set used on 2026-11-28 was Q06, Q12, Q18, Q01 and Q17. Compare each run with its
 baseline on four points:
 1. **No regression:** the same sub-questions planned and answered, no new errors or detours. The score is a reference
    only.
-2. **The checkpoints:** asset definition pages read before calls; the run log read after calls; a status or finding
+2. **The checkpoints:** asset definition pages read before calls; the call result read after calls; a problem
    acted on; a query's qualifiers in the final answer or its deliverables.
-3. **The intermediate path:** which measures ran with which parameters, whether robust readings were computed, how
+3. **The intermediate path:** which measures ran with which parameters, whether the beside readings were read, how
    much statistics code the agent wrote on its own.
 4. **Side effects:** the portal, the judges' reading of runs, the tests, the ledger, and the cache keys.
 
@@ -442,9 +625,9 @@ baseline on four points:
 - **A query part that looks optional.** Should `boundary_comparison`'s "Not run" and `callers` lines say what is lost
   when DI-HMM is left out, so an agent does not hand in before it finishes (Q12 r9)? This is the query's design and
   belongs to its owner.
-- **Association measures with very few replicates.** Should they lead their entry with a replicate-level line? Now
-  the entry says what the p counts and the definition page says how to read it.
-- **Partial query results.** Should a query's entry show the parts that have finished while the query still runs?
+- **Association measures with very few replicates.** Should they lead their call result with a replicate-level
+  line? Now a design problem says what the p counts and the definition page says how to read it.
+- **Partial query results.** Should a query's call result show the parts that have finished while the query still runs?
   No run has shown the need yet.
 - **Outside this page.** The portal does not copy `RUNLOG.md`, and its "read" column counts only card and report
   prints. Both are in the lab's `decompile-plan/INFRA-AFTER-MIGRATION.md`.

@@ -1,10 +1,10 @@
 ---
 title: "测试"
 status: current
-source: "docs/TESTING.md (git blob c81d0df2be89)"
+source: "docs/TESTING.md (git blob 54d6f6ea4e99)"
 ---
 
-> 中文镜像，以英文原文 `docs/TESTING.md` 为准（git blob c81d0df2be89，2026-11-28 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/TESTING.md` 为准（git blob 54d6f6ea4e99，2026-11-28 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 测试
 
@@ -14,7 +14,7 @@ source: "docs/TESTING.md (git blob c81d0df2be89)"
 
 | 档 | 位置 | 守什么 | 何时运行 | 是否拦 |
 |---|---|---|---|---|
-| **core**（别名 `all`） | `tests_light/` | hicrun 的调用者所依赖的行为：作业键（job key）和复用、重步骤的复用（转换、平衡）、GPU 作业、输入和登记的特征文件、`hic wait` | 每次提交、每次交回 | **是** |
+| **core**（别名 `all`） | `tests_light/` | hicrun 的调用者所依赖的行为：作业键（job key）和复用、重步骤的复用（转换、平衡）、GPU 作业、输入和登记的特征文件、调用结果和运行日志、定义字段（`readings:`、`problems:`、`auto:`） | 每次提交、每次交回 | **是** |
 
 轻量资产集自己的检查（配方在登记的镜像里对很小的合成输入运行）不在这个仓库里。它们从资产仓库针对一个 core 检出运行：
 

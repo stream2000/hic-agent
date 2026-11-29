@@ -10,7 +10,7 @@ source: "docs/BENCH.md:1-30 (freeze); docs/DESIGN.md:336-346 (freeze); docs/CONT
 
 The evaluation answers one question: does an agent that uses the engine with the general asset library reach correct conclusions more often, faster and at lower cost than a coding agent doing the same analysis itself? This section describes how that is measured: what is read out, how the paired comparison is designed, the metrics, reference answers and judging, the run environment, and the question sets. The claim under test and the decisions behind the protocol (rows E1–E27) were written down in the old engine's design pages, which are in git history at tag `legacy-engine-final-20261127`.
 
-The evaluation code (arms, harness, simulated user, reference pipelines, judges) lives in its own repository, `hicagent-bench`, which pins a core and an asset commit; paths under `bench/` on these pages are paths in that repository.
+The questions in use, their scoring points and a local runner are in `eval/` of the lab's copy of this repository; they are not published, so that the answers stay out of public trees. These pages were written for the old engine; its evaluation code (arms, harness, simulated user, reference pipelines, judges) is in the frozen `hicagent-bench` repository, and paths under `bench/` on these pages are paths there.
 
 Two things are not on these pages. The scoring stance and procedure are on [scoring.md](scoring.md), the judging rules in force are on [judging.md](judging.md), and each batch's concrete arrangements (scenarios, what each arm carries, question and contract versions, snapshot and library digest, number of repeats, scoring) are in the protocol frozen before that batch starts.
 

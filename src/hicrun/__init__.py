@@ -6,8 +6,8 @@
     print(hic.describe('compartment_comparison'))      # what it computes, parameters (default, source), limits
     ds = hic.dataset('johnstone_colorectal')           # the registration: samples, conditions, units, cohorts, pairs
     out = hic.query('compartment_comparison', ds, reference='Normal colon', condition='Primary colorectal tumour')
-    # each call the agent makes appends one entry to the run log, <work>/RUNLOG.md, and prints one line naming it:
-    # status, changed parameters, findings, facts, and for a query its result answer block; read it after each call
+    # each call the agent makes prints its result (out.text, RESULT.md in its folder) when it ends: status, problems,
+    # choices, where the answer is (for a query its result answer block) and the files; read it after each call
     e1 = hic.measure('compartment_eigenvector', ds, samples=['BRD3179N', 'BRD3179'])
     e1.values()                                        # the per-sample values table (values.tsv)
     hic.compare(strength, ds, value='strength', reference='Normal colon')

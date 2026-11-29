@@ -6,13 +6,6 @@ The job folder is named by the content of the job (recipe source, image, inputs'
 references): the same job asked twice in one work folder is answered from the folder (`reused: true` in the ledger),
 a changed input or parameter is a new folder. Nothing is shared between work folders.
 
-Progress: while a `run_many` call still has jobs running after PROGRESS_SECONDS (60 s; HICRUN_PROGRESS_SECONDS, 0 = off),
-it prints one line per interval to stderr: jobs done and running, and for the longest-running jobs their minutes and the
-last line of their log (or that they wait for the same job in another process). Calls that finish sooner print nothing.
-Progress is not part of a job: it changes no key, folder or result. `hic wait` (wait below) reads the job folders of
-the work folder (result.json, the held .lock, job.json, log.txt) and returns when one changes, for calls running in
-another process.
-
 GPU: when HICRUN_GPU (or `gpu:` in the config file) names a CUDA device (an index such as 0, or a GPU UUID) and a measure's `cost: {gpu: ...}` asks
 for one (`optional`, or `{when: <clause or list of clauses>}`, a clause {<param>: <value or list>, without: [<input>]}
 matched against the job's parameters and inputs: a job runs on the device when any clause matches), its jobs run with
@@ -29,8 +22,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -40,8 +31,6 @@ from hicrun import catalog, config, ledger
 
 APPTAINER = shutil.which('apptainer') or '/usr/bin/apptainer'
 THREADS = ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS')
-PROGRESS_SECONDS = 60
-_PROGRESS = contextvars.ContextVar('hicrun_progress', default=None)
 
 
 @dataclass
@@ -296,25 +285,17 @@ def run_job(measure, label, recipe_name, inputs, params, references, cores=1, im
                             nuclear_chromosomes=nuclear_chromosomes, map_normalization=map_normalization)
     folder = config.work() / 'jobs' / measure / f'{label}-{key}'
     folder.mkdir(parents=True, exist_ok=True)
-    progress = _PROGRESS.get()
-    token = object()
     # one job folder per content: a second call of the same job (another process or thread) waits for the first and
     # reuses its result instead of writing into the same folder
     with open(folder / '.lock', 'w') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            if progress:
-                progress.begin(token, measure, label, folder, waiting=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        if progress:
-            progress.begin(token, measure, label, folder)
         try:
             return _run_job_locked(measure, label, recipe, key, identity, folder, inputs, params, references, cores,
                                    image_name, context, recipe_name, device)
         finally:
-            if progress:
-                progress.end(token)
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
@@ -399,7 +380,7 @@ def lock_dir():
 
 class _device_lock:
     """One job per CUDA device at a time on this machine (a lock file per device in lock_dir()); no-op without a
-    device. While it waits, the job's log says so (the progress line shows it)."""
+    device. While it waits, the job's log says so."""
 
     def __init__(self, device, log):
         self.device, self.log, self.handle = device, log, None
@@ -467,245 +448,8 @@ def run_many(jobs, cores_per_job=1, total_cores=None):
     total = total_cores or config.cores()
     cores_per_job = max(1, min(int(cores_per_job or 1), total))     # a job never asks for more than the session has
     workers = max(1, total // max(1, cores_per_job))
-    progress = _Progress(len(jobs))
-    reset = _PROGRESS.set(progress)
-    try:
-        with progress, ThreadPoolExecutor(max_workers=min(workers, max(1, len(jobs)))) as pool:
-            # each job runs in a copy of the caller's context, so its ledger entry names the query that asked for it
-            futures = [pool.submit(contextvars.copy_context().run, run_job, cores=cores_per_job, **job) for job in jobs]
-            return [f.result() for f in futures]
-    finally:
-        _PROGRESS.reset(reset)
+    with ThreadPoolExecutor(max_workers=min(workers, max(1, len(jobs)))) as pool:
+        # each job runs in a copy of the caller's context, so its ledger entry names the query that asked for it
+        futures = [pool.submit(contextvars.copy_context().run, run_job, cores=cores_per_job, **job) for job in jobs]
+        return [f.result() for f in futures]
 
-
-def _progress_seconds():
-    try:
-        return float(os.environ.get('HICRUN_PROGRESS_SECONDS', PROGRESS_SECONDS))
-    except ValueError:
-        return float(PROGRESS_SECONDS)
-
-
-def _last_log_line(log, width=140):
-    """The last line a recipe printed (warnings and traceback continuation lines skipped), shortened to `width`."""
-    try:
-        with open(log, 'rb') as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - 8192))
-            lines = handle.read().decode(errors='replace').splitlines()
-    except OSError:
-        return ''
-    for line in reversed(lines[1:] if len(lines) > 1 else []):
-        text = line.strip()
-        if text and not line[:1].isspace() and 'Warning' not in text and not text.startswith(('warnings.warn', '/usr/bin/apptainer')):
-            return text if len(text) <= width else text[:width - 1] + '…'
-    return ''
-
-
-class _Progress:
-    """Prints one stderr line per interval while jobs of one run_many call are running (see the module docstring)."""
-
-    def __init__(self, total, every=None):
-        self.total = total
-        self.every = _progress_seconds() if every is None else every
-        self.lock = threading.Lock()
-        self.running = {}
-        self.done = 0
-        self.stop = threading.Event()
-        self.thread = None
-
-    def __enter__(self):
-        if self.every > 0:
-            self.thread = threading.Thread(target=self._loop, name='hicrun-progress', daemon=True)
-            self.thread.start()
-        return self
-
-    def __exit__(self, *exc):
-        self.stop.set()
-        if self.thread:
-            self.thread.join(timeout=5)
-        return False
-
-    def begin(self, token, measure, label, folder, waiting=False):
-        with self.lock:
-            start = self.running.get(token, {}).get('start', time.time())
-            self.running[token] = {'measure': measure, 'label': label, 'log': Path(folder) / 'log.txt', 'start': start,
-                                   'waiting': waiting}
-
-    def end(self, token):
-        with self.lock:
-            if self.running.pop(token, None) is not None:
-                self.done += 1
-
-    def _loop(self):
-        first = True
-        while not self.stop.wait(self.every):
-            line = self.line()
-            if line:
-                if first:
-                    line += ' (from another shell, `hic wait` returns when the call ends)'
-                    first = False
-                print(line, file=sys.stderr, flush=True)
-
-    def line(self, shown=3):
-        with self.lock:
-            running = sorted(self.running.values(), key=lambda j: j['start'])
-            done = self.done
-        if not running:
-            return ''
-        now = time.time()
-        measures = sorted({j['measure'] for j in running})
-        parts = []
-        for job in running[:shown]:
-            what = ('waiting for the same job in another process' if job['waiting'] else
-                    _last_log_line(job['log']) or 'started')
-            name = job['label'] if len(measures) == 1 else f"{job['measure']} {job['label']}"
-            parts.append(f"{name} {(now - job['start']) / 60:.1f} min: {what}")
-        more = f'; {len(running) - shown} more running' if len(running) > shown else ''
-        return (f"hicrun {', '.join(measures)}: {done} of {self.total} jobs done, {len(running)} running. "
-                + ' | '.join(parts) + more)
-
-
-# ------------------------------------------------------------------------------------- hic wait: read-only job states
-WAIT_SECONDS = 540        # default and cap of `hic wait`: under the 600 s limit common to agent shell tools
-WAIT_IDLE_SECONDS = 60    # `hic wait` returns when no job has run this long and no call ended
-WAIT_SHOWN = 10
-
-
-def _lock_held(folder):
-    """True while a run_job holds the folder's lock (a shared non-blocking flock that writes nothing)."""
-    try:
-        with open(folder / '.lock') as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            fcntl.flock(handle, fcntl.LOCK_UN)
-    except OSError:
-        return False
-    return False
-
-
-def job_states(work=None):
-    """{folder: (state, since)} for every job folder in <work>/jobs, from what run_job already writes: result.json
-    (done), the held .lock (running; job.json marks the start), job.json or log.txt without a result and without the
-    lock (failed: the job ended without a result). Folders with none of these are skipped. Reads only."""
-    root = Path(work or config.work()) / 'jobs'
-    states = {}
-    if not root.is_dir():
-        return states
-    for folder in root.glob('*/*/'):
-        result, started, log = folder / 'result.json', folder / 'job.json', folder / 'log.txt'
-        if result.exists():
-            states[folder] = ('done', result.stat().st_mtime)
-        elif _lock_held(folder):
-            states[folder] = ('running', (started if started.exists() else folder / '.lock').stat().st_mtime)
-        elif log.exists() or started.exists():
-            states[folder] = ('failed', (log if log.exists() else started).stat().st_mtime)
-    return states
-
-
-def _typical_seconds(entries):
-    """{measure: (median seconds, n)} over computed (not reused, not failed) jobs in the ledger."""
-    import statistics
-    runs = {}
-    for e in entries:
-        if e.get('kind') == 'job' and not e.get('reused') and not e.get('error') and e.get('seconds'):
-            runs.setdefault(e['measure'], []).append(float(e['seconds']))
-    return {m: (statistics.median(v), len(v)) for m, v in runs.items()}
-
-
-def _minutes(seconds):
-    return f'{seconds / 60:.1f} min' if seconds >= 60 else f'{seconds:.0f} s'
-
-
-def wait_summary(states, changed=(), work=None, now=None, shown=WAIT_SHOWN):
-    """The `hic wait` text: one line of counts, then running jobs (elapsed, typical time from the ledger, last log
-    line), jobs that changed during the wait, and failed jobs (error kind, log path); at most `shown` job lines."""
-    now = now or time.time()
-    book = Path(work or config.work()) / 'ledger.jsonl'
-    entries = [json.loads(x) for x in book.read_text().splitlines() if x.strip()] if book.exists() else []
-    typical = _typical_seconds(entries)
-    failures = {}
-    for e in entries:
-        if e.get('kind') == 'job' and e.get('error'):
-            failures[str(Path(e.get('folder', '')))] = e.get('error_kind') or 'error'
-    counts = {s: sum(1 for st, _ in states.values() if st == s) for s in ('done', 'running', 'failed')}
-    lines = [f"jobs: {counts['done']} done, {counts['running']} running, {counts['failed']} failed"]
-
-    def name(folder):
-        return f'{folder.parent.name} {folder.name.rsplit("-", 1)[0]}'
-
-    rows = []
-    for folder, (state, since) in sorted(states.items(), key=lambda kv: kv[1][1]):
-        if state == 'running':
-            measure = folder.parent.name
-            usual = (f' (typically {_minutes(typical[measure][0])}, {typical[measure][1]} earlier runs)'
-                     if measure in typical else '')
-            last = _last_log_line(folder / 'log.txt') or 'started'
-            rows.append((0, f'running  {name(folder)}  {_minutes(now - since)}{usual}: {last}'))
-    for folder in changed:
-        state, since = states.get(folder, ('gone', now))
-        if state == 'done':
-            rows.append((1, f'done     {name(folder)}  just now'))
-    failed = sorted(((f, s) for f, (st, s) in states.items() if st == 'failed'), key=lambda x: -x[1])
-    # failures of this batch: during the wait or after the oldest running job started; else the latest three
-    starts = [s for st, s in states.values() if st == 'running']
-    recent = [(f, s) for f, s in failed if f in changed or (starts and s >= min(starts))]
-    recent = recent if starts or changed else failed[:3]
-    older = len(failed) - len(recent)
-    for folder, since in recent:
-        kind = failures.get(str(folder.resolve()), failures.get(str(folder), 'ended without a result'))
-        new = ' (during this wait)' if folder in changed else f' ({_minutes(now - since)} ago)'
-        rows.append((2, f'failed   {name(folder)}{new}  {kind}  log: {folder / "log.txt"}'))
-    rows.sort(key=lambda r: r[0])
-    lines += [text for _, text in rows[:shown]]
-    if len(rows) > shown:
-        lines.append(f'+{len(rows) - shown} more')
-    if older:
-        lines.append(f'{older} earlier failed job(s) not listed (hic ledger job)')
-    return '\n'.join(lines)
-
-
-def wait(timeout=WAIT_SECONDS, poll=2.0, work=None, out=None, idle=WAIT_IDLE_SECONDS):
-    """Block until a call ends (a new run log entry) or a job fails, or until `timeout` seconds (at most
-    WAIT_SECONDS); print the summary, and one line naming each new run log entry. A job that finishes or starts does
-    not end the wait: inside a query that happens all the time. If no job has run for `idle` seconds and no call
-    ended, it returns too (the call is computing on the host, or it stopped). Returns 0 when a call ended, a job
-    failed or nothing is running, and 0 too when the time ran out with the call still running (its first line says
-    so): a wait that ran out is not a failed command.
-    Reads only: nothing goes into job folders, keys, the ledger or the run log."""
-    from hicrun import runlog
-    out = out or sys.stdout
-    timeout = max(0.0, min(float(timeout), WAIT_SECONDS))
-    start = time.time()
-    before = job_states(work)
-    logged = runlog.entries(work)
-    if not any(state == 'running' for state, _ in before.values()):
-        # name the folder: an agent in another current folder (HICRUN_WORK unset) would otherwise read "nothing"
-        print(f'hic wait: nothing is running in {Path(work or config.work())}.', file=out)
-        print(wait_summary(before, work=work), file=out)
-        if logged:
-            print('last ' + runlog.pointer(logged[-1][0], logged[-1][2], work), file=out)
-        return 0
-    idle_since = None
-    while True:
-        time.sleep(poll)
-        now = job_states(work)
-        changed = [f for f in set(before) | set(now) if before.get(f, (None,))[0] != now.get(f, (None,))[0]]
-        failed = [f for f in changed if now.get(f, (None,))[0] == 'failed']
-        new = runlog.entries(work)[len(logged):]
-        running = any(state == 'running' for state, _ in now.values())
-        idle_since = None if running else (idle_since or time.time())
-        if new or failed or (idle_since and time.time() - idle_since >= idle):
-            what = [f'{len(new)} call(s) ended'] if new else []
-            what += [f'{len(failed)} job(s) failed'] if failed else []
-            print(f'hic wait: {", ".join(what) or f"no job has run for {_minutes(idle)} and no call ended"}'
-                  f' after {_minutes(time.time() - start)}.', file=out)
-            print(wait_summary(now, changed, work=work), file=out)
-            for number, _, name in new:
-                print(runlog.pointer(number, name, work), file=out)
-            return 0
-        if time.time() - start >= timeout:
-            print(f'hic wait: no call ended in {_minutes(timeout)}; still running. Run `hic wait` again.', file=out)
-            print(wait_summary(now, changed, work=work), file=out)
-            return 0
