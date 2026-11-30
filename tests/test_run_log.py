@@ -107,3 +107,21 @@ def test_lines_are_numbered_in_order(tmp_path):
     assert [(x['number'], x['name'], x['label'], x['status']) for x in lines] == \
         [(1, 'first', None, 'ok'), (2, 'second', 'x', '2 problems')]
     assert lines[1]['result'] == str(tmp_path / 'b' / 'RESULT.md')
+
+
+def test_numbers_stay_unique_when_a_compared_value_has_spaces_and_calls_end_side_by_side(tmp_path):
+    """A compare whose value name holds spaces wrote a line the number pattern missed, so every later call
+    took the same number; the numbers stay unique and increasing, and .problems.json carries the same ones."""
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    runlog.write('measure', 'site_stripe_profile', 'ok', tmp_path / 'a' / 'RESULT.md', work=tmp_path, label='agg')
+    with ThreadPoolExecutor(8) as pool:
+        got = list(pool.map(lambda i: runlog.write('compare', 'O/E site-to-flank mean', 'ok',
+                                                   tmp_path / f'c{i}' / 'RESULT.md', work=tmp_path, label=f'l{i}'),
+                            range(12)))
+    assert sorted(got) == list(range(2, 14))
+    lines = runlog.entries(tmp_path)
+    assert [x['number'] for x in lines] == list(range(1, 14))
+    assert {x['name'] for x in lines[1:]} == {'O/E site-to-flank mean'}
+    stored = json.loads((tmp_path / runlog.PROBLEMS_STORE).read_text())['calls']
+    assert [c['call'] for c in stored] == list(range(1, 14))

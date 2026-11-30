@@ -1,5 +1,5 @@
 """A dataset's nuclear chromosomes (registration `nuclear_chromosomes:`, else <references>/<assembly>/reference.yaml)
-reach the job as the field `nuclear_chromosomes` (REQUESTS-devset R5); a dataset without them keeps its job and key."""
+reach the job as the field `nuclear_chromosomes`; a dataset without them keeps its job and key."""
 import hashlib
 import json
 import types

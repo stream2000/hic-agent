@@ -84,8 +84,8 @@ def test_earlier_folder_is_reused_and_marked(lab):
     assert entry['reused'] and entry['reused_earlier_folder'] and entry['folder'] == str(moved)
 
 
-def _legacy(lab, facts):
-    folder = lab.work / 'jobs' / 'hic_to_cool' / 'm-legacy'
+def _unversioned(lab, facts):
+    folder = lab.work / 'jobs' / 'hic_to_cool' / 'm-unversioned'
     folder.mkdir(parents=True)
     (folder / 'job.json').write_text(json.dumps({'format': 1, 'measure': 'hic_to_cool', 'label': 'm',
                                                  'inputs': {'hic': str(lab.data)}, 'params': PARAMS,
@@ -95,8 +95,8 @@ def _legacy(lab, facts):
     return folder
 
 
-def test_legacy_folder_counts_as_version_1_only_when_the_output_is_the_same(lab):
-    folder = _legacy(lab, {'carried': {}, 'weight': {'max_iters': 200, 'cis_only': False}})
+def test_unversioned_folder_counts_as_version_1_only_when_the_output_is_the_same(lab):
+    folder = _unversioned(lab, {'carried': {}, 'weight': {'max_iters': 200, 'cis_only': False}})
     reused = convert(lab)
     assert reused.reused and reused.folder == folder and not lab.calls
 
@@ -106,8 +106,8 @@ def test_legacy_folder_counts_as_version_1_only_when_the_output_is_the_same(lab)
     {'carried': {}, 'weight': {'cis_only': False}},          # written before the current fallback rules
     {'carried': {}, 'weight': {'max_iters': None, 'cis_only': False}},
 ])
-def test_legacy_folder_with_another_output_is_not_reused(lab, facts):
-    _legacy(lab, facts)
+def test_unversioned_folder_with_another_output_is_not_reused(lab, facts):
+    _unversioned(lab, facts)
     assert not convert(lab).reused and len(lab.calls) == 1
 
 

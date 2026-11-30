@@ -1,6 +1,6 @@
 """The equal-depth values reach the full-depth rows also when a registry field (replicate) is set on some samples only:
 the full-depth rows carry it on those samples, the equal-depth rows read back from values.tsv carry it empty on the
-others (Q18 insulation_variance, 11-27: variance_equal_depth came out empty)."""
+others (insulation_variance: variance_equal_depth came out empty)."""
 from hicrun import api
 
 
@@ -23,7 +23,7 @@ def test_rows_of_other_settings_do_not_match():
 
 def test_columns_in_another_order():
     """A field set on one condition only (paired_control) sits before the settings in a row built in memory and
-    after them in a row read back from values.tsv (ge2021 boundary_comparison, 11-28: the paired condition's
+    after them in a row read back from values.tsv (boundary_comparison: the paired condition's
     variance_equal_depth came out empty)."""
     rows = [{'sample': 't', 'condition': 'T', 'unit': 't', 'paired_control': 'c', 'window_bp': '500000',
              'variance': '0.25'}]

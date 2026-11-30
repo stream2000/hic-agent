@@ -1,16 +1,16 @@
 ---
-title: "light 资产集怎样设计量"
+title: "资产集怎样设计量"
 status: current
-source: "assets/sets/light/MEASURE-DESIGN.md (git blob bb76e2b7b478)"
+source: "assets/MEASURE-DESIGN.md (git blob df6d2a79cfcd)"
 ---
 
-> 中文镜像，以英文原文 `assets/sets/light/MEASURE-DESIGN.md` 为准（git blob bb76e2b7b478，2026-11-29 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/MEASURE-DESIGN.md` 为准（git blob df6d2a79cfcd，2026-11-30 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
-# light 资产集怎样设计量
+# 资产集怎样设计量
 
-英文原文在资产库 `sets/light/MEASURE-DESIGN.md`（公开仓库不放中文，所以中文版放在实验室库）。文中的文件路径都相对于资产库的 `sets/light/`。
+英文原文是资产库根目录的 `MEASURE-DESIGN.md`。文中的文件路径都相对于资产库的根目录。
 
-这篇写给两类读者：准备给 light 资产集写一个量的人，和审一个量的人。他们想知道一个量为什么长成现在这个样子。这里不讲字段手册，字段和配方协议在资产库的 `sets/light/AUTHORING.md` 里。这里讲背后的道理。每条规则配一个 `sets/light` 里的真实例子，说明它为哪个目标服务、靠什么保证（或者没有保证），以及实测换来了什么。证据薄的地方会直说。
+这篇写给两类读者：准备给资产集写一个量的人，和审一个量的人。他们想知道一个量为什么长成现在这个样子。这里不讲字段手册，字段和配方协议在 [AUTHORING.md](AUTHORING.zh.md) 里。这里讲背后的道理。每条规则配一个资产集里的真实例子，说明它为哪个目标服务、靠什么保证（或者没有保证），以及实测换来了什么。证据薄的地方会直说。
 
 ## 1. 为什么要有量
 
@@ -38,7 +38,7 @@ source: "assets/sets/light/MEASURE-DESIGN.md (git blob bb76e2b7b478)"
 - **量的定义：`measures/*.yaml`。** 一个定义好的量。它写明输入、输出和参数，写明注意事项、出处和参考运行。这个 YAML 是这个量的含义唯一所在的地方：配方实现它，`hic describe` 把它打印成资产定义页；量的结果卡只点出它的名字。
 - **科学问题：verified query，`queries/*.yaml` + `.py`。** 一个查询针对一种请求，用普通 Python 把量组合起来，例如「两个条件之间 TAD 边界有什么不同」。它写出一份 `REPORT.md`，告诉读者该报告什么。
 - **方法说明，`methods/*.yaml`。** 一个跨多个量的决定，带着理由定一次。见 3.13 节。
-- **分析家族，`families.yaml`。** 一类分析的标准子问题。这样 agent 规划一道 TAD 题时能看到它的每一个部分，而不只是碰巧和自己用词对上的那一部分。见 3.14 节。
+- **分析关键词，`keywords.yaml`。** 资产集里有的几类分析；`hic list` 按它们把每个查询和量分组。这样 agent 规划一道 TAD 题时能看到这类分析的每一个资产，而不只是碰巧和自己用词对上的那一个。见 3.14 节。
 
 区分这几层的规矩是：**量保持通用，只把选择摆出来；查询是一个分析，可以拍板跑什么、以哪个读数为主。**
 
@@ -46,7 +46,7 @@ source: "assets/sets/light/MEASURE-DESIGN.md (git blob bb76e2b7b478)"
 
 - 它为每一步选同一个 bin 层（"nearest 40 kb among the layers every sample stores, the finer on a tie"）；
 - 它默认跑 TADCompare，因为那是领域里读边界变化类型的标准做法；
-- 它的结果回答块（result answer block），对每个子问题给出主要读数，以及结论一致的稳健性读数，限定条件写在它们旁边。
+- 它的结果回答块（result answer block），对每一段给出主要读数，以及结论一致的稳健性读数，限定条件写在它们旁边。
 
 查询可以拍板，是因为它只服务一种请求，它的选择也都带着出处，写在它自己的页面上。
 
@@ -66,7 +66,7 @@ weight:
     NONE: 'the stored pixel values as they are: for a map whose stored values the authors already normalized ...'
 ```
 
-只有在含义不同的量里，才另写自己的说明。字段名也按这条规矩定。查询已经有一个 `answers` 字段，是一串示例问题，供 `find` 匹配用。所以「这个资产回答哪个科学问题」这句话的字段叫 `question`，而不是再来一个 `answers`。几个 domain caller 是各自独立的量（`insulation_track`、`dihmm_domains`、`arrowhead_domains`），因为它们的调用结果不能互换。边界比较把另一个 caller 的结果当作输入，单独打印成一行。
+只有在含义不同的量里，才另写自己的说明。字段名也按这条规矩定。查询已经有一个 `answers` 字段，是一串示例问题，印在它的完整页上。所以「这个资产回答哪个科学问题」这句话的字段叫 `question`，而不是再来一个 `answers`。几个 domain caller 是各自独立的量（`insulation_track`、`dihmm_domains`、`arrowhead_domains`），因为它们的调用结果不能互换。边界比较把另一个 caller 的结果当作输入，单独打印成一行。
 
 **服务的目标。** 可复现和复用。一个词只有一个意思时，标着这个词的结果才能和另一个同样标签的结果比较。agent 学一次名字就够了。
 
@@ -121,11 +121,11 @@ inputs_at: {tracks: {window: {param: window, grid: resolution}}}   # tracks give
 
 **怎么保证。** `checks/check_param_guidance.py` 会在三种情况下报错：参数没有级别；某个可接受的取值没有说明；出现未知字段（YAML 里一个没加引号的逗号就可能把出处截断）。出处本身是不是真出处，靠审查，检查脚本不管。
 
-### 3.4 参考实现就是标准工具，并与 golden 比对
+### 3.4 参考实现就是标准工具，并与直接运行的结果比对
 
-**规则。** 配方在一个登记过的镜像里，调用标准工具或实验室发表过的脚本。每个新增或改动过的量，都要和直接用那个工具算出的参考结果比对。参考结果存下命令、镜像 digest、输入哈希、参数和输出哈希。量在 `golden:` 下指明它。
+**规则。** 配方在一个登记过的镜像里，调用标准工具或实验室发表过的脚本。每个新增或改动过的量，都要和直接用那个工具算出的参考结果比对。参考结果存下命令、镜像 digest、输入哈希、参数和输出哈希。它由维护者放在资产集之外，量在 `reference:` 下写明对照的工具和版本。
 
-**例子。** 大多数量在 `custardpy-3.6.1` 里调用 cooltools 或 cooler，TADCompare 在它自己的 Bioconductor 镜像里跑。最有启发的是 3.13 节的「保持基因组位置的置换检验」。领域里做这件事的工具是 regioneR，但每次请求都调 regioneR 太慢：5 × 1,000 次抽样，每个用例要 650–1,820 秒，而整个配方只要 5–7 秒。所以置换用 Python 写，regioneR（`circularRandomizeRegions`，在它自己的镜像里跑）作 golden：
+**例子。** 大多数量在 `custardpy-3.6.1` 里调用 cooltools 或 cooler，TADCompare 在它自己的 Bioconductor 镜像里跑。最有启发的是 3.13 节的「保持基因组位置的置换检验」。领域里做这件事的工具是 regioneR，但每次请求都调 regioneR 太慢：5 × 1,000 次抽样，每个用例要 650–1,820 秒，而整个配方只要 5–7 秒。所以置换用 Python 写，regioneR（`circularRandomizeRegions`，在它自己的镜像里跑）作参考：
 
 - 观测效应一致到 1e-9；
 - 每个蒙特卡洛数字都在抽样误差之内一致。
@@ -134,11 +134,11 @@ TADCompare 的并行配方和直接运行 TADCompare 1.20.0 的结果比对过�
 
 **服务的目标。** 按领域标准是对的，也通用：任何人都能用标准工具把参考重跑一遍。
 
-**怎么保证。** 只保证了一部分。75 个量里有 71 个指明了 golden。golden 运行在实验室一侧。hicrun 不读 `golden:`，也没有任何东西在每次改动时自动重跑它们。`checks/run.sh` 在登记镜像里跑的是配方逻辑的小型夹具检查，那不是和参考结果的比对。
+**怎么保证。** 只保证了一部分。75 个量里有 46 个在 `reference:` 里写明了对照过的工具。参考运行由维护者放在资产集之外。hicrun 不读 `reference:`，也没有任何东西在每次改动时自动重跑它们。`checks/run.sh` 在登记镜像里跑的是配方逻辑的小型夹具检查，那不是和参考结果的比对。
 
 ### 3.5 一种分析，几种工具
 
-**规则。** 几个工具算同一个量、在容差内一致时，资产集只保留一个量，工具作为选项。不一致时，看领域怎么说。如果这些工具可以互换，就用常用的那个作默认，其他的作选项。如果它们可能给出不同结论、而数据定不了哪个对，就把两种读数并排给（`readings:`），或者登记成两个量、由 `hic find` 一起列出。
+**规则。** 几个工具算同一个量、在容差内一致时，资产集只保留一个量，工具作为选项。不一致时，看领域怎么说。如果这些工具可以互换，就用常用的那个作默认，其他的作选项。如果它们可能给出不同结论、而数据定不了哪个对，就把两种读数并排给（`readings:`），或者登记成两个量、各自的 `not_for` 点名对方。
 
 **例子。** 从 insulation track 上叫边界，有 cooltools 的规则和 Crane 原文的规则。两者是一个量，用 `threshold` 选项区分：
 
@@ -178,19 +178,13 @@ domain caller 是另一回事。insulation 和 DI-HMM 的分歧会改变结论�
 
 **规则。** 只要一项已发表分析做过某个选择，量就不能把它锁死，除非那个选择确实是错的。锁死它会让很多真实分析做不了。允许不等于随便：换一种做法，要给出它适合这个问题的理由，以及结论不依赖于它的证据；结论依赖于它时，把两种读数一起给。更新的、本身有论文的标准方法，如果能得到相同或更科学的结论，可以作默认。老方法保留为选项，写明区别。
 
-**例子。** 上面的 `threshold: crane_delta` 就是原论文的规则，作为选项保留，连同它锁定的常数（`crane_flank_bp: 100000`，`crane_min_strength: 0.1`，"only with threshold crane_delta"）。相对旧库默认值的每一处改动，都连同理由记在 `migrated_from` 里：
+**例子。** 上面的 `threshold: crane_delta` 就是原论文的规则，作为选项保留，连同它锁定的常数（`crane_flank_bp: 100000`，`crane_min_strength: 0.1`，"only with threshold crane_delta"）。默认窗口是 bin 网格上的 500 kb，取自论文（Crane et al. 2015 Methods；cworld matrix2insulation --is 500000），200 kb 留作备选，带它的说明。
 
-```yaml
-migrated_from:
-  changes:
-    - 'window default 500 kb on the bin grid (Crane et al. 2015 Methods; cworld matrix2insulation --is 500000), was the tracks'' window (insulation_track default 200 kb, the old primary window); 200 kb stays an alternative. ...'
-```
-
-旧默认值是底线。要改它，需要以下三者之一：一条记录在案的决定；默认值自己的出处证明它错了；或者证据表明它会误导人（AUTHORING 的 "Migrating an old measure" 一节）。
+默认值要有出处。要改它，需要以下三者之一：一个出处；默认值自己的出处证明它错了；或者证据表明它会误导人。
 
 **服务的目标。** 正确，但不搞虚假的严谨：真实分析仍然做得了，每一处偏离都看得见。
 
-**怎么保证。** 靠审查和 golden 比对。75 个量里有 68 个带 `migrated_from` 记录。
+**怎么保证。** 靠审查和与标准工具的比对。
 
 ### 3.8 主读数旁边放等深度和 held-out 读数，以及 `robust` 这一行
 
@@ -218,7 +212,7 @@ robust: 'the held-out check (only_*_heldout_minus_*_vs_matched, heldout.tsv): a 
 - **有数字支撑。** 例如，在每个条件只有一张图的稀疏数据上，运行记录发现，用这张图自己的特征向量读出的 saddle 强度明显高于 held-out 强度（在最稀疏的图上约为两倍）。`compartment_split_half` 正是因此而建。
 - **说得通，但没测过。** `decay_slope` 的 "it barely moves with depth" 讲得通，但资产集里没有记录过这项测量。
 
-请把 `robust` 一行当作作者的主张来读。有数字时，把数字补上。决策试点（11-28）以来，量也可以用结构化的 `readings:` 块（3.15）说同样的话，运行时会带上这次调用的数值把它印出来；各族改过之后，量用 `readings:` 取代 `robust`（先是试点的量，11-29 是 contact_maps 和类聚集）；`robust` 只留到这个量所在的族改完。
+请把 `robust` 一行当作作者的主张来读。有数字时，把数字补上。量也可以用结构化的 `readings:` 块（3.15）说同样的话，运行时会带上这次调用的数值把它印出来；各类分析改过之后，量用 `readings:` 取代 `robust`；`robust` 只留到这个量所在的那类分析改完。
 
 ### 3.9 设计事实要打印出来，不靠假定
 
@@ -246,7 +240,7 @@ p_counts:
 
 **服务的目标。** 可复现：每次运行读到的是同一条提醒。少写自己的代码：看到了稳健读数的 agent，就不会再自己造一个。
 
-**怎么保证。** `hic describe` 打印这些字段；运行时写运行日志条目（`hicrun.runlog`）。`find` 的长度有检查（见 3.14）。
+**怎么保证。** `hic describe` 打印这些字段；运行时写运行日志条目（`hicrun.runlog`）。
 
 ### 3.11 按内容做键的作业缓存
 
@@ -310,24 +304,25 @@ report: >-
 
 **服务的目标。** 少写自己的代码，可复现，少疑惑。消除那种让每次运行都自己写检验的疑惑，本身就是目标。
 
-**怎么保证。** `hic describe <note>` 列出哪些量采用了它。`find` 按说明的名字、标题和用户说法找到它，分数相同时排在量的后面，这样说明不会把量挤掉。说明里的数字和 regioneR 比对过（见 3.4）。
+**怎么保证。** `hic describe <note>` 列出哪些量采用了它。`hic list` 把说明列在最后一组，排在量的后面。说明里的数字和 regioneR 比对过（见 3.4）。
 
-### 3.14 家族、`question` 和 `not_for`：让 agent 找到分析的每个部分
+### 3.14 关键词、`question` 和 `not_for`：让 agent 找到分析的每个部分
 
-**规则。** 一个分析问题通常有好几个部分。`families.yaml` 按规划顺序列出一类分析的标准子问题，并给出这种拆分的出处。每个资产用 `family` 和 `aspect` 给自己定位，再写一句 `question`（它回答什么，和相邻资产有什么区别）和一句 `not_for`（离它最近、但它不回答的问题，以及哪个资产回答）。`hic find` 会在结果后面附上结果所属家族的表格。这样，即使 agent 的用词没提到某个部分，这个部分也会连同它的那句话一起被列出来。
+**规则。** 一个分析问题通常有好几个部分。agent 分三步找资产，没有搜索也没有排名。`hic list` 打印每个查询和量，每个一行（`name: title`），按 `keywords.yaml` 的分析关键词分组；一个资产写一到两个关键词（`keywords: [main, second]`），两组都列。`hic describe a b c` 对每个候选打印一句 `question`（它回答什么，和相邻资产有什么区别）和一句 `not_for`（离它最近、但它不回答的问题，以及哪个资产回答；相邻的标准分析没有资产时，写明库里没有并给出登记镜像里的工具），查询还给出它的步骤。`hic describe <name> --detail` 给出选定资产的定义页其余部分，简表给过的不再印：参数、决策、读数、局限、调用。会改变「选哪个资产」的分叉写在 `not_for` 里；同一个作业里的分叉（并排读数、参数上的决策）留在完整页上。
 
 **例子。**
 
 ```yaml
-family: domains_and_boundaries
-aspect: sharing
+keywords: [domains_and_boundaries]
 question: 'How many reproducible (replicate-consensus) boundaries are shared between conditions and how many are specific to one, in both directions.'
 not_for: 'How a boundary changed (shift, merge, split, strength): tadcompare_boundary_classes; whether insulation weakened: boundary_insulation_change.'
 ```
 
+**为什么。** 资产集以前用的是分析族：`hic find` 按词重合度给资产排序，再附上一个族的子问题表（第 5 节「找到需要的资产」）。一次召回试点发现两种漏召回：资产列出来了但区分它的那句话被截断；或者它排在第 8 名以后（54/140）。在 6 次真跑里，族表只让 4/52 个资产首次露面，一次 find 页面 9–11 KB，`forks:` 一行被截成半句。有一个 agent 在一次工具调用里看了 5 个候选（40.8 KB），客户端把输出截断了。全量清单没有排名也不截断，简表让 agent 一次读一批候选；各族的指引大多已经在资产的 `not_for` 里（其余的挪了进去）。
+
 **服务的目标。** 通过完整来保证正确：agent 规划每个被问到的部分，漏掉哪一部分就说明为什么。
 
-**怎么保证。** `checks/check_families.py` 要求每个已定位的资产四个字段齐全。每行最多 220 个字符。一个家族子问题的 `find` 页面最多 12,000 个字符（约 3,000 token），大多数 agent 的检索调用把输出上限设在这个量级左右。目前定位了两个家族，共 29 个资产。
+**怎么保证。** `checks/check_keywords.py` 要求每个查询和量有一到两个表里的关键词、一句 `question` 和一句 `not_for`，每个关键词至少有一个资产，查询的 `steps:` 写到了它的代码调用的每个量。
 
 ### 3.15 量里的决策：定下的、按数据规则定的、并排读的
 
@@ -341,6 +336,20 @@ not_for: 'How a boundary changed (shift, merge, split, strength): tadcompare_bou
 
 **怎么保证。** `checks/check_decision_fields.py` 检查字段的形状，以及它们指向的列、输入和值都已声明；规则的 `needs` 必须是输入或参照。改了的默认值和别的改动一样走 3.4：用标准工具算出参考，用到这个量的题改前改后比一次。agent 读不读、用不用这些部分，在真跑里量，不靠假定。
 
+### 3.16 会让读数翻转的选择，在同一次调用里按它的每个取值都读一遍
+
+**规则。** 量里某个选择（一个宽度、一个距离范围、一个分母、一种刻度）能让一个变化翻号，或让「哪个变化最大」换人时，调用就在这个选择的几个取值上都读这个量，而不是用一句话固定一个取值。同一件事的两种算法并排给出（`beside`，3.15）；沿一个选择的各个取值读的同一个读数是 `across` 读数：一张表，每个取值一行，和主读数所用的取值比。默认值仍放在文献定的地方，其余取值和它一起印出；让读数翻转的取值是一条 `depends on choice` 问题，列出每个取值的数字。问题需要、量里却没设的选择，是那个参数 Choices 一行上的决策，不是分叉。
+
+**例子。** `object_change` 把每个对象的变化在两种刻度上都写出来（`change_difference`、`change_log2_ratio`；`change_scale` 写明 `change` 用的是哪一种），`feature_association` 在主读数旁边读另一种刻度（`spearman_other_scale`）：比值会把起点低的对象排得比差值更靠前。`site_track_profile` 在给定的侧翼、以及它的一半、四分之一和八分之一处，读相对自身侧翼的变化（`contrast_by_flank.tsv`，沿 `flank`），因为从位点向外扩散的变化也会挪动近处的侧翼。`site_stripe_profile` 按距离的每个十倍段读条纹的幅度（`bands.tsv`，沿 `band`），汇总里有最远段比最近段（`far_near_*`）。`compartment_strength` 和 `compartment_split_half` 在每个角落宽度（每边 0.1 到 0.5，加上调用的 `corner_fraction`）、以及每个十倍距离段的 cis 接触上读同一个鞍图，旁边是全部距离；默认值（0.2、全部距离）不变。`library_batches` 的主读数是 cis 比例，旁边并排着同一个问题的两个分母：`long_cis_share`（相距至少 `long_range_bp` 的接触占 cis 接触的份额）和 `long_cis_fraction`（同样的接触占全部接触的份额，即 Juicer 和 4DN 质控里的长程百分比）；`far_cis.tsv` 从每个下限起读这两个数。trans 接触减少时，占全部接触的份额会上升，而占 cis 接触的份额可能下降。`decay_slope` 在调用的第一个区间旁边，写出 10 kb 到 10 Mb 每个十倍段和半个十倍段上的合并斜率（`slope_by_range.tsv`）：一条直线平均掉的、区间内部的变化在那里看得到。
+
+在 loop 和位点对上叠加的 pileup，对同一组中心像素给出两种读数：`center_oe`（除以每张图自己在这个距离上的期望值，所以接触衰减的变化被除掉）和 `scaled_contacts`（平衡后的接触，每张图都缩放到同一个平衡 cis 接触总数 `scaled_total`，所以衰减的变化留在里面）。衰减变了时两者可能异号；两个都印出来，哪个是主读数由各个量的 `readings:` 按它的问题写明。这些量声明了 `pools:`，所以分辨率问题会说明一个值平均了多少个窗口。检出数是零也是一个值：caller 输出为空时，`loop_calls` 的 `n_loops` 是 0，长度读数为空，并有一条有效性问题说明零个意味着什么。
+
+**为什么。** 在记录过的分析里，有几个这样的选择让结论在各次运行之间变了：变化的刻度、侧翼宽度、距离段、角落宽度、分母。用一句话叫 agent 选一个，每次运行就各选各的，而调用里看不出另一个取值会说什么。在同一个作业里按每个取值读，代价很小（像素只读一遍），agent 看得到读数在哪里翻转，在每个取值上都成立的结论也会说出来。
+
+**服务的目标。** 正确，而且不藏默认值；可复现：每次运行看到的是同一组取值。
+
+**怎么保证。** 运行时拒收格式不对的 `across:`（它的表、它的 `by` 列、`param:` 和 `at:` 二选一）；`checks/check_decision_fields.py` 检查这些字段指向已声明的列。compare 在每个取值上跑它的设计（最多十二个），点出对比在哪些取值上翻转。agent 用不用这几行，在真跑里量。
+
 ## 4. 从头到尾拆一个量：`expression_by_compartment`
 
 这个量篇幅不大，却用到了大部分规则。它问的是：A compartment 里的基因，表达量（或任何每基因的值）是否高于 B compartment 里的基因。
@@ -349,8 +358,7 @@ not_for: 'How a boundary changed (shift, merge, split, strength): tadcompare_bou
 
 ```yaml
 name: expression_by_compartment
-family: object_association
-aspect: by_class
+keywords: [object_association, compartments]
 question: 'Whether genes in A bins have higher expression (or any per-gene value) than genes in B bins, per sample, with a position-preserving null beside the usual test.'
 not_for: 'Expression change where bins switch: expression_change_by_compartment_switch; signals that are not per gene: signal_by_class.'
 ```
@@ -387,7 +395,7 @@ n_blocks: 'arms (or chromosomes) holding genes of the two classes'
 - `permutation` 和 `bootstrap_blocks` 是带出处的 convention（regioneR、GSC），`none` 和 `chrom` 是备选，各有一句说明；
 - `permutations` 和 `seed` 写明 "library:" 和理由。
 
-**局限、出处、历史、参考。** `limits` 写明这个数字不测什么：非空间性的相关（比如分布在多条染色体上的基因家族）仍留在 p_perm 里；分块少时区间粗糙；基因只按 TSS 定位。`migrated_from` 记录了分类和检验沿用旧库。它也记录了为什么加上置换和分块区间："in recorded analyses every run built its own spatial test on this table, each a different one"。`golden:` 指向基因 compartment 的参考和 regioneR 的参考。
+**局限、出处、历史、参考。** `limits` 写明这个数字不测什么：非空间性的相关（比如分布在多条染色体上的基因家族）仍留在 p_perm 里；分块少时区间粗糙；基因只按 TSS 定位。加上置换和分块区间，是因为在记录过的分析里，每次运行都在这张表上自己搭一个空间检验，各不相同。`reference:` 写明它对照过的 cooltools 和 regioneR 运行。
 
 **成本。** `cost: {cores: 1, minutes_per_sample_100kb: 0.3}`。实际一次调用含 1,000 次抽样，用 5–7 秒。
 
@@ -422,13 +430,13 @@ n_blocks: 'arms (or chromosomes) holding genes of the two classes'
 
 **找到需要的资产。** 我们在四道题上回放了 agent 自己写过的 77 条 `find` 文本，对照 79 个「某次运行需要某个资产」的情形。这里的资产，是判分人点名的，或者同题其他运行用过的。资产那句有区分度的话，在家族改动之前有 37/79 次送到了 agent 面前，改动之后是 77/79。这是对记录文本的回放，不是新的运行。在随后的运行里，有一道题 agent 用了 87 条命令，上一次是 136 条。这只是一次运行。
 
-**库包下读数时的可复现性。** 库把整个读数（连同零分布）都包下来的地方，各次运行完全一致：每次运行都是同一个作业哈希，或者判出的可复现性 5 分（满分 5），而 coding agent 是 1 分。更早有一批配对比较，用的是上一代引擎对 coding agent，三道题、每题三次。引擎在各次运行之间、各台机器之间完全一致。coding agent 在 9 次运行里有 3 次用了审稿人会拒绝的方法，或者下了超出证据的结论，而且一次都没有自己指出来。两边都把每个大效应答对了。light 资产集最新的这些改动，还没有配对比较。
+**库包下读数时的可复现性。** 库把整个读数（连同零分布）都包下来的地方，各次运行完全一致：每次运行都是同一个作业哈希，或者判出的可复现性 5 分（满分 5），而 coding agent 是 1 分。更早有一批配对比较，用的是运行时的较早版本对 coding agent，三道题、每题三次。引擎在各次运行之间、各台机器之间完全一致。coding agent 在 9 次运行里有 3 次用了审稿人会拒绝的方法，或者下了超出证据的结论，而且一次都没有自己指出来。两边都把每个大效应答对了。资产集最新的这些改动，还没有配对比较。
 
 ## 6. 代价和未解决的问题
 
 **运行时间。** 置换给大多数调用增加几秒钟。`signal_by_class` 每个检验行多约 2 秒（18 × 5 的表从 1 分钟变成 4 分钟）。`site_track_profile` 在 9 万个位点上多约 2.7 分钟。两者都写在各自的 `cost` 里。边界查询冷启动实测 36–49 分钟，取决于图的数量和机器，大部分时间花在 TADCompare、DI-HMM 和等深度抽样上。热启动重跑很快，但一个分析的第一次调用要付全部成本。
 
-**页面变长。** 加上家族表格后，`find` 页面的中位长度从约 3,400 字符增加到约 8,400，最长约 11,500。这仍在检查脚本规定的 12,000 字符以内，但阅读量是原来的三倍。每把一个读数提到首屏，首屏就长一点。
+**页面变长。** 加上家族表格后，`find` 页面的中位长度从约 3,400 字符增加到约 8,400，最长约 11,500，阅读量是原来的三倍；后来由三步检索（3.14）取代。每把一个读数提到首屏，首屏就长一点。
 
 **进首屏的读数有选择偏差。** 读数被提到首屏，是因为开发题需要它们。这有风险：资产集可能慢慢把页面拟合到评测题上。我们坚持的规矩是，一个读数只有同时满足下面四条，才能进首屏：
 
@@ -451,19 +459,19 @@ n_blocks: 'arms (or chromosomes) holding genes of the two classes'
 
 **`robust` 一行是强弱不一的主张**（见 3.8）。没有审计说明哪些带着数字。
 
-**golden 参考不会自动重跑。** 量改动时，由作者自己重跑。
+**参考运行不会自动重跑。** 量改动时，由作者自己重跑。
 
 ## 7. 新增一个量：简短清单
 
-这里的每一项在 `sets/light/AUTHORING.md` 里都有详细规定。这份清单只是思考的顺序。
+这里的每一项在 [AUTHORING.md](AUTHORING.zh.md) 里都有详细规定。这份清单只是思考的顺序。
 
-1. **先查。** 用 `hic find` 和 `hic catalog`。扩展一个已经在做这种分析的量，好过新加一个邻居。
+1. **先查。** 用 `hic list` 和 `hic describe`。扩展一个已经在做这种分析的量，好过新加一个邻居。
 2. **它是一个量吗？** 换了算法或深度规则，就是另一个量。另一个在容差内一致的工具，是一个选项。
-3. **在登记过的镜像里调用标准工具。** 直接用这个工具算出参考，存下来，在 `golden:` 下指明。
+3. **在登记过的镜像里调用标准工具。** 直接用这个工具算出参考，交给维护者存下来，在 `reference:` 下写明工具和版本。
 4. **每个参数都给级别、出处和默认值**，每个其他取值都配一句话。含义共通的地方用 `parameters.yaml` 的文字。没有外部出处时，写 "library:" 和理由。
 5. **自己掌握输入的设置。** 用 `resolution` 默认值、`inputs_at`，以及带出处的 `depth_sensitive`。
 6. **把设计事实打印出来。** 凡是不在单位上算的 p，都声明 `p_counts`。不用判定词。比较交给 `compare`。
 7. **首屏最后写**：`says`，最多两条 `read_first`，你能为之辩护的 `readings:`（或老的 `robust` 一行），关键参数上的 `decision:`；适用某份方法说明时，加上 `methods:`。
-8. **给它定位**：`family`、`aspect`、`question`、`not_for`。如果它的家族还没人整理，就先不定位。
-9. **写明 `cost`**。改了旧默认值时，把历史记进 `migrated_from`。
+8. **给它定位**：`keywords`、`question`、`not_for`。
+9. **写明 `cost`**，改了哪个默认值都给出它的出处。
 10. **跑 `checks/run.sh`。** 资产集里不放数据集名、题号、实验室路径和已发表的结论。

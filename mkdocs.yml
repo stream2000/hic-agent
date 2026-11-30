@@ -4,17 +4,4 @@ use_directory_urls: false
 nav:
   - Home: index.md
   - Testing: TESTING.md
-  - Evaluation:
-      - What evaluation must read out: evaluation/index.md
-      - Scoring (read first): evaluation/scoring.md
-      - Paired design: evaluation/paired-design.md
-      - Metrics: evaluation/metrics.md
-      - Reference answers and tolerances: evaluation/gold-and-tolerance.md
-      - Judging: evaluation/judging.md
-      - Run environment and isolation: evaluation/environment-and-isolation.md
-      - Short trap questions: evaluation/trap-questions.md
-      - Long chains: evaluation/long-chains.md
-      - Verify questions: evaluation/verify-questions.md
-      - Checklist: evaluation/checklist.md
-      - Known limitations: evaluation/limitations.md
-      - Open questions: evaluation/open-questions.md
+  - Evaluation: evaluation.md

@@ -1,10 +1,10 @@
 ---
 title: "运行时配置"
 status: current
-source: "CONFIG.md (git blob a968c06bd3f2)"
+source: "CONFIG.md (git blob d5868a260bac)"
 ---
 
-> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob a968c06bd3f2，2026-11-28 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob d5868a260bac，2026-11-30 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 运行时配置
 
@@ -12,7 +12,7 @@ hicrun（`src/hicrun/config.py`）的设置先取自环境变量，再取自一�
 
 | YAML key | 环境变量 | 默认值或用途 |
 | --- | --- | --- |
-| assets | HICRUN_ASSETS | 轻量资产集：`measures/`、`queries/`、`recipes/`、`images.yaml`。默认是本检出的 `assets/sets/light`。 |
+| assets | HICRUN_ASSETS | 资产集：`measures/`、`queries/`、`recipes/`、`images.yaml`。默认是本检出的 `assets/`（资产子模块）。 |
 | references | HICRUN_REFERENCES | 参考根目录：`<assembly>/gc.<bin>.parquet`、`<assembly>/arms.tsv`。默认 `~/.local/share/hicagent/references`。 |
 | images | HICRUN_IMAGES | 存放 `images.yaml` 指名的 SIF 文件的文件夹。默认 `~/.local/share/hicagent/images`。 |
 | registry | HICRUN_REGISTRY | 一个存放数据集登记（`<name>.yaml`）的文件夹，或用 `:` 隔开的多个文件夹或文件（YAML 里写成列表）。怎么写一份：`data/registry/FIELDS.md`。 |

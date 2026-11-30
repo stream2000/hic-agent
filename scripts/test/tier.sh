@@ -3,8 +3,8 @@
 #
 #   scripts/test/tier.sh core|all [paths ...] [pytest options]
 #
-#   core   tests_light: the light runtime (hicrun), synthetic data only. Blocks every commit. `all` is the same tier.
-#          The light asset set's own checks run separately: sets/light/checks/run.sh in the assets repository.
+#   core   tests/: the runtime (hicrun), synthetic data only. Blocks every commit. `all` is the same tier.
+#          The asset set's own checks run separately: checks/run.sh in the assets repository.
 #   Paths given: only they run; a path that does not exist stops the run (exit 2) before anything else.
 #
 # What it does, in order:
@@ -19,10 +19,11 @@
 set -uo pipefail
 tier=${1:-}; shift || true
 case "$tier" in
-    core|all) dirs=(tests_light) ;;          # the light runtime (hicrun)
+    core|all) dirs=(tests) ;;                # the runtime (hicrun)
     *) echo "usage: $0 core|all [paths ...] [pytest options]" >&2; exit 2 ;;
 esac
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+[[ -d "$src/eval/tests" ]] && dirs+=(eval/tests)   # the evaluation questions' own test, where eval/ is present
 host=$(hostname -s)
 if [[ -z "${CONDA_PREFIX:-}" || ! -x "$CONDA_PREFIX/bin/python" ]]; then
     echo 'Activate the HiCAgent Conda environment before running tests.' >&2

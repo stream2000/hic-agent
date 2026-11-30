@@ -20,7 +20,7 @@ from pathlib import Path
 from hicrun import catalog, config, ledger, result as rs, runlog
 from hicrun.describe import param_entry
 from hicrun.data import Dataset, Sample, dataset as load_dataset
-from hicrun.run import JobResult, run_job, run_many
+from hicrun.run import JobResult, PlanOnly, run_job, run_many
 
 CARD_ROWS = 40
 
@@ -117,6 +117,13 @@ class MeasureResult:
     def card(self):
         return (self.folder / 'CARD.md').read_text()
 
+    def evidence(self, row, column=None):
+        """(apart, text) of one row of values() for a reading of this measure (the main reading, or the reading of
+        `column`): whether this call's own spread sets its value apart from 0, the same evidence the result file
+        reads (block evidence of a declared test first; an exact test is a description). A query reads its steps'
+        rows with it, so its answer and the steps' results judge a count alike."""
+        return rs.row_evidence(self.record, row, list(self.jobs.values()), column)
+
     @property
     def result_path(self):
         return self.folder / 'RESULT.md'
@@ -187,9 +194,19 @@ def _unit_line(samples, units='registry'):
             "replicate libraries into one unit, units=<registry field> takes the unit from a field.")
 
 
+def _unregistered_units_text(line):
+    """The text of compare's units problem, from the unit line: said plainly that no unit is registered and that the
+    libraries are counted as units (a run read an earlier wording as the registry having checked the libraries)."""
+    m = re.match(r'Units: no biological unit is registered for (.*), so each library counts as one unit', line)
+    if not m:
+        return line.replace('Units: ', '', 1).split('. If they')[0] + '.'
+    return (f'No unit is registered for {m.group(1)}: libraries are counted as units, so n is the number of libraries; '
+            'the registry does not say whether they are independent biological replicates.')
+
+
 def _finest_shared(record, samples):
-    """`resolution: finest`: the finest layer every chosen sample has, at or above the parameter's `finest.min` (the
-    old library read loops, stripes and region counts at the finest shared layer)."""
+    """`resolution: finest`: the finest layer every chosen sample has, at or above the parameter's `finest.min` (loops,
+    stripes and region counts are read at the finest shared layer)."""
     if not samples:
         raise MeasureError(f'{record["name"]}: resolution finest needs the samples; give samples= or resolution=')
     shared = set.intersection(*[set(s.resolutions()) for s in samples])
@@ -324,7 +341,7 @@ def _write_card(result, rows):
     cautions, robust reading, sources, limits) is on the asset definition page, so the card names it in one line."""
     r = result.record
     lines = [f'# {r.get("title", result.name)} ({result.name}): {result.status}', '',
-             f'Definition: `hic describe {result.name}`; the result file for the agent: {result.result_path}', '']
+             f'Definition: `hic describe {result.name} --detail`; the result file for the agent: {result.result_path}', '']
     if result.problems:
         lines += ['## Problems', *rs.problem_lines(result.problems, pointers=False), '']
     if result.choices:
@@ -340,7 +357,7 @@ def _write_card(result, rows):
     lines += [x for x in result.card_lines if x]
     lines.append('')
     if result.errors:
-        lines += ['## Failed jobs', *[f'- {e.splitlines()[0]} {e.splitlines()[-1]}' for e in result.errors], '']
+        lines += ['## Failed jobs', *[f'- {e.splitlines()[0]}' for e in result.errors], '']    # the first line has the reason
     if rows:
         cols = list(rows[0].keys())
         for row in rows[1:]:
@@ -568,13 +585,20 @@ def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='
     with runlog.call() as top:
         try:
             result = _measure(name, ds, samples, cores_per_job, label, units, depth_draws, _draw, _beside, **given)
+        except PlanOnly as stop:
+            if top:
+                runlog.planned('measure', name, stop, label=label, call={
+                    'dataset': getattr(ds, 'name', ds),
+                    'samples': [getattr(s, 'name', s) for s in samples] if samples is not None else None,
+                    'units': units, 'depth_draws': depth_draws, 'cores_per_job': cores_per_job, 'given': given})
+            raise
         except Exception as exc:
             if top:
                 runlog.failed('measure', name, exc, label=label)
             raise
         if top:
             result.entry = runlog.write('measure', name, result.status, result.result_path, label=label,
-                                         problems=result.problems)
+                                         problems=result.problems, choices=result.choices)
             runlog.show(result.text)
         return result
 
@@ -669,6 +693,13 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
         uris, conv_notes, conv_problems = _map_uris(ds, sample_objs, params['resolution'], draw=_draw,
                                                     carried=_carried_weight(name, record, params))
         notes += conv_notes
+        if not _reads_trans(record):
+            # cis-only weights change no reading of a measure that reads cis contacts only: a Choices line (C11)
+            for p in [p for p in conv_problems if p['object'] == 'genome-wide balancing']:
+                conv_problems.remove(p)
+                run_choices.append({'param': 'weights', 'value': 'cis-only', 'how': 'hicrun', 'default': None,
+                                    'text': f'weights: cis-only ICE for {", ".join(p["items"])} (genome-wide ICE did '
+                                            'not converge); cis readings unaffected'})
         problems += conv_problems
         sample_objs = [s for s in sample_objs if s.name in uris]
         if _draw is None:
@@ -699,8 +730,8 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
         beside, registered = registered, {}
         roles = sorted({k[len('registered_'):] for v in beside.values() for k in v})
         notes.append(f'{name}: the equal-depth branch computes its own {", ".join(roles)} reading on the drawn maps, '
-                     'so the full-depth reading is computed the same way (one method at both depths; the old '
-                     'template: the equal-depth reading uses the same caller as the full-depth reading); the '
+                     'so the full-depth reading is computed the same way (one method at both depths: the equal-depth '
+                     'reading uses the same caller as the full-depth reading); the '
                      f'registered {", ".join(roles)} files are read beside it as a reading of their own')
     if branch_ahead and own_hic:
         notes.append(f'{name}: the equal-depth branch reads the drawn maps, so the full-depth reading reads the maps they '
@@ -809,7 +840,7 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
             if attempts and not any(a.get('converged') and a.get('usable') for a in attempts):
                 problems.append(rs.problem(
                     'balance', 'balancing', f'{job.label}: ICE did not converge after recovery ({rec.get("reason")}; '
-                    f'{len(attempts)} attempts).', 'balanced values of this map may be off',
+                    f'{len(attempts)} attempts)' + _chroms_named(rec) + '.', 'balanced values of this map may be off',
                     'leave the chromosomes out with chroms=, or read another resolution=', items=[job.label]))
     depth = {}
     for s, job in zip(sample_objs if depth_jobs else [], depth_results):
@@ -931,6 +962,91 @@ def _depth_status(depth, resolution, names):
     return finer, ratio
 
 
+RULE_SHARE = 0.8          # Rao et al. 2014: >= 80 % of bins holding >= 1,000 contacts
+
+
+def _below_rule(row, resolution):
+    """(size examined, share of its bins with enough contacts) of a map whose map resolution is not known because no
+    stored size it was examined at passes the rule (map_depth: map_resolution_bp empty, the share at the coarsest size
+    examined under 80 %), when the read layer is at most that size: the layer is then finer than the map resolution
+    too (four human maps said 'not known' while each held 70-79 % at 40 kb). None otherwise."""
+    size, share = row.get('finest_examined_bp'), row.get('fraction_enough_at_finest_examined')
+    if not (_is_number(size) and _is_number(share) and _is_number(resolution)):
+        return None
+    size, share = float(size), float(share)
+    if share == share and share < RULE_SHARE and float(resolution) <= size:
+        return size, share
+    return None
+
+
+def _resolution_problem(depth, finer, resolution, ds_name, equal=None, pooled=None):
+    """The resolution problem of a call whose read layer is finer than some maps' map resolution (`_depth_status`):
+    each such map with its resolution, the coarsest first; a map with no stored size that passes the rule, examined at
+    a size at least the read layer, is finer too, said with the share of its bins at that size (`_below_rule`); a map
+    whose resolution is otherwise not known said so apart, not counted as finer; the action names the coarsest
+    resolution that reads every map within it. `equal`: (depth, finer) of the maps drawn to equal depth, when the call
+    was redone on them: one problem says both, full depth and equal depth apart (drawn maps are sparser, so more of
+    them are finer), not one problem a branch with other counts; the head counts the maps the text names finer.
+    `pooled`: (summary column, its values) of a measure that averages many windows a row (`pools:` in its
+    definition: a pile-up over loops or sites): each value pools the contacts of that many windows, so the rule, which
+    is about one bin's contacts, says how sparse each window is, not how noisy the averaged value is."""
+    rule = 'the smallest bin size with >= 80 % of bins holding >= 1,000 contacts, Rao et al. 2014'
+
+    def part(depth, finer):
+        res = {n: depth[n].get('map_resolution_bp') for n in finer}
+        known = {n: float(v) for n, v in res.items() if _is_number(v) and float(v) == float(v)}
+        below = {n: b for n in finer if n not in known for b in [_below_rule(depth[n], resolution)] if b}
+        unknown = [n for n in finer if n not in known and n not in below]
+        listed = sorted(known, key=lambda n: -known[n])
+        shown = ', '.join([f'{n} {_size(int(known[n]))}' for n in listed]
+                          + [f'{n} coarser than {_size(int(b[0]))} ({rs.g(100 * b[1], 3)} % of its {_size(int(b[0]))} '
+                             f'bins hold >= 1,000 contacts)' for n, b in sorted(below.items(), key=lambda x: x[1][1])])
+        hit = len(known) + len(below)
+        text = f'finer than the map resolution of {hit} of {len(depth)} maps ({shown})' if hit else ''
+        if unknown:
+            text += (('; ' if text else '') + f'set against no map resolution for {", ".join(unknown)} (not known, '
+                     'so not counted as finer or coarser)')
+        return (text or f'not finer than the map resolution of any of the {len(depth)} maps', known, below,
+                (listed + sorted(below)) if hit else unknown, hit)
+    full_text, known, below, items, n = part(depth, finer)
+    if equal:
+        eq_text, eq_known, eq_below, eq_items, eq_n = part(*equal)
+        text = (f'The read layer {_size(resolution)} at full depth is {full_text}; at equal depth (the maps drawn to '
+                f'the lowest cis contacts, sparser) it is {eq_text} ({rule})')
+        known = {k: max(v, eq_known.get(k, 0)) for k, v in {**eq_known, **known}.items()}
+        below = {**eq_below, **below}
+        items = list(dict.fromkeys(items + eq_items))
+        n = max(n, eq_n)
+    elif known or below:
+        text = f'The read layer {_size(resolution)} is {full_text} ({rule})'
+    else:
+        text = (f'The read layer {_size(resolution)} is set against the map resolution of these maps ({rule})'
+                + (f'; {full_text}' if finer else ''))
+    if not n:            # no map counted finer: the maps named are those whose resolution is not known
+        n = len(items)
+    coarsest = max(known.values()) if known else None
+    means = ('bins at this layer hold fewer contacts than the rule asks; values there carry more sampling noise, most '
+             'in the sparsest maps' if known or below else 'whether bins at this layer hold the contacts the rule asks '
+             'is not known for these maps')
+    action = ((f'a coarser resolution= at or above {_size(int(coarsest))} reads every map within it; ' if known else '')
+              + ('no stored size of ' + ', '.join(sorted(below)) + ' passes the rule; ' if below else '')
+              + f'hic samples {ds_name} --depth gives each map\'s resolution')
+    if pooled:
+        column, values = pooled
+        counts = sorted(float(v) for v in values if _is_number(v))
+        whole = lambda x: f'{int(round(x)):,}'
+        many = whole(counts[0]) if counts[0] == counts[-1] else f'{whole(counts[0])} to {whole(counts[-1])}'
+        text += (f'. This measure averages {many} windows a row ({column}): each value pools the contacts '
+                 'of that many windows, so the rule says how sparse one window is, not how noisy the averaged value is')
+        means = ('each window holds few contacts at this layer; the average over the windows carries less sampling '
+                 'noise than one bin, and the range over replicate maps shows how much it moves')
+        action = ('compare over the replicate maps gives the range of the averaged value; ' + action.replace(
+            'reads every map within it', 'reads every map within the rule, at bins coarser than the features read at '
+            f'{_size(resolution)}'))
+    return rs.problem('resolution', 'map resolution', text + '.', means, action, n=n, of=len(depth), unit='maps',
+                      items=items)
+
+
 def _findings(result, rows, problems, run_choices, why, card, inputs_given, unit_samples, resolution, order, spec,
               draws, units, drawn=False):
     """Sets result.problems, result.choices and result.readings: what this call found, kept as structure where it is
@@ -943,17 +1059,20 @@ def _findings(result, rows, problems, run_choices, why, card, inputs_given, unit
         firsts = list(dict.fromkeys(e.splitlines()[0] for e in result.errors))
         bad = [j.label for j in jobs if j.error]
         problems.append(rs.problem(
-            'failed jobs', f'jobs of {name}', '; '.join(firsts[:3]) + (f'; +{len(firsts) - 3} more' if len(firsts) > 3 else '')
-            + '.', 'these have no values in this call', "each job's log.txt (jobs.tsv) says why; the same call reuses "
+            'failed jobs', f'jobs of {name}', '; '.join(firsts) + '.',     # every failed job with its reason
+            'these have no values in this call', "each job's log.txt (jobs.tsv) says why; the same call reuses "
             'the jobs that ended', n=len(bad), of=len(jobs), unit='jobs', items=bad, measure=name))
     finer, ratio = _depth_status(result.depth, resolution, order) if result.depth else ([], None)
-    if finer:
-        problems.append(rs.problem(
-            'resolution', 'map resolution', f'The read layer {_size(resolution)} is finer than the map resolution of these '
-            'maps (the smallest bin size with >= 80 % of bins holding >= 1,000 contacts; Rao et al. 2014).',
-            'bins at this layer hold fewer contacts than that; the values are noisier there',
-            f'hic samples {result.dataset.name if result.dataset else "<dataset>"} --depth gives each map\'s resolution; '
-            'a coarser resolution= reads within it', n=len(finer), of=len(result.depth), unit='maps', items=finer))
+    # the equal-depth branch's resolution: said in the same problem as full depth's, not carried as its own copy
+    equal = next(((b.depth, _depth_status(b.depth, resolution, list(b.depth))[0]) for b in result.equal_depth
+                  if not drawn and b.depth), None)
+    equal = equal if equal and equal[1] else None
+    if finer or equal:
+        pools = record.get('pools')
+        pooled = (pools, [r.get(pools) for r in rows]) if pools and any(_is_number(r.get(pools)) for r in rows) else None
+        problems.append(_resolution_problem(result.depth, finer, resolution,
+                                            result.dataset.name if result.dataset else '<dataset>', equal=equal,
+                                            pooled=pooled))
     ratio_text = (f'depth ratio {rs.g(ratio["value"])}, cis contacts {ratio["low"]} to {ratio["high"]}' if ratio else '')
     beside_call = result.call and str(card.get('equal', '')).startswith('Registered reading')
     if drawn:
@@ -967,7 +1086,8 @@ def _findings(result, rows, problems, run_choices, why, card, inputs_given, unit
         # the measure says why depth leaves its expected value alone: the library decided, a choice and not a problem
         run_choices.append({'param': 'depth_draws', 'value': 0, 'how': 'default', 'default': 0,
                             'text': f'depth_draws = 0 (default): not redone at equal depth although the maps differ in '
-                                    f'depth ({ratio_text}), because {spec["why_off"]}; depth_draws=1 redoes it'})
+                                    f'depth ({ratio_text}), because {spec["why_off"]}; depth_draws=1 redoes it',
+                            'decision': rs.first_sentence(f'not redone at equal depth because {spec["why_off"]}')})
     elif ratio and result.call and not beside_call and spec:
         problems.append(rs.problem(
             'depth', name, f'The compared maps differ in depth ({ratio_text}) and the measure was not redone at equal '
@@ -982,17 +1102,37 @@ def _findings(result, rows, problems, run_choices, why, card, inputs_given, unit
         problems.append(rs.problem(
             'validity', note, '; '.join(texts[:2]) + (f'; +{len(texts) - 2} other findings on the card' if len(texts) > 2
                                                       else '') + '.',
-            (catalog.methods().get(note) or {}).get('title', ''), _flag_action(note, rows),
+            _flag_means(note), _flag_action(note, rows),
             n=len(hit), of=len(jobs), unit='samples' if result.per == 'sample' else 'jobs', items=hit, measure=name))
     problems += _design_problems(record, name, unit_samples, units)
-    problems += rs.declared_problems(record, rows)
+    per_condition = {}
+    for x in unit_samples or []:      # units per condition of this call, for a declared problem's `when`
+        per_condition.setdefault(x.condition, set()).add(_unit_of(x, units))
+    unset = []          # declared 'depends on choice' met by a parameter's value: a decision not set, a Choices line
+    problems += rs.declared_problems(record, rows, params, ({c: len(u) for c, u in per_condition.items()},
+                                                            {x.name: x.condition for x in unit_samples or []}),
+                                     choices=unset)
     rule_choices, rule_problems = rs.rule_choices(record, params, result.call.get('given', {}), jobs)
     problems += rule_problems
-    result.readings = rs.readings(record, rows, jobs)
+    branch = result.equal_depth[0] if result.equal_depth and not drawn else None
+    result.readings = rs.readings(record, rows, jobs, equal=(branch.values(), list(branch.jobs.values()))
+                                  if branch is not None else None, params=params,
+                                  batch_of=rs.batches_of(unit_samples))
+    for item in result.readings:
+        if item.get('depth') == 'equal':          # where the equal-depth reading is written
+            plain = not item['where'] and item['file'] == 'values.tsv'
+            item['file'] = (f'values.tsv, {item["column"]}{EQUAL}' if plain else
+                            f'{item["file"]} of the equal-depth result {branch.result_path}')
     problems += rs.flipped_problems(record, result.readings)
+    problems += rs.across_problems(record, result.readings)
+    problems += rs.sex_problems(record, result.readings)
+    units_choice, units_problems = rs.unit_kind(record, result.readings, name)
+    run_choices += units_choice
+    problems += units_problems
     for branch, source in [(b, 'the equal-depth branch') for b in result.equal_depth] + \
                           [(b, 'the registered reading beside') for b in result.beside]:
-        problems += rs.carried(branch.problems, source)
+        problems += rs.carried([p for p in branch.problems if not (p['kind'] == 'resolution' and source ==
+                                                                    'the equal-depth branch')], source)
     for key, value in inputs_given.items():
         ups = [value] if isinstance(value, MeasureResult) else \
               [v for v in value.values() if isinstance(v, MeasureResult)] if isinstance(value, dict) else []
@@ -1000,18 +1140,108 @@ def _findings(result, rows, problems, run_choices, why, card, inputs_given, unit
             problems += rs.carried(up.problems, f'input {key} ({up.name})', up.result_path, up.entry)
     result.problems = rs.merge(problems)
     result.choices = (rs.param_choices(record, params, result.changed, result.call.get('given', {}),
-                                       params.get('_resolved'), shown={c['param'] for c in rule_choices}, why=why)
-                      + rule_choices + run_choices)
+                                       params.get('_resolved'), shown={c['param'] for c in rule_choices}, why=why,
+                                       jobs=jobs)
+                      + rule_choices + run_choices + ([] if drawn else _input_sources(inputs_given)))
+    result.choices = rs.with_unset(result.choices, unset)
+
+
+SOURCE_PARAMS = 4          # changed parameters named for an input made by an earlier call
+
+
+def _call_text(number, name, label, changed):
+    shown = [f'{k}={v["value"]!r}' if isinstance(v, dict) else f'{k}={v!r}' for k, v in (changed or {}).items()]
+    return (f'call {number} ({name}' + (f', label {label}' if label else '')
+            + ('; ' + ', '.join(shown[:SOURCE_PARAMS]) + (f', +{len(shown) - SOURCE_PARAMS} more' if len(shown) > SOURCE_PARAMS
+                                                          else '') if shown else '') + ')')
+
+
+def _input_sources(inputs_given):
+    """Choices 'domains from call 12 (arrowhead_domains, label wt; resolution=25000)': each input (domains, classes, a
+    set of objects) that an earlier call of this run made, given as its result or as a table of its jobs, so the agent
+    reads whose domains or classes this call used. An input made inside this call or a query has no line of its own."""
+    out, calls = [], None
+    for key, value in inputs_given.items():
+        found = []
+        for v in (value.values() if isinstance(value, dict) else [value]):
+            if isinstance(v, MeasureResult):
+                text = (_call_text(v.entry, v.name, v.call.get('label'), v.changed) if v.entry else None)
+            elif isinstance(v, (str, Path)) and _under_work(v):
+                calls = _calls_by_job_folder() if calls is None else calls
+                text = _call_of_path(v, calls)
+            else:
+                text = None
+            if text and text not in found:
+                found.append(text)
+        if found:
+            out.append({'param': key, 'value': None, 'how': 'note', 'default': None,
+                        'text': f'{key} from ' + '; '.join(found[:2]) + (f'; +{len(found) - 2} more' if len(found) > 2 else '')})
+    return out
+
+
+def _calls_by_job_folder():
+    """[(folder, call text)] of the measures in the run log, latest first: each job folder and result folder of the
+    call, with its number, name, label and the parameters it changed (ledger)."""
+    entries = [e for e in runlog.entries() if e['kind'] == 'measure' and e.get('result', '').endswith('RESULT.md')]
+    if not entries:
+        return []
+    changed = {str(r.get('folder')): r.get('changed') or {} for r in ledger.read('measure')}
+    out = []
+    for e in reversed(entries):
+        folder = Path(e['result']).parent
+        text = _call_text(e['number'], e['name'], e.get('label'), changed.get(str(folder)))
+        out.append((folder.resolve(), text))
+        try:
+            with (folder / 'jobs.tsv').open() as handle:
+                out += [(Path(r['folder']).resolve(), text) for r in csv.DictReader(handle, delimiter='\t')
+                        if r.get('folder')]
+        except OSError:
+            continue
+    return out
+
+
+def _under_work(value):
+    try:
+        Path(value).resolve().relative_to(config.work().resolve())
+        return True
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
+def _call_of_path(value, calls):
+    """The call text of the earlier call whose job (or result) folder holds this file, or None."""
+    p = Path(value).resolve()
+    for folder, text in calls:
+        if p == folder or folder in p.parents:
+            return text
+    return None
+
+
+def _chroms_named(facts):
+    """' on chr1, chr2 ... +N more' of the chromosomes a balancing's facts name as not converged, or ''."""
+    chroms = next((facts.get(k) for k in ('chromosomes', 'nonconverged_chromosomes', 'ice_nonconverged_chromosomes',
+                                          'chroms') if isinstance(facts.get(k), (list, tuple)) and facts.get(k)), None)
+    if not chroms:
+        return ''
+    return ' on ' + ', '.join(map(str, chroms[:6])) + (f' +{len(chroms) - 6} more' if len(chroms) > 6 else '')
+
+
+def _flag_means(note):
+    """What a method note's flag means: the note's `flag_report.says` (what the number is and what it changes in the
+    reading), else the note's title."""
+    method = catalog.methods().get(note) or {}
+    says = ' '.join(str((method.get('flag_report') or {}).get('says', '')).split())
+    return says or method.get('title', '')
 
 
 def _flag_action(note, rows):
-    """What to do about a method note's flag: report the columns of this call that hold the number (the note's
-    `flag_report`: {columns, says}), when values.tsv has them; else the note's page."""
+    """What to do about a method note's flag: give the columns of this call that hold the number (the note's
+    `flag_report.columns`) with the rows, when values.tsv has them, and the note's page; no order of reporting."""
     spec = (catalog.methods().get(note) or {}).get('flag_report') or {}
     cols = [c for c in spec.get('columns') or [] if any(_is_number(r.get(c)) for r in rows)]
     if not cols:
         return f'hic describe {note} says how to read it'
-    return f'report {", ".join(cols)} of these rows (values.tsv): {" ".join(str(spec.get("says", "")).split())}'
+    return f'give {", ".join(cols)} of these rows together (values.tsv); hic describe {note}'
 
 
 def _design_problems(record, name, samples, units):
@@ -1020,7 +1250,7 @@ def _design_problems(record, name, samples, units):
     is left out: its `answers` say on the Result line what it compares, which is the reading (not a problem to raise
     on every call)."""
     spec = record.get('readings') or {}
-    declared = {r.get('column') for r in [spec.get('main') or {}, *(spec.get('beside') or [])]}
+    declared = {r.get('column') for r in [spec.get('main') or {}, *(spec.get('also') or []), *(spec.get('beside') or [])]}
     cols = [c for c in (record.get('summary') or {}).get('columns') or [] if P_COLUMN.search(c)
             and not c.endswith(('_floor', '_counts')) and not c.startswith('n_') and c not in declared]
     counts = record.get('p_counts') or {}
@@ -1038,8 +1268,11 @@ def _design_problems(record, name, samples, units):
         + '; '.join(f'{c} {len(u)}' for c, u in per.items()) + ' units per condition.',
         'with two or fewer units on a side no test over units is possible: this p says that the objects differ between '
         'the pooled samples of this call, not that the conditions differ',
-        'lead with the effect size and the value of each sample, and do not give this p as a difference between the '
-        'conditions; a test over units needs three or more units a side (hic.compare on a per-sample reading)',
+        f'give the effect with each sample\'s value; this p ({", ".join(cols)}) describes how the objects differ '
+        'between these samples, not the conditions. For the condition, read the within-map evidence where this call or '
+        'the measure gives it (a block interval over chromosomes, a split half; replicates_are_the_unit) and say what it '
+        'shows (the difference runs through the genome of these maps) and what it does not (another sample of the '
+        'condition); a test over units needs three or more units a side (hic.compare on a per-sample reading)',
         n=max(len(v) for v in per.values()), of=None, measure=name)]
 
 
@@ -1054,8 +1287,14 @@ def _measure_text(result, rows, resolution, label, beside_items=()):
     lines = []
     if result.readings:
         for item in result.readings:
-            if item['role'] == 'beside' and not any(rs.num(v) is not None for _, v in item['rows']):
-                continue          # no value in this call: nothing to read beside the main reading
+            if item['role'] == 'across':
+                if item['values']:          # no row of its table in this call: nothing to read along (as beside)
+                    lines.append('Across: ' + rs.across_line(item))
+                continue
+            if item.get('depth') == 'equal' and item.get('equal') or \
+                    ((item['role'] == 'beside' or item.get('also')) and not item.get('why_empty') and
+                     not any(rs.num(v) is not None for _, v in item['rows'])):
+                continue          # no value in this call: nothing to read beside the main reading (equal depth: below)
             lines.append(('Main: ' if item['role'] == 'main' else 'Beside: ')
                          + rs.reading_line(item, failed=bool(result.errors)))
     elif rows:
@@ -1065,7 +1304,7 @@ def _measure_text(result, rows, resolution, label, beside_items=()):
             lines.append(f'values.tsv, {len(rows)} rows: ' + '; '.join(f'{c} {rs.span(r.get(c) for r in rows)}'
                                                                        for c in cols[:8])
                          + ('; ...' if len(cols) > 8 else '') + ' (no main reading declared: hic describe '
-                         f'{result.name} says which column answers what)')
+                         f'{result.name} --detail says which column answers what)')
     if result.equal_depth:
         cols = [c for c in (record.get('summary') or {}).get('columns') or [] if any(f'{c}_equal_depth' in r for r in rows)]
         if cols:
@@ -1117,8 +1356,8 @@ def _one_balance(record, per, jobs, results, params, given, cores):
 
 
 def _prefer_normalization(name, record, params, samples, input_names):
-    """Resolve normalization 'auto' once for the whole call when the parameter has a `prefer:` list (the old library's
-    default_from dataset.hic_vector:SCALE,KR): the first preferred vector that every selected sample's .hic stores
+    """Resolve normalization 'auto' once for the whole call when the parameter has a `prefer:` list (for example SCALE, then KR):
+    the first preferred vector that every selected sample's .hic stores
     (registry files.hic.normalizations; the map record when the measure takes no `hic` input). Returns the note, or ''.
     A measure without `prefer` is untouched (the recipe decides per job, as before). When a sample's record does not
     list its vectors, 'auto' is left to each job and the note names those samples."""
@@ -1145,7 +1384,7 @@ def _prefer_normalization(name, record, params, samples, input_names):
     params['normalization'] = pick
     params['_resolved'] = params.get('_resolved', []) + [f'normalization auto -> {pick}']
     return (f'normalization auto: {pick}, the first of {prefer} that every selected sample stores (one vector for the '
-            'whole call, as the old library chose it)')
+            'whole call)')
 
 
 def _depths_differ(depth, names=None):
@@ -1157,9 +1396,9 @@ def _depths_differ(depth, names=None):
 
 def _registered_features(name, record, input_names, samples, draw):
     """({sample: {input: feature record}}, notes) for inputs named `registered_<role>`: each sample's registered
-    feature file of that role (registry files.features.<role>: path, and algorithm and resolution when registered), as
-    the old library read registered loop calls before calling any (registered_sample_loops). Bound only when every
-    selected sample has one (one source for the whole comparison, the old rule), and never in an equal-depth branch
+    feature file of that role (registry files.features.<role>: path, and algorithm and resolution when registered):
+    registered calls are read before calling any. Bound only when every selected sample has one (one source for the
+    whole comparison), and never in an equal-depth branch
     (registered calls are full-depth calls); when a branch runs, measure() reads them beside the call instead."""
     out, notes = {}, []
     for key in sorted(k for k in input_names if k.startswith('registered_')):
@@ -1215,7 +1454,7 @@ def _nearest_target(record):
 
 def _nearest_shared(record, samples):
     """`resolution: nearest`: the layer every chosen sample has that is nearest to the parameter's `nearest.target`
-    (the old library's stored-resolution-nearest rule); on a tie the finer one."""
+    (the stored resolution nearest the target); on a tie the finer one."""
     if not samples:
         raise MeasureError(f'{record["name"]}: resolution nearest needs the samples; give samples= or resolution=')
     target = _nearest_target(record)
@@ -1283,8 +1522,7 @@ def _map_uris(ds, samples, resolution, draw=None, carried=False):
         for s in hic:
             job = conv.jobs.get(s.name)
             if job is None or job.error or 'cool' not in job.files:
-                why[s.name] = ((job.error.splitlines()[0] + ' ' + job.error.splitlines()[-1]) if job and job.error
-                               else 'no output')
+                why[s.name] = job.error.splitlines()[0] if job and job.error else 'no output'   # with its reason
                 notes.append(f'{s.name}: the .hic could not be converted at {resolution} bp, so it is left out: '
                              + why[s.name])
                 left.append(s.name)
@@ -1319,8 +1557,9 @@ def _map_uris(ds, samples, resolution, draw=None, carried=False):
                 continue
             drawn[n] = job.files['cool']
             notes += [f'{n} (equal-depth draw): {x}' for x in job.notes]
-            if False in ((job.facts or {}).get('converged') or []):
-                loose.append(n)
+            conv = (job.facts or {}).get('converged') or []
+            if False in conv:
+                loose.append((n, conv.count(False), len(conv)))
         if failed_draws:
             problems.append(rs.problem(
                 'left out', 'equal-depth draws', f'The equal-depth draw of {", ".join(failed_draws)} failed: '
@@ -1328,10 +1567,13 @@ def _map_uris(ds, samples, resolution, draw=None, carried=False):
                 'the equal-depth reading leaves these maps out', 'read the map_draw job log (hic ledger)',
                 n=len(failed_draws), of=len(uris), unit='maps', items=list(failed_draws)))
         if loose:
+            # map_draw's facts give one flag a chromosome, not their names: the count each map, said so
             problems.append(rs.problem(
-                'balance', 'equal-depth balancing', f'The cis rebalancing of the drawn map of {", ".join(loose)} did not '
-                'converge on some chromosomes.', 'the equal-depth values of those chromosomes may be off',
-                'compare the full-depth and equal-depth columns', n=len(loose), of=len(uris), unit='maps', items=loose))
+                'balance', 'equal-depth balancing', 'The cis rebalancing of the drawn map did not converge on '
+                + '; '.join(f'{k} of {t} chromosomes of {n}' for n, k, t in loose) + ' (the final weights were kept; the '
+                'draw\'s facts do not name the chromosomes).', 'the equal-depth values of those chromosomes may be off',
+                'compare the full-depth and equal-depth columns chromosome by chromosome, or leave chromosomes out with '
+                'chroms=', n=len(loose), of=len(uris), unit='maps', items=[n for n, *_ in loose]))
         notes.append(f'{len(drawn)} maps drawn to equal depth (map_draw seed {draw["seed"]}; only the weight column '
                      'exists on a drawn map)')
         uris = drawn
@@ -1353,11 +1595,21 @@ def _map_uris(ds, samples, resolution, draw=None, carried=False):
             'balance', 'genome-wide balancing', f'Genome-wide ICE did not converge for {", ".join(cis_only)} at '
             f'{_size(resolution)}; their weights come from per-chromosome (cis) ICE.',
             'cis readings are balanced; balanced trans readings of these maps are not available',
-            'none for cis readings', n=len(cis_only), of=len(samples), unit='maps', items=cis_only))
+            'a trans reading of these maps needs genome-wide weights: another resolution= may converge',
+            n=len(cis_only), of=len(samples), unit='maps', items=cis_only))
     return uris, notes, problems
 
 
 WEIGHT_STEPS = ('hic_to_cool', 'map_draw', 'map_weights', 'map_depth')
+TRANS_WORD = re.compile(r'\btrans(?:_\w+)?\b', re.I)
+
+
+def _reads_trans(record):
+    """Whether a measure reads trans contacts, as far as its record says: its readings, tables, summary or parameters
+    name trans (cis_trans_probability, chromosome_pair_enrichment, open_chromatin_index, ...). A record that names
+    trans for another reason keeps the problem (the safe side)."""
+    return bool(TRANS_WORD.search(json.dumps({k: record.get(k) for k in ('readings', 'tables', 'summary', 'parameters')},
+                                             default=str)))
 
 
 def _ice_weight(name, record, params):
@@ -1484,6 +1736,9 @@ class CompareResult:
     beside: dict = field(default_factory=dict)       # {fork: its CompareResult}: the other readings of the same question
     differs_by: dict = field(default_factory=dict)   # {fork: what it differs by}
     not_compared: dict = field(default_factory=dict)  # {fork: why it could not be compared}
+    by_units: dict = field(default_factory=dict)     # {fork: {contrast: (side, side, fork)}}: no spread, unit places
+    across: dict = field(default_factory=dict)       # {'<column> across <choice>': the design at each value (_compare_across)}
+    least: tuple = None                              # (least difference, its name) the compared reading declares
     text: str = ''                                   # the call's result file (RESULT.md)
 
     @property
@@ -1542,13 +1797,21 @@ def compare(values, ds, value=None, reference=None, conditions=None, strata='aut
         try:
             result = _compare(values, ds, value, reference, conditions, strata, effect_kind, samples, label, units,
                               within, level, factors)
+        except PlanOnly as stop:
+            if top:
+                runlog.planned('compare', value or 'value', stop, label=label, call={
+                    'values': str(getattr(values, 'name', None) or values)[:300], 'dataset': getattr(ds, 'name', ds),
+                    'value': value, 'reference': reference, 'conditions': conditions, 'strata': strata,
+                    'effect_kind': effect_kind, 'units': units, 'within': within, 'level': level, 'factors': factors})
+            raise
         except Exception as exc:
             if top:
                 runlog.failed('compare', value or 'value', exc, label=label)
             raise
         if top:
             result.entry = runlog.write('compare', result.design.get('value') or value or 'value', result.status,
-                                        result.result_path, label=label, problems=result.problems)
+                                        result.result_path, label=label, problems=result.problems,
+                                        choices=result.choices)
             runlog.show(result.text)
         return result
 
@@ -1649,8 +1912,9 @@ def _compare(values, ds, value=None, reference=None, conditions=None, strata='au
     folder.mkdir(parents=True, exist_ok=True)
     with open(job.tables['comparison']) as handle:
         table = list(csv.DictReader(handle, delimiter='\t'))
-    (folder / 'comparison.tsv').write_text(Path(job.tables['comparison']).read_text())
-    (folder / 'units.tsv').write_text(Path(job.tables['units']).read_text())
+    # whole files only: two calls of the same comparison (a hand-started one beside a query's) share this folder
+    _atomic_text(folder / 'comparison.tsv', Path(job.tables['comparison']).read_text())
+    _atomic_text(folder / 'units.tsv', Path(job.tables['units']).read_text())
     design = {'value': column, 'reference': reference, 'conditions': list(conditions), 'strata_field': field_name,
               'within': within, 'level': level, 'factors': factor_sets,
               'series': series if series.get('by') and not within else None,
@@ -1676,15 +1940,16 @@ def _compare_findings(out, values, ds, column, args, strata, field_name, default
     has_p = any(rs.num(r.get('p')) is not None for r in out.rows)
     if design.get('unit_line') and args['units'] == 'registry' and has_p:
         problems.append(rs.problem(
-            'design', 'units', design['unit_line'].replace('Units: ', '', 1).split('. If they')[0] + '.',
-            'if they are technical repeats or libraries of one source, n is overstated and the p is too small',
+            'design', 'units', _unregistered_units_text(design['unit_line']),
+            'if they are technical repeats or libraries of one source, n is larger than the number of independent units '
+            'and the p is too small',
             "units='pooled' averages a condition's replicate libraries into one unit; units=<registry field> takes the "
             'unit from a field', measure='compare'))
     if design.get('own_unit'):
         problems.append(rs.problem(
             'design', 'units field', f'Without the field {design["unit_source"]}, each is its own unit: '
-            + ', '.join(design['own_unit']) + '.', 'these samples count as separate units', 'fill the field in the '
-            'registry, or give units= another field', n=len(design['own_unit']), items=design['own_unit'], measure='compare'))
+            + ', '.join(design['own_unit']) + '.', 'these samples count as separate units', "give units= another "
+            "field, or units='pooled'; say which unit each p counts", n=len(design['own_unit']), items=design['own_unit'], measure='compare'))
     if design.get('not_in_registry'):
         problems.append(rs.problem(
             'left out', 'values', f'{len(design["not_in_registry"])} rows name samples the registry does not have: '
@@ -1712,6 +1977,14 @@ def _compare_findings(out, values, ds, column, args, strata, field_name, default
         if args[k]:
             choices.append({'param': k, 'value': args[k], 'how': 'changed', 'default': None,
                             'text': f'{k} = {args[k]!r} (your choice)'})
+    if isinstance(values, MeasureResult) and values.record.get('readings') and args['effect_kind'] == 'difference':
+        # the compared reading's least difference: an effect under it has no direction (said on its row)
+        spec, summary = values.record['readings'], (values.record.get('summary') or {}).get('table')
+        current = next((r for r in [spec['main'], *(spec.get('beside') or [])] if r['column'] == column
+                        and not r.get('where') and r.get('table') in (None, summary)), None)
+        if current is not None and current.get('least_difference') is not None:
+            least = rs.least_of(current, None, values.values())
+            out.least = least if least[0] is not None else None
     if not side and isinstance(values, MeasureResult) and values.record.get('readings'):
         problems += _compare_forks(out, values, ds, column, args, label)
     out.problems = rs.merge(problems)
@@ -1755,6 +2028,9 @@ def _compare_forks(out, values, ds, column, args, label):
     rows = values.values()
     mains = {r.get('contrast'): r for r in rs.primary_rows(out.rows)}
     problems = []
+    for a in spec.get('across') or []:
+        if rs.across_of(spec, a) is current:
+            problems += _compare_across(out, values, ds, current, args, label or column, a)
     for i, r in enumerate(group):
         name = r['column'] + (f' rows {rs._where_text(r["where"])}' if r.get('where') else '')
         differs = choices_to(r)
@@ -1773,51 +2049,215 @@ def _compare_forks(out, values, ds, column, args, label):
         out.beside[name] = sub
         out.differs_by[name] = differs
         flips, one_sided, unknown = [], [], []
+        kinds = {'opposite signs': 0, 'units on opposite sides': 0, 'signs differ, no spread': 0}
+        # a fork whose sign reads the other way (`sense: opposite`) is read with its sign turned; a difference under
+        # a reading's `least_difference` has no direction
+        opposite = r.get('sense') == 'opposite'
+        least = (lambda x: {'least_difference': x.get('least_difference')} if args['effect_kind'] == 'difference'
+                 else None)
         for row in rs.primary_rows(sub.rows):
             m = mains.get(row.get('contrast'))
-            a, c = (rs.sign(m.get('effect')) if m else None), rs.sign(row.get('effect'))
-            if a is None or c is None or a == c:
+            kind, sa, sc, units = _effect_turn(m, row, least(current), least(r), rows, opposite)
+            if units is not None:
+                out.by_units.setdefault(name, {})[row.get('contrast')] = units
+            if kind is None:
                 continue
-            sa, sc = rs.separated(m, 'effect'), rs.separated(row, 'effect')
-            if sa is not True and sc is not True and False in (sa, sc):
-                continue                     # no direction on either side
-            if False in (sa, sc):
+            if kind == 'apart under one only':
                 one_sided.append((row.get('contrast'), m, row, sa is True))
                 continue
-            flips.append((row.get('contrast'), m, row))
+            flips.append((row.get('contrast'), m, row, kind))
+            kinds[kind] += 1
             unknown += [x for x, s in ((column, sa), (name, sc)) if s is None and x not in unknown]
         if flips or one_sided:
             texts, means = [], []
 
             def both(m, row):
-                ta, tc = rs.spread_text(m, 'effect'), rs.spread_text(row, 'effect')
+                units = out.by_units.get(name, {}).get(row.get('contrast'))
+                if units:                    # set against each other by the units' places against the reference range
+                    return (f'{rs.g(m.get("effect"))} (units {units[0]} the reference range) against '
+                            f'{rs.g(row.get("effect"))} (units {units[1]} it)')
+                ta, tc = rs.spread_text(m, 'effect', least(current), rows), rs.spread_text(row, 'effect', least(r), rows)
                 return (f'{rs.g(m.get("effect"))}' + (f' ({ta})' if ta else '') + f' against {rs.g(row.get("effect"))}'
                         + (f' ({tc})' if tc else ''))
-            if flips:
-                texts.append(f'The effect on {column} and on {name} ({r.get("answers") or "read beside it"}) has '
-                             f'opposite signs in {len(flips)} of {len(mains)} contrasts ('
-                             + '; '.join(f'{c}: {both(m, row)}' for c, m, row in flips[:3]) + ').')
-                if unknown:
-                    texts.append(f'This call gives no spread (no interval, no values per unit) for {" and ".join(unknown)}, '
-                                 'so it cannot tell whether the sign is beyond noise there.')
-                means.append(f'the direction depends on {differs or "the choice between the two readings"}')
+            choice = differs or 'the choice between the two readings'
+            head = rs.fork_head(f'The effect on {column}', current.get('answers'), f'on {name}', r.get('answers'),
+                                choice)
+            turned = (f' (the sign of {name} reads the other way, so the same sign is the other direction)'
+                      if opposite else '')
+            said = {'opposite signs': f'opposite signs{turned}, both apart from 0,',
+                    'units on opposite sides': f'units outside the reference range on opposite sides{turned}',
+                    'signs differ, no spread': f'opposite signs{turned} where this call gives no spread for '
+                                               f'{" and ".join(unknown) or "one of them"} (no interval, no values per '
+                                               'unit), so it cannot tell whether either sign is beyond noise,'}
+            for kind in ('opposite signs', 'units on opposite sides', 'signs differ, no spread'):
+                hit_kind = [(c, m, row) for c, m, row, k in flips if k == kind]
+                if hit_kind:
+                    texts.append(f'{said[kind]} in {len(hit_kind)} of {len(mains)} contrasts ('
+                                 + '; '.join(f'{c}: {both(m, row)}' for c, m, row in hit_kind[:3]) + ')')
+            if kinds['opposite signs'] or kinds['units on opposite sides']:
+                means.append(f'the direction depends on {choice}')
             if one_sided:
-                def pair(m, row, apart):
-                    x, y = (', apart from 0', ', holds 0') if apart else (', holds 0', ', apart from 0')
-                    return (f'{rs.g(m.get("effect"))} ({rs.spread_text(m, "effect")}{x}) against '
-                            f'{rs.g(row.get("effect"))} ({rs.spread_text(row, "effect")}{y})')
-                texts.append((f'The effect on {column} and on {name} ({r.get("answers") or "read beside it"}) differ'
-                              if not flips else 'They also differ')
-                             + f' in whether there is a change in {len(one_sided)} of {len(mains)} contrasts: one is '
-                             'apart from 0, the other is not ('
-                             + '; '.join(f'{c}: {pair(m, row, apart)}' for c, m, row, apart in one_sided[:3]) + ').')
-                means.append(f'whether there is a change depends on {differs or "the choice between the two readings"}')
+                def pair(m, row, apart):     # the side not apart says so once (its spread text may say holds 0)
+                    ta, tc = rs.spread_text(m, 'effect', least(current), rows), rs.spread_text(row, 'effect', least(r), rows)
+                    off = lambda t: '' if re.search(r'holds 0|not under|overlap|within the least', t or '') else \
+                        ('; ' if t else '') + 'holds 0'
+                    x, y = (', apart from 0', off(tc)) if apart else (off(ta), ', apart from 0')
+                    return (f'{rs.g(m.get("effect"))} ({ta}{x}) against {rs.g(row.get("effect"))} ({tc}{y})'
+                            .replace('(; ', '(').replace('()', ''))
+                texts.append(f'a change apart from 0 under one of them only in {len(one_sided)} of {len(mains)} '
+                             'contrasts (' + '; '.join(f'{c}: {pair(m, row, apart)}' for c, m, row, apart in one_sided[:3])
+                             + ')')
+                means.append(f'a claim of a change there holds under one of the two choices only ({choice}); not apart is '
+                             'not evidence of no change')
+            if kinds['signs differ, no spread']:
+                means.append(f'whether the direction depends on {choice} is not known from this call'
+                             + (' where no spread is given' if len(means) else ''))
+            texts = [t[0].upper() + t[1:] for t in texts]
+            text = f'{head}: {texts[0][0].lower()}{texts[0][1:]}.' + ''.join(f' {t}.' for t in texts[1:])
             hit = [c for c, *_ in flips] + [c for c, *_ in one_sided]
+            evidence = kinds['opposite signs'] or kinds['units on opposite sides'] or one_sided
+            with_spread = [x for x in (column, name) if x not in unknown]
             problems.append(rs.problem(
-                'depends on choice', name, ' '.join(texts), '; '.join(means) + '; both readings are defined, neither '
-                'is an error', f'report both and say which reading each claim uses ({sub.path})', n=len(hit),
-                of=len(mains), unit='contrasts', items=hit, measure=values.name))
+                'depends on choice', name, text, '; '.join(means),
+                rs.fork_action(sub.path, 'contrasts') if evidence else rs.no_spread_action(sub.path, with_spread,
+                                                                                            'contrasts'),
+                n=len(hit), of=len(mains), unit='contrasts', items=hit, measure=values.name,
+                fork={'base': column, 'reading': name,
+                      'kinds': [('opposite signs', kinds['opposite signs'], len(mains), 'contrasts'),
+                                ('units on opposite sides', kinds['units on opposite sides'], len(mains), 'contrasts'),
+                                ('apart under one only', len(one_sided), len(mains), 'contrasts'),
+                                ('signs differ, no spread', kinds['signs differ, no spread'], len(mains), 'contrasts')]}))
     return problems
+
+
+def _compare_across(out, values, ds, current, args, label, a):
+    """The same design at every value of an across reading's choice (readings.across: one row per sample per value):
+    one compare per value, each contrast's effect set against its effect at the value the main reading uses, as a fork
+    is (_effect_turn). Values that differ raise one 'depends on choice'; out.across keeps every value's comparison for
+    the Result lines, and, with two or more contrasts, the contrast of largest |effect| at each value (a fact: compare
+    has no test of one contrast against another, so it is no problem of its own)."""
+    record = values.record
+    choice, by = a.get('param') or a['by'], a['by']
+    name = f'{a["column"]} across {choice}'
+    file = rs._file_of(record, a['table'])
+    if values.per != 'sample':
+        out.not_compared[name] = f'one value per {values.per}, not per sample'
+        return []
+    rows = rs.reading_rows(record, {**a, 'where': dict(a.get('where') or {})}, values.values(),
+                           list(values.jobs.values()), evidence=True)
+    groups = rs.across_values(rows, by)
+    if not groups:
+        out.not_compared[name] = 'no value in this call'
+        return []
+    if len(groups) > rs.ACROSS_COMPARED:
+        out.not_compared[name] = (f'{len(groups)} values, more than {rs.ACROSS_COMPARED} to compare one by one; each '
+                                  f'value is in {file}')
+        return []
+    at = rs.across_at(a, record, values.params)
+    ref = next((v for v in groups if rs.same_value(v, at)), None)
+    if ref is None:
+        out.not_compared[name] = f"no row at the main reading's value ({choice} {at}) in {file}"
+        return []
+    subs = {}
+    for i, v in enumerate(groups):
+        source, why = _reading_by_sample(values, {**a, 'where': {**(a.get('where') or {}), by: v}})
+        if source is None:
+            out.not_compared[f'{name} at {v}'] = why
+            continue
+        subs[v] = _compare(source, ds, value=a['column'], label=f'{label}-across{i}', _side=True, **args)
+    if ref not in subs:
+        return []
+    mains = {r.get('contrast'): r for r in rs.primary_rows(subs[ref].rows)}
+    turns = {}
+    for v, sub in subs.items():
+        for row in rs.primary_rows(sub.rows) if v != ref else []:
+            m = mains.get(row.get('contrast'))
+            kind, sa, _, _ = _effect_turn(m, row, None, None, values.values())
+            if kind:
+                turns.setdefault(v, []).append((row.get('contrast'), kind, sa))
+    largest = {}
+    if len(mains) > 1:
+        for v, sub in subs.items():
+            effects = [(abs(rs.num(r.get('effect'))), r.get('contrast')) for r in rs.primary_rows(sub.rows)
+                       if rs.num(r.get('effect')) is not None]
+            if effects:
+                largest[v] = max(effects)[1]
+    differs_by = a.get('differs_by') or f'{choice} (the values in {file}, column {by})'
+    out.across[name] = {'choice': choice, 'ref': ref, 'file': file, 'subs': subs, 'turns': turns, 'largest': largest,
+                        'differs_by': differs_by}
+    if not turns:
+        return []
+    others = len(subs) - 1
+    said = {'opposite signs': 'opposite signs, both apart from 0',
+            'apart under one only': 'a change apart from 0 at one of the two values only',
+            'units on opposite sides': 'units outside the reference range on opposite sides',
+            'signs differ, no spread': 'signs that differ where this call gives no spread for one or both, so it '
+                                       'cannot tell whether either is beyond noise'}
+    texts, kinds = [], []
+    for kind, words in said.items():
+        hit = {v: [c for c, k, _ in t if k == kind] for v, t in turns.items()}
+        hit = {v: cs for v, cs in hit.items() if cs}
+        kinds.append((kind, len(hit), others, 'values'))
+        if hit:
+            texts.append(f'{words} against {choice} {ref} at {len(hit)} of {others} values ('
+                         + '; '.join(f'{v}: {", ".join(map(str, cs))}' for v, cs in hit.items()) + ')')
+    contrasts = list(dict.fromkeys(c for t in turns.values() for c, _, _ in t))
+    by_contrast = {v: {r.get('contrast'): r for r in rs.primary_rows(sub.rows)} for v, sub in subs.items()}
+
+    def at_value(v, c):
+        r = by_contrast[v].get(c)
+        if r is None:
+            return f'{v} no row'
+        said = ', '.join(x for x in (rs.short_spread(r, 'effect'),
+                                     f'p {rs.g(r.get("p"))}' if rs.num(r.get('p')) is not None else '') if x)
+        return f'at {v}{" (main)" if v == ref else ""} {rs.g(r.get("effect"))}' + (f' ({said})' if said else '')
+    every = '; '.join(f'{c} ' + ', '.join(at_value(v, c) for v in subs) for c in contrasts)
+    head = rs.fork_head(f'The effect on {a["column"]} at {choice} {ref}', current.get('answers'),
+                        f'the effect at the other values of {choice} in {file}', a['answers'], differs_by)
+    texts = [t[0].upper() + t[1:] for t in texts]
+    text = (f'{head}: {texts[0][0].lower()}{texts[0][1:]}.' + ''.join(f' {t}.' for t in texts[1:])
+            + f' Each contrast that differs, at every value: {every}.')
+    if largest and len(set(largest.values())) > 1:
+        text += (' The contrast of largest |effect|: ' + '; '.join(f'{c} at {", ".join(v for v in largest if largest[v] == c)}'
+                                                                  for c in dict.fromkeys(largest.values()))
+                 + ' (no test between contrasts).')
+    means = []
+    if any(k in ('opposite signs', 'units on opposite sides') for t in turns.values() for _, k, _ in t):
+        means.append(f'the direction depends on {choice}')
+    if any(k == 'apart under one only' for t in turns.values() for _, k, _ in t):
+        means.append(f'a claim of a change there holds at some values of {choice} only; not apart is not evidence of '
+                     'no change')
+    if not means:
+        means.append(f'whether the direction depends on {choice} is not known from this call')
+    action = (f'give the value of {choice} the question asks for and say why, or the effect at each value where the '
+              f'question does not settle it; say which value each claim uses (the comparison at each value: '
+              + ', '.join(f'{v} {sub.path}' for v, sub in subs.items() if v in turns or v == ref) + ')')
+    return [rs.problem('depends on choice', name, text, '; '.join(means), action, n=len(turns), of=others,
+                       unit='values', items=[f'{choice}={v}' for v in turns], measure=values.name,
+                       fork={'base': f'{current["column"]} at {choice} {ref}', 'reading': name, 'kinds': kinds})]
+
+
+def _effect_turn(m, row, least_a, least_b, rows, opposite=False):
+    """(kind, separated a, separated b, units) of one contrast's effect under two readings (or two values of a choice):
+    kind by rs.admit('sign') where the signs differ ('opposite signs', 'apart under one only', 'signs differ, no
+    spread'), 'units on opposite sides' where neither gives a spread and the units lie outside the reference range on
+    opposite sides, or None. `units`: (side a, side b, opposite) when the units' places were read, else None."""
+    a, c = (rs.sign(m.get('effect')) if m else None), rs.sign(row.get('effect'))
+    if c is not None and opposite:
+        c = not c
+    if a is None or c is None or a == c:
+        return None, None, None, None
+    sa, sc = rs.separated(m, 'effect', least_a, rows), rs.separated(row, 'effect', least_b, rows)
+    ua, uc = rs.unit_side(m), rs.unit_side(row)
+    if sa is None and sc is None and ua and uc:
+        # no spread on either side, yet each unit's place against the reference range is the units' own evidence
+        # (9 of 14 forks had both libraries inside the WT range under both readings): a fork only where
+        # units lie outside the range on opposite sides under the two readings
+        uc_ = {'above': 'below', 'below': 'above'}.get(uc, uc) if opposite else uc
+        apart = {ua, uc_} == {'above', 'below'}
+        return ('units on opposite sides' if apart else None), sa, sc, (ua, uc, apart)
+    kind = rs.admit('sign', values=[(1 if a else -1, sa), (1 if c else -1, sc)])
+    return kind, sa, sc, None
 
 
 def _reading_by_sample(values, reading):
@@ -1839,9 +2279,11 @@ def _compare_text(out, column, label):
     heading = f'# compare {column}' + (f' (label {label})' if label else '') + f': {out.status}'
     line2 = (f'Reference {design["reference"]}; compared: {", ".join(design["conditions"])}. Folder: {out.folder}')
     lines = [rs.design_line(design)]
-    beside_rows = {col: {r.get('contrast'): r for r in rs.primary_rows(sub.rows)} for col, sub in out.beside.items()}
-    for r in rs.primary_rows(out.rows):
+    beside_rows = {col: {r.get('contrast'): r for r in rs.result_rows(sub.rows)} for col, sub in out.beside.items()}
+    for r in rs.result_rows(out.rows):
         lines.append(f'- {rs.test_row_text(r)}')
+        if out.least and rs.num(r.get('effect')) is not None and abs(rs.num(r['effect'])) <= out.least[0]:
+            lines.append(f'  no direction: the effect is within the least difference {out.least[1]} of {column}')
         if rs.reference_range_text(r, design['reference']):
             lines.append(f'  {rs.reference_range_text(r, design["reference"])}')
         for col, by in beside_rows.items():
@@ -1849,10 +2291,28 @@ def _compare_text(out, column, label):
             if b:
                 same = rs.sign(b.get('effect')) == rs.sign(r.get('effect'))
                 differs = out.differs_by.get(col)
+                units = out.by_units.get(col, {}).get(r.get('contrast'))
                 lines.append(f'  beside {col}' + (f' (differs by {differs})' if differs else '')
                              + f': effect {rs.g(b.get("effect"))}'
                              + (f', p {rs.g(b.get("p"))}' if rs.num(b.get('p')) is not None else ', no p')
-                             + ('; same sign' if same else '; opposite sign'))
+                             + ('; same sign' if same else '; opposite sign')
+                             + (_units_text(units, column, col) if units and not same else ''))
+        for name, x in out.across.items():
+            effects = [(v, {q.get('contrast'): q for q in rs.result_rows(sub.rows)}.get(r.get('contrast')))
+                       for v, sub in x['subs'].items()]
+            turned = [v for v, t in x['turns'].items() if any(c == r.get('contrast') for c, _, _ in t)]
+            lines.append(f'  across {x["choice"]} ({x["file"]}): '
+                         + '; '.join(f'{v}{" (main)" if v == x["ref"] else ""} effect {rs.g((e or {}).get("effect"))}'
+                                     for v, e in effects)
+                         + ('; differs at ' + ', '.join(turned) + ' (Problems)' if turned else
+                            f'; same sign as at {x["ref"]} at every value' if len(effects) > 1 else ''))
+    for name, x in out.across.items():
+        if x['largest']:
+            who = list(dict.fromkeys(x['largest'].values()))
+            lines.append(f'- Across {x["choice"]}: the contrast of largest |effect| is ' + (
+                f'{who[0]} at every value' if len(who) == 1 else
+                '; '.join(f'{c} at {", ".join(v for v in x["largest"] if x["largest"][v] == c)}' for c in who))
+                + ' (no test between contrasts).')
     for col, why in out.not_compared.items():
         if why != 'no value in this call':      # a reading with no value in this call is not printed
             lines.append(f'- Not compared: {col} ({why}).')
@@ -1860,8 +2320,21 @@ def _compare_text(out, column, label):
                                 'p_floor, q_bh'),
              ('units.tsv', 'one value per unit'),
              *[(f'beside {col}', f'{sub.path} (the same design on that reading)') for col, sub in out.beside.items()],
+             *[(f'across {x["choice"]}', '; '.join(f'{v} {sub.path}' for v, sub in x['subs'].items())
+                + ' (the same design at each value)') for x in out.across.values()],
              ('CARD.md', 'the design and every row, for people')]
     return rs.render(heading, line2, out.problems, out.choices, lines, files)
+
+
+def _units_text(units, column, col):
+    """The places of the units against the reference range under the two readings, for a contrast with no spread:
+    a fork when they lie outside it on opposite sides, else no fork by the units."""
+    a, b, fork = units
+    if fork:
+        return f'; units {a} the reference range under {column}, {b} it under {col}: opposite directions'
+    if a == b == 'inside':
+        return '; within the reference range under both readings: no fork by the units'
+    return f'; units {a} the reference range under {column}, {b} it under {col}: not on opposite sides, no fork by the units'
 
 
 def _level_of(sample, level):
@@ -1905,7 +2378,7 @@ def _compare_card(folder, column, design, table, out=None):
     call's problems and choices (as in its result), then every row."""
     lines = [f'# Comparison of {column}' + (f': {out.status}' if out is not None else ''), '',
              'Primary test (the test over the design):',
-             *[f'- {rs.test_row_text(r)}' for r in rs.primary_rows(table)], '',
+             *[f'- {rs.test_row_text(r)}' for r in rs.result_rows(table)], '',
              f'Reference: {design["reference"]}; compared: {", ".join(design["conditions"])}; strata: '
              f'{design["strata_field"] or "none"}; units per condition: '
              + '; '.join(f'{c} {len(u)}' for c, u in design['units'].items()),
@@ -1957,7 +2430,7 @@ def _compare_card(folder, column, design, table, out=None):
         if row.get('pair_differences'):
             lines.append(f'|  | pair differences |  | {_clip(row["pair_differences"])} |  |  |  |  |  |  |  |  |  |')
     lines += ['', f'Table: {folder}/comparison.tsv; units: {folder}/units.tsv (one value per unit)', '']
-    (folder / 'CARD.md').write_text('\n'.join(lines))
+    _atomic_text(folder / 'CARD.md', '\n'.join(lines))
 
 
 # --------------------------------------------------------------------------------------------------------------- query
@@ -1969,7 +2442,8 @@ class QueryResult:
     results: dict = field(default_factory=dict)       # step name -> MeasureResult / CompareResult
     answer: str = ''                                  # the result answer block (Markdown), supplied by the query code
     entry: int = None                                 # its run log line number, when the agent made the call
-    problems: list = field(default_factory=list)      # the steps' problems, merged by (kind, object), naming the steps
+    problems: list = field(default_factory=list)      # its own (from the query code: hic.problem) and the steps' problems,
+                                                      # merged by (kind, object), naming the steps
     choices: list = field(default_factory=list)       # the query parameters the caller changed, and its decisions
     text: str = ''                                    # the call's result file (RESULT.md)
 
@@ -1996,12 +2470,18 @@ def query(name, ds, **params):
     with runlog.call() as top:
         try:
             out = _query(name, ds, **params)
+        except PlanOnly as stop:
+            if top:
+                runlog.planned('query', name, stop, call={'dataset': getattr(ds, 'name', ds), 'given': params,
+                                                          'resolved': getattr(stop, 'resolved', None)})
+            raise
         except Exception as exc:
             if top:
                 runlog.failed('query', name, exc)
             raise
         if top and isinstance(out, QueryResult):
-            out.entry = runlog.write('query', name, out.status, out.result_path, problems=out.problems)
+            out.entry = runlog.write('query', name, out.status, out.result_path, problems=out.problems,
+                                     choices=out.choices)
             runlog.show(out.text)
         return out
 
@@ -2035,6 +2515,9 @@ def _query(name, ds, **params):
         try:
             with ledger.inside_query(name, query_id):
                 out = module.run(hicrun, ds, resolved, folder)
+        except PlanOnly as stop:
+            stop.resolved = resolved                # the query's parameters, defaults included, for the plan record
+            raise
         except Exception as exc:
             ledger.append(id=query_id, caller=outer, kind='query', query=name, folder=str(folder), params=resolved,
                           dataset=ds.name, error=True, error_text=f'{type(exc).__name__}: {exc}'[-4000:])
@@ -2051,9 +2534,10 @@ def _query(name, ds, **params):
 
 
 def _query_findings(out, spec, given, resolved):
-    """The query's problems (its steps' problems merged by kind and object, naming the steps), its changed
-    parameters, and its result file: the answer block in the Result section."""
-    problems = []
+    """The query's problems (its own, which the query code gives as QueryResult(problems=[hic.problem(...)]), and its
+    steps' problems, merged by kind and object, naming the steps), its changed parameters, and its result file: the
+    answer block in the Result section."""
+    problems = [{**p, 'from': [], 'items': list(p.get('items') or []), 'via': []} for p in out.problems or []]
     steps = [(k, v) for k, v in (out.results or {}).items() if isinstance(v, (MeasureResult, CompareResult))]
     for key, step in steps:
         name = step.name if isinstance(step, MeasureResult) else 'compare'
@@ -2061,11 +2545,12 @@ def _query_findings(out, spec, given, resolved):
                      for p in step.problems]      # the query writes its steps' problems in full
     out.problems = rs.merge(problems)
     out.choices = [{'param': k, 'value': v, 'how': 'changed', 'default': spec[k].get('default'),
-                    'text': f'{k} = {v!r} ({rs.given_text(spec[k].get("default"))})'}
+                    'text': f'{k} = {v!r} ({rs.given_text(spec[k].get("default"))})', **rs.decision_of(spec[k])}
                    for k, v in given.items() if v != spec[k].get('default')]
     # a parameter marked decision: at its default is a key decision of this call too, as on a measure
     out.choices += [{'param': k, 'value': resolved.get(k), 'how': 'default', 'default': e.get('default'),
-                     'text': f'{k} = {resolved.get(k)!r} (default; a decision: hic describe {out.name})'}
+                     'text': f'{k} = {resolved.get(k)!r} (default; a decision: hic describe {out.name} --detail)',
+                     **rs.decision_of(e)}
                     for k, e in spec.items() if isinstance(e, dict) and e.get('decision')
                     and (k not in given or given[k] == e.get('default'))]
     answer = (out.answer or '').strip()

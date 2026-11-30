@@ -1,5 +1,5 @@
 """How a sample's stored values are normalized (its record's `map_normalization`, else the registration's
-`defaults.map_normalization`) reaches the measure's job as the field `map_normalization` (REQUESTS-devset R6); a
+`defaults.map_normalization`) reaches the measure's job as the field `map_normalization`; a
 sample without it keeps its job and key."""
 import hashlib
 import json

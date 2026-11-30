@@ -40,7 +40,7 @@ def test_the_interval_of_a_reading_is_found_by_its_column_its_initials_or_the_ro
 
 
 def test_opposite_signs_near_zero_are_no_fork_of_direction():
-    rows = [{'md': 0.0052, 'md_low': -0.03, 'md_high': 0.04, 'alt': -0.0041}]       # Q12 r12 spearman, pearson
+    rows = [{'md': 0.0052, 'md_low': -0.03, 'md_high': 0.04, 'alt': -0.0041}]       # spearman, pearson
     items, problems = _items(rows)
     assert not problems and items[1]['agree'] == 0 and items[1]['of'] == 1       # still counted on the Beside line
     both = [{'md': 0.01, 'md_low': -0.01, 'md_high': 0.04, 'alt': -0.004, 'alt_low': -0.02, 'alt_high': 0.01}]
@@ -53,9 +53,9 @@ def test_one_apart_from_zero_is_a_change_under_one_choice_only():
     _, problems = _items(rows)
     (p,) = problems
     assert p['kind'] == 'depends on choice' and (p['n'], p['of']) == (1, 1)
-    assert 'differ in whether there is a change' in p['text'] and 'opposite signs' not in p['text']
-    assert '-0.3 (interval -0.5 to -0.1, apart from 0) against 0.9 (interval -0.2 to 2, holds 0)' in p['text']
-    assert p['means'].startswith('whether there is a change depends on unit')
+    assert 'a change apart from 0 under one of them only' in p['text'] and 'opposite signs' not in p['text']
+    assert '-0.3 (interval -0.5 to -0.1, apart from 0) against 0.9 (interval -0.2 to 2 holds 0)' in p['text']
+    assert p['means'].startswith('a claim of a change there holds under one of the two choices only (unit)')
 
 
 def test_the_main_reading_carries_the_interval_its_row_gives():
@@ -71,7 +71,7 @@ def test_both_apart_with_opposite_signs_or_no_spread_at_all_is_a_flip():
     (p,) = _items(apart)[1]
     assert 'opposite signs in 1 of 1' in p['text'] and 'no spread' not in p['text']
     (q,) = _items([{'md': 0.3, 'alt': -0.4}])[1]
-    assert 'no spread (no interval, no values per unit) for md and alt' in q['text']
+    assert 'no spread for md and alt (no interval, no values per unit)' in q['text']
     assert _items([{'md': 0.3, 'md_low': 0.1, 'md_high': 0.5, 'alt': -0.4}])[1]       # alt unknown: still reported
     assert not _items([{'md': 0.3, 'md_low': -0.1, 'md_high': 0.5, 'alt': -0.4}])[1]  # md holds 0, alt unknown
 
@@ -87,7 +87,8 @@ def test_compare_judges_a_fork_on_the_interval_of_each_contrast(tmp_path, monkey
     _fake_compare_job(tmp_path, monkeypatch, ci=ci)
     out = api.compare(values, ds, reference='wt')
     (p,) = [x for x in out.problems if x['kind'] == 'depends on choice']
-    assert 'differ in whether there is a change in 1 of 1 contrasts' in p['text'] and 'holds 0' in p['text']
+    assert 'a change apart from 0 under one of them only in 1 of 1 contrasts' in p['text'] and 'holds 0' in p['text']
+    assert 'holds 0, holds 0' not in p['text']
     ci['A'] = (-0.5, 1.5)                                       # neither apart from 0: no problem
     again = api.compare(values, ds, reference='wt', label='again')
     assert not [x for x in again.problems if x['kind'] == 'depends on choice']
@@ -133,8 +134,8 @@ def test_a_method_flag_points_to_the_column_that_holds_the_number(tmp_path, monk
         f.cache_clear()
     try:
         rows = [{'perm_z_mean': '-1.6', 'z': '-4'}]
-        assert api._flag_action('note', rows) == ('report perm_z_mean, z of these rows (values.tsv): the part whole '
-                                                  'chromosomes give')
+        assert api._flag_action('note', rows) == 'give perm_z_mean, z of these rows together (values.tsv); hic describe note'
+        assert api._flag_means('note') == 'the part whole chromosomes give'
         assert api._flag_action('note', [{'p': 0.1}]) == 'hic describe note says how to read it'
     finally:
         for f in (config.config, catalog.methods):
@@ -147,8 +148,19 @@ def test_a_main_reading_of_failed_jobs_says_so():
     assert 'no row of values.tsv holds it' in rs.reading_line(item)
 
 
+def test_a_main_reading_with_only_empty_cells_says_why_it_was_not_made():
+    # interval_mark_change with no x: the row is there, its cell empty; the line said "H3K4me1 ." before
+    item = {'role': 'main', 'column': 'spearman_events', 'file': 'values.tsv', 'where': {}, 'answers': '',
+            'rows': [((('sample', 'H3K4me1'),), '')], 'spread': [''],
+            'absent': 'no x given: join intervals.tsv to x in feature_association'}
+    assert rs.reading_line(item) == ('spearman_events (values.tsv): no value: no x given: join intervals.tsv to x in '
+                                      'feature_association')
+    assert rs.reading_line({**item, 'absent': ''}).endswith('no value: no row of values.tsv holds it in this call')
+    assert 'absent' in rs.READING_KEYS
+
+
 def test_two_values_a_side_are_no_evidence_of_spread():
-    """Q19 r7 vs_flanks_bp_weighted: a range over two library pairs, both of one sign, is not 'apart from 0'; nor are
+    """vs_flanks_bp_weighted: a range over two library pairs, both of one sign, is not 'apart from 0'; nor are
     two values a side of a compare row (replicates_are_the_unit: fewer than three units a side, no test)."""
     two_pairs = {'change': 0.0364, 'pair_min': 0.0175, 'pair_max': 0.0553, 'n_pairs': 2}
     assert rs.intervals(two_pairs, 'change') == [] and rs.separated(two_pairs, 'change') is None
@@ -162,7 +174,7 @@ def test_two_values_a_side_are_no_evidence_of_spread():
 
 
 def test_the_block_interval_comes_first_and_each_interval_stays_with_its_row():
-    """Q12 r13 matched_culture_E1: two rows with one label; the second row's object-bootstrap interval was printed for
+    """matched_culture_E1: two rows with one label; the second row's object-bootstrap interval was printed for
     both. The block interval is read first, and each row prints its own."""
     rows = [{'sample': 'm', 'md': 0.0501, 'md_low': 0.0321, 'md_high': 0.0672, 'md_block_low': 0.0336,
              'md_block_high': 0.0646, 'alt': 0.0449},

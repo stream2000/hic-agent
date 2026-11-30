@@ -54,11 +54,11 @@ def test_shared_text_fills_declared_values_and_own_text_wins(assets):
 
 def test_question_parameters_print_once_with_their_options(assets):
     _write_shared(assets)
-    page = describe('m')
+    page = describe('m', detail=True)
     assert page.count('shared X') == 1 and page.count('own all') == 1
 
 
 def test_a_set_without_shared_definitions_still_describes(assets):
     assert catalog.shared_parameters() == {}
     assert param_entry('weight', MEASURE['parameters']['weight'])['alternatives'] == [('NONE', None)]
-    assert describe('m')
+    assert describe('m', detail=True)

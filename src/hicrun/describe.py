@@ -2,6 +2,7 @@
 import textwrap
 
 from hicrun import catalog
+from hicrun.result import fork_base
 
 
 def _para(text, indent=''):
@@ -27,16 +28,24 @@ def param_entry(key, entry):
     return entry
 
 
-def _param_lines(spec, keys=None, above=()):
+def _param_lines(spec, keys):
+    """Each parameter of `keys` once: its default and choices, its decision (why this value, what the other would do,
+    when to change it) and auto rule when it has them, then its meaning, source and the text of each other value."""
     lines = []
-    for key, entry in (spec or {}).items():
-        if (keys is not None and key not in keys) or key in above:
-            continue
-        entry = param_entry(key, entry)
-        line = f'  {key} = {entry.get("default")!r}'
-        if entry.get('choices'):
-            line += f'   (one of {entry["choices"]})'
-        lines.append(line)
+    for key in keys:
+        raw = spec[key] if isinstance(spec[key], dict) else {'default': spec[key]}
+        entry = param_entry(key, raw)
+        lines.append(f'  {key} = {entry.get("default")!r}' + (f'   (one of {entry["choices"]})' if entry.get('choices') else ''))
+        if raw.get('decision'):
+            lines.append(_para(raw['decision'], '      '))
+        auto = raw.get('auto')
+        if auto:
+            needs = ', '.join(auto.get('needs') or [])
+            lines.append(_para(f'rule: {auto["rule"]}' + (f' (source: {auto["source"]})' if auto.get('source') else ''),
+                               '      '))
+            if needs or 'fallback' in auto:
+                lines.append(_para((f'reads: {needs}. ' if needs else '') + (f'Without it: {auto.get("fallback")!r}, '
+                                   'reported as a problem of the call.' if 'fallback' in auto else ''), '      '))
         if entry.get('says'):
             lines.append(_para(entry['says'], '      '))
         if entry.get('source'):
@@ -46,23 +55,32 @@ def _param_lines(spec, keys=None, above=()):
     return lines
 
 
-def decision_lines(record):
-    """The parameters marked `decision:` and the `auto:` rules: value, why, when to change it."""
+def _items(value):
+    return [value] if isinstance(value, str) else list(value or [])
+
+
+def caution_lines(record):
+    """`read_first`, the method notes and `limits` as one list, each text once (an exact repeat is left out)."""
+    seen, out = set(), []
+    for text in [*_items(record.get('read_first')), *method_lines(record), *_items(record.get('limits'))]:
+        flat = ' '.join(str(text).split())
+        if flat.lower() not in seen:
+            seen.add(flat.lower())
+            out.append(_para(f'- {flat}', '  '))
+    return out
+
+
+def output_lines(record):
+    """The output tables: each table with its file, then one line per column with what it holds."""
     out = []
-    for key, entry in (record.get('parameters') or {}).items():
-        if not isinstance(entry, dict) or not (entry.get('decision') or entry.get('auto')):
-            continue
-        out.append(f'  {key} = {entry.get("default")!r}' + (f'   (one of {entry["choices"]})' if entry.get('choices') else ''))
-        if entry.get('decision'):
-            out.append(_para(entry['decision'], '      '))
-        auto = entry.get('auto')
-        if auto:
-            needs = ', '.join(auto.get('needs') or [])
-            out.append(_para(f'rule: {auto["rule"]}' + (f' (source: {auto["source"]})' if auto.get('source') else ''),
-                             '      '))
-            if needs or 'fallback' in auto:
-                out.append(_para((f'reads: {needs}. ' if needs else '') + (f'Without it: {auto.get("fallback")!r}, '
-                                 'reported as a problem of the call.' if 'fallback' in auto else ''), '      '))
+    for table, spec in (record.get('outputs') or {}).items():
+        spec = spec if isinstance(spec, dict) else {'file': spec}
+        out.append(f'  {table} ({spec.get("file", table)})')
+        for col, text in (spec.get('columns') or {}).items():
+            out.append(_para(f'{col}: {text}', '      '))
+        for k, v in spec.items():
+            if k not in ('file', 'columns'):
+                out.append(_para(f'{k}: {v}', '      '))
     return out
 
 
@@ -78,15 +96,49 @@ def reading_lines(record):
         rows = ', '.join(f'{k}={v}' for k, v in (r.get('where') or {}).items())
         return f'{r["column"]} in {file}' + (f' (rows {rows})' if rows else '')
 
+    def against(r):
+        return (f' Each {r["ranks"]} is set against the one {r["against"]}= names (every row against it first, then '
+                'the other pairs).' if r.get('against') else '')
     main = spec['main']
-    out = [_para(f'Main reading: {where(main)}' + (f': {main["answers"]}' if main.get('answers') else ''))]
+    out = [_para(f'Main reading: {where(main)}' + (f': {main["answers"]}' if main.get('answers') else '') + against(main))]
+    for a in spec.get('also') or []:
+        out.append(_para(f'Main reading of another comparison: {where(a)}' + (f': {a["answers"]}' if a.get('answers')
+                                                                              else '') + against(a)
+                         + ' (printed as a Main line when the call makes it; not set against the main reading)', '  '))
     for b in spec.get('beside') or []:
         out.append(_para(f'Read beside it: {where(b)}' + (f': {b["answers"]}' if b.get('answers') else '')
                          + (f' (differs by {b["differs_by"]}' + (f'; another way to read {b["of"]}' if b.get('of')
                                                                     else '') + ')' if b.get('differs_by') else ''), '  '))
-    if spec.get('change'):
-        out.append(_para('These readings are changes: a beside reading of the other sign is reported as a problem '
-                         '(depends on choice); report both and say which one each claim uses.', '  '))
+    for a in spec.get('across') or []:
+        file = ((record.get('outputs') or {}).get(a['table']) or {}).get('file', a['table'])
+        rows = ', '.join(f'{k}={v}' for k, v in (a.get('where') or {}).items())
+        uses = f"the call's {a['param']}" if a.get('param') else f'{a["by"]} {a["at"]}'
+        out.append(_para(f'Read along {a.get("param") or a["by"]}: {a["column"]} in {file}'
+                         + (f' (rows {rows})' if rows else '') + f' at every value of {a["by"]} the table holds, '
+                         f'each set against the rows at the value {a.get("of") or main["column"]} uses ({uses}): '
+                         f'{a["answers"]}.', '  '))
+    if spec.get('across'):
+        out.append(_para('Along each of these, a value whose rows point the other way, or are apart from 0 where those '
+                         'are not, is reported as a problem (depends on choice) with every value\'s numbers.', '  '))
+    signed = []         # the forks set against their base by direction, as result.readings sets them
+    for b in spec.get('beside') or []:
+        base = fork_base(spec, b)
+        if base is None:
+            continue
+        same = (b.get('table') or summary) == (base.get('table') or summary)
+        if not (spec.get('change') or (b['column'] == base['column'] and same
+                                       and (b.get('where') or {}) != (base.get('where') or {}))):
+            continue
+        counts = ((b.get('test') or {}).get('binomial')) or ((base.get('test') or {}).get('binomial'))
+        how = ('its sign read the other way' if b.get('sense') == 'opposite' else
+               'which of the two counts is larger' if counts else 'sign')
+        rows = lambda r: f' (rows {", ".join(f"{k}={v}" for k, v in r["where"].items())})' if r.get('where') else ''
+        signed.append(f'{b["column"]}{rows(b)} against {base["column"]}{rows(base)} ({how})')
+    if signed:
+        out.append(_para('Set against each other by direction: ' + '; '.join(signed) + '. Where they point opposite '
+                         'ways, or only one of them is apart from 0, the call reports it as a problem (depends on '
+                         'choice): give the reading the question asks for and say why, or both where the question '
+                         'does not settle it, and say which reading each claim uses.', '  '))
     return out
 
 
@@ -118,8 +170,9 @@ def method_lines(record):
 
 
 def _describe_method(name, r):
-    lines = [f'{r.get("title", name)}  [method note {name}]', '', _para(r.get('says', '')), '']
-    for key, head in (('approach', 'Settled approach:'), ('report', 'Report:'), ('deviate', 'When to deviate:')):
+    lines = [f'{r.get("title", name)}  [method note {name}]',
+             _para(f'Its report, the reading to give, is on hic describe {name}.'), '', _para(r.get('says', '')), '']
+    for key, head in (('approach', 'Settled approach:'), ('deviate', 'When to deviate:')):
         items = r.get(key) or []
         items = [items] if isinstance(items, str) else items
         if items:
@@ -132,86 +185,112 @@ def _describe_method(name, r):
     return '\n'.join(lines)
 
 
-def family_lines(record):
-    """What a placed asset answers, what it does not, and its place in an analysis family (families.yaml)."""
-    if not record.get('question'):
-        return []
-    out = [_para(f'Answers: {record["question"]}')]
-    if record.get('not_for'):
-        out.append(_para(f'Not for: {record["not_for"]}'))
-    fams = catalog.families()
-    for fam, aspect in catalog.placements(record):
-        if fam in fams:
-            aspects = aspect if isinstance(aspect, list) else [aspect]
-            out.append(_para(f'Family: {fams[fam].get("title", fam)}, sub-question {", ".join(map(str, aspects))} '
-                             f'(the other sub-questions and their assets: hic catalog {fam})'))
-    return out + ['']
+def section_reading_lines(record):
+    """A query's `readings_by_section`: per part of its result answer block, the main reading and the readings beside
+    it, each with the step whose table holds it."""
+    out = []
+    for section, spec in (record.get('readings_by_section') or {}).items():
+        spec = spec or {}
+
+        def where(r):
+            rows = ', '.join(f'{k}={v}' for k, v in (r.get('where') or {}).items())
+            return (f'{r["column"]} (step {r.get("step")}' + (f', table {r["table"]}' if r.get('table') else '')
+                    + (f', rows {rows}' if rows else '') + ')')
+        main = spec.get('main') or {}
+        if main:
+            out.append(_para(f'{section}: main reading {where(main)}' + (f': {main["answers"]}' if main.get('answers') else ''), '  '))
+        for a in spec.get('also') or []:
+            out.append(_para(f'main reading of another question {where(a)}' + (f': {a["answers"]}' if a.get('answers') else ''),
+                             '      '))
+        for b in spec.get('beside') or []:
+            out.append(_para(f'beside it {where(b)}' + (f': {b["answers"]}' if b.get('answers') else '')
+                             + (f' (differs by {b["differs_by"]})' if b.get('differs_by') else ''), '      '))
+    return ['Readings by part of the result answer block:', *out] if out else []
 
 
-def describe(name):
+def describe(*names, detail=False):
+    """An asset in two parts. By default, for deciding which assets to use: what tells the candidates apart
+    (catalog.brief_text: what each answers and what not, a query's steps; a method note's report). detail=True, for
+    running one: the definition page of each name, read before writing its call, without what the first part gives
+    (a query's steps are given in full here, by measure name there)."""
+    if not detail:
+        return catalog.brief_text(names)
+    return '\n\n'.join(_describe(name) for name in names)
+
+
+def _describe(name):
+    """The page in the order a call is composed: what it does, the parameters the question sets, the decisions, the
+    readings, what to read first (cautions, method notes, limits), the call (inputs, depth), the other parameters, the
+    output tables, the sources, the cost and where the definition is. Each thing is said once, and what the first part
+    gives (what it answers and what not) is left to it; a query's steps are here in full, the first part names their
+    measures."""
     kind, r = catalog.get(name)
     if kind == 'method':
         return _describe_method(name, r)
-    lines = [f'{r.get("title", name)}  [{kind} {name}]', '', *family_lines(r), _para(r.get('says', '')), '']
-    items = r.get('read_first') or []
-    items = [items] if isinstance(items, str) else items
-    if items:
-        lines += ['Read first:', *[_para(f'- {x}', '  ') for x in items]]
-    lines += [_para(x) for x in method_lines(r)]
-    decided = decision_lines(r)
-    if decided:
-        lines += ['Decisions in this measure (each call lists their values under Choices):', *decided]
-    if r.get('readings'):
-        lines += reading_lines(r)
-    elif r.get('robust'):
-        lines.append(_para(f'Robust reading: {r["robust"]}'))
-    question = [k for k, v in (r.get('parameters') or {}).items() if isinstance(v, dict) and v.get('level') == 'question']
+    lines = [f'{r.get("title", name)}  [{kind} {name}]',
+             _para(f'For writing the call of this asset. Choosing among assets is done on hic describe {name}: '
+                   'what it answers and what not' + (', and the measures it runs' if kind == 'query' else '') + '.'),
+             '', _para(r.get('says', '')), '']
+    if kind == 'query' and r.get('answers'):
+        lines += ['Answers questions like:', *[f'  - {x}' for x in r['answers']], '']
+    spec = r.get('parameters') or {}
+    question = [k for k, v in spec.items() if isinstance(v, dict) and v.get('level') == 'question']
+    decided = [k for k, v in spec.items() if isinstance(v, dict) and (v.get('decision') or v.get('auto'))
+               and k not in question]
+    rest = [k for k in spec if k not in question and k not in decided]
     if question:
-        lines += ['Set for your question (each with its options; the other parameters are under Parameters):',
-                  *_param_lines(r.get('parameters'), keys=question)]
-    if items or r.get('robust') or r.get('readings') or decided or question or r.get('methods'):
-        lines.append('')
+        lines += ['Set for your question (each with its options):', *_param_lines(spec, question), '']
+    if decided:
+        lines += [f'Decisions in this {kind} (each call lists their values under Choices):',
+                  *_param_lines(spec, decided), '']
+    if r.get('readings'):
+        lines += [*reading_lines(r), '']
+    elif r.get('readings_by_section'):
+        lines += [*section_reading_lines(r), '']
+    elif r.get('robust'):
+        lines += [_para(f'Robust reading: {r["robust"]}'), '']
+    cautions = caution_lines(r)
+    if cautions:
+        lines += ['Read first (cautions, method notes, limits):', *cautions, '']
     if kind == 'query':
-        if r.get('answers'):
-            lines += ['Answers questions like:', *[f'  - {x}' for x in r['answers']], '']
+        lines += ['Call:', f'  hic.query({name!r}, ds, ...)   or   hic query {name} <dataset> key=value ...',
+                  '  A query takes the parameters of this page only: label=, units=, depth_draws= and cores_per_job= '
+                  'are options of hic.measure, and a query refuses them.']
         if r.get('steps'):
-            lines += ['Steps (each a measure or comparison; all run by hic.query):']
-            for i, step in enumerate(r['steps'], 1):
-                lines.append(_para(f'{i}. {step}', '  '))
-            lines.append('')
-        lines += ['Call:', f'  hic.query({name!r}, ds, ...)   or   hic query {name} <dataset> key=value ...', '']
+            lines += ['Steps (each a measure or comparison; all run by hic.query):',
+                      *[_para(f'{i}. {step}', '  ') for i, step in enumerate(r['steps'], 1)]]
+        lines.append('')
     else:
-        lines += [f'Per: {r.get("per", "sample")}  recipe: {r["recipe"]}  image: {r.get("image")}']
+        lines += ['Call:', f'  hic.measure({name!r}, ds, samples=[...], <input>=<result or path>, <param>=<value>)',
+                  "  every measure also takes units= ('registry' default, 'pooled', 'samples', a registry field) and, when "
+                  'it reads maps, depth_draws= (equal-depth draws)',
+                  f'  per {r.get("per", "sample")}; recipe {r["recipe"]} in image {r.get("image")}']
         if r.get('inputs'):
             lines += ['Inputs:', *[_para(f'{k}: {v}', '  ') for k, v in r['inputs'].items()]]
-        if r.get('outputs'):
-            lines += [f'Outputs (tables; columns after Limits): {", ".join(r["outputs"])}']
-        lines += ['', 'Call:', f'  hic.measure({name!r}, ds, samples=[...], <input>=<result or path>, <param>=<value>)',
-                  "  every measure also takes units= ('registry' default, 'pooled', 'samples', a registry field) and, when "
-                  'it reads maps, depth_draws= (equal-depth draws)', '']
+        lines.append('')
         if region_line(r):
             lines += [_para(region_line(r)), '']
-        spec = r.get('depth_sensitive')
-        if spec:
-            draws = int(spec.get('draws', 0) or 0)
+        depth = r.get('depth_sensitive')
+        if depth:
+            draws = int(depth.get('draws', 0) or 0)
             lines += [_para(f'Depth: this measure follows depth. depth_draws default {draws}'
                             + (' (when the compared depths differ, every map is drawn to the lowest cis contacts and the '
                                'measure redone beside full depth)' if draws else '')
-                            + f'; source: {spec.get("source", "")}' + (f'; off because {spec["why_off"]}' if spec.get('why_off') else '')), '']
+                            + f'; source: {depth.get("source", "")}'
+                            + (f'; off because {depth["why_off"]}' if depth.get('why_off') else '')), '']
         if r.get('p_counts'):
             lines += [_para('p and q count: ' + '; '.join(f'{k} = {v}' for k, v in r['p_counts'].items())), '']
-    lines += ['Parameters (default unless you set one; unknown names are refused):',
-              *([_para(f'set for your question, above: {", ".join(question)}', '  ')] if question else []),
-              *_param_lines(r.get('parameters'), above=question), '']
-    if r.get('limits'):
-        lines += ['Limits:', *[_para(f'- {x}', '  ') for x in r['limits']], '']
+    if rest:
+        lines += [('Other parameters' if question or decided else 'Parameters')
+                  + ' (default unless you set one; unknown names are refused):', *_param_lines(spec, rest), '']
     if kind == 'measure' and r.get('outputs'):
-        lines += ['Output columns:', *[_para(f'{k}: {v}', '  ') for k, v in r['outputs'].items()], '']
+        lines += ['Output tables (file) and their columns:', *output_lines(r), '']
     if r.get('sources'):
         lines += ['Sources:', *[_para('- ' + (', '.join(f'{k}: {v}' for k, v in x.items()) if isinstance(x, dict) else str(x)), '  ')
                                 for x in r['sources']], '']
-    if r.get('cost'):
-        lines += [f'Cost: {r["cost"]}', '']
+    cost = r.get('cost')
+    if cost:
+        lines += ['Cost: ' + ('; '.join(f'{k} {v}' for k, v in cost.items()) if isinstance(cost, dict) else str(cost)), '']
     lines.append(f'Definition: {r["_path"]}' + (f'; code: {catalog.recipe_path(r)}' if kind == 'measure' else
                                                 f'; code: {catalog.query_code(r)}'))
     return '\n'.join(lines)

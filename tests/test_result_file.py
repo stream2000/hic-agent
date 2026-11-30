@@ -113,7 +113,7 @@ def test_a_change_of_the_other_sign_in_a_beside_reading_is_a_problem(tmp_path, m
     r = hicrun.measure('profile', ds)
     flips = [p for p in r.problems if p['kind'] == 'depends on choice']
     assert len(flips) == 1 and (flips[0]['n'], flips[0]['of']) == (2, 2)     # one row per sample, both flipped
-    assert 'report both' in flips[0]['action']
+    assert 'until then a sign here is no direction under either reading' in flips[0]['action']   # no spread
 
 
 def test_an_auto_rule_is_a_choice_and_its_fallback_a_validity_problem(tmp_path, monkeypatch):
@@ -265,7 +265,7 @@ def test_the_definition_page_lists_decisions_and_readings(monkeypatch):
                                                                       'fallback': 'E1'}, 'decision': 'the A/B axis'}})
     record['title'] = 'E'
     monkeypatch.setattr(describe_mod.catalog, 'get', lambda name: ('measure', record))
-    page = describe_mod.describe('eig')
+    page = describe_mod.describe('eig', detail=True)
     assert 'Decisions in this measure' in page and 'follows genes' in page and 'the A/B axis' in page
     assert 'Main reading: A' in page and 'Read beside it: B' in page and 'old sentence' not in page
 
@@ -288,6 +288,26 @@ def test_short_and_readable_values_a_label_and_one_finding_per_form():
                                   'A-to-B -1.10) on chr7', 'another finding'])
     assert merged == ['null off centre (perm_z_mean A-to-B -1.72 to -1.10) on chr7', 'another finding']
 
+
+
+def test_a_decision_a_job_could_not_read_says_so_on_its_choices_line():
+    from hicrun import result as rs
+
+    class Job:
+        def __init__(self, facts):
+            self.facts = facts
+
+    record = {'name': 'feature_association', 'parameters': {
+        'baseline_column': {'default': 'reference_mean', 'decision': 'Whether the starting value is held fixed.'}}}
+    missing = {'not_read': {'baseline_column': "x has no column 'reference_mean'"}}
+    every = rs.param_choices(record, {'baseline_column': 'reference_mean'}, {}, {}, [], jobs=[Job(missing), Job(missing)])
+    assert every[0]['text'].endswith("(default; a decision: hic describe feature_association --detail); not read: x has "
+                                     "no column 'reference_mean'")
+    assert every[0]['not_read'] == "x has no column 'reference_mean'"
+    some = rs.param_choices(record, {'baseline_column': 'reference_mean'}, {}, {}, [], jobs=[Job(missing), Job({})])
+    assert some[0]['text'].endswith("not read: x has no column 'reference_mean' (in 1 of 2 jobs)")
+    read = rs.param_choices(record, {'baseline_column': 'reference_mean'}, {}, {}, [], jobs=[Job({})])
+    assert 'not read' not in read[0]['text'] and 'not_read' not in read[0]
 
 def test_method_flags_of_many_samples_are_one_problem_counting_samples(tmp_path):
     class Job:
@@ -342,3 +362,28 @@ def test_a_declared_problem_prints_its_facts_on_the_rows_where_it_holds(tmp_path
     assert 'gap 0.02 to 0.41.' in p['text'] and '0.9' not in p['text']     # wt1, ko3: the condition does not hold
     with pytest.raises(rs.AssetError, match=r'problems\[0\]\.facts'):
         rs.check_record(dict(record, problems=[dict(record['problems'][0], facts=['nope'])]))
+
+
+def _range_row(p, ref, cond):
+    return {'contrast': 'ko vs wt', 'p': p, 'values': json.dumps({'reference': ref, 'condition': cond})}
+
+
+def test_a_comparison_without_a_test_places_each_value_against_the_reference_range():
+    assert rs.reference_range_text(_range_row('', [0.641, 0.788], [0.759, 0.9]), 'wt') == (
+        'values: reference wt 0.641, 0.788 (range 0.641 to 0.788); ko 0.759 inside it, 0.9 above it')
+    assert rs.reference_range_text(_range_row('', [1.0], [0.5, 1.0]), 'wt') == (
+        'values: reference wt 1 (one unit: no range); ko 0.5 below it, 1 equal to it')
+    assert rs.reference_range_text(_range_row('0.04', [1.0, 2.0], [3.0, 4.0]), 'wt') == ''
+    assert rs.reference_range_text({'contrast': 'ko vs wt', 'p': ''}, 'wt') == ''
+
+
+@pytest.mark.parametrize('text', ['a\tb\n1\t2\n', 'a\tb\n1\t2', 'a\tb\n\n1\t\n\t2\n', 'a\tb\n"x\ty"\t2\n',
+                                  'a\tb\r\n1\t2\r\n', 'a\n\n'])
+def test_item_tables_read_as_csv_reads_them(tmp_path, text):
+    """The fast tab split gives the rows csv.reader gives, and falls back to it on quotes and carriage returns."""
+    import csv
+    from hicrun import result as rs
+    path = tmp_path / 't.tsv'
+    path.write_text(text, newline='')
+    with open(path, newline='') as handle:
+        assert list(rs._tsv_rows(path)) == list(csv.reader(handle, delimiter='\t'))

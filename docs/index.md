@@ -26,10 +26,10 @@ digests. What an agent reads first is `src/hicrun/USAGE.md`.
 
 ## Measures
 
-How the asset set designs its measures (one meaning per name, measure-owned settings, sourced parameters, golden
-references, robustness readings beside the primary, method notes, families), with the goal each rule serves and the
-evidence for it, is in the asset set's `sets/light/MEASURE-DESIGN.md`; how to write one is its
-`sets/light/AUTHORING.md`.
+How the asset set designs its measures (one meaning per name, measure-owned settings, sourced parameters, references
+computed by the standard tool, robustness readings beside the primary, method notes, analysis keywords), with the goal each rule serves and the
+evidence for it, is in the asset set's `MEASURE-DESIGN.md`; how to write one is its
+`AUTHORING.md`.
 
 ## Interaction
 
@@ -38,8 +38,7 @@ asset definition page, call result, result answer block, …), is in [interactio
 
 ## Evaluation
 
-How the runtime is evaluated against a coding agent working on its own is in the [evaluation](evaluation/index.md)
-section, starting with [how we score](evaluation/scoring.md).
+How the runtime is evaluated against a coding agent working on its own: [evaluation](evaluation.md).
 
 ## Chinese mirrors
 

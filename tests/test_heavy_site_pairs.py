@@ -1,4 +1,4 @@
-"""site_pair_contacts (site_pairs.py) is a heavy step (REQUESTS-domains R8): keyed on data, parameters, image and a
+"""site_pair_contacts (site_pairs.py) is a heavy step: keyed on data, parameters, image and a
 version, and an older folder without heavy_version counts as version 1 only when its key is one reproduced from
 site_pairs.py version 1 (the folder name is the proof; its facts are the same in earlier drafts)."""
 import json
@@ -49,7 +49,7 @@ def pile(lab):
     return run.run_job('site_pair_contacts', 'group', 'site_pairs.py', {'sites': str(lab.sites)}, dict(PARAMS), {})
 
 
-def _legacy(lab, key):
+def _unversioned(lab, key):
     """A folder as the runtime wrote it before site_pairs.py was heavy: job.json without heavy_version."""
     folder = lab.work / 'jobs' / 'site_pair_contacts' / f'group-{key}'
     folder.mkdir(parents=True)
@@ -62,31 +62,38 @@ def _legacy(lab, key):
 
 
 def test_site_pairs_is_heavy_and_a_helper_edit_keeps_its_result(lab):
-    assert run.HEAVY['site_pairs.py'] == 1
+    assert run.HEAVY['site_pairs.py'] == 2     # 2 since its outputs gained scaled_contacts
     first = pile(lab)
     assert not first.reused and len(lab.calls) == 1
-    assert json.loads((first.folder / 'job.json').read_text())['heavy_version'] == 1
+    assert json.loads((first.folder / 'job.json').read_text())['heavy_version'] == 2
     (lab.assets / 'recipes' / '_hic.py').write_text('def read_job():\n    return 2\n')
     again = pile(lab)
     assert again.reused and again.folder == first.folder and len(lab.calls) == 1
 
 
-def test_legacy_folder_with_a_proven_key_is_version_1(lab, monkeypatch):
-    folder = _legacy(lab, '0123456789abcdef')
+def test_unversioned_folder_with_a_proven_key_is_version_1(lab, monkeypatch):
+    folder = _unversioned(lab, '0123456789abcdef')
     monkeypatch.setattr(run, '_SITE_PAIRS_V1_KEYS', frozenset({'0123456789abcdef'}))
+    monkeypatch.setitem(run.HEAVY, 'site_pairs.py', 1)
     reused = pile(lab)
     assert reused.reused and reused.folder == folder and not lab.calls
 
 
-def test_legacy_folder_with_an_unproven_key_runs_again(lab):
-    _legacy(lab, 'fedcba9876543210')
+def test_a_version_1_folder_runs_again_once_the_version_moves_on(lab, monkeypatch):
+    _unversioned(lab, '0123456789abcdef')
+    monkeypatch.setattr(run, '_SITE_PAIRS_V1_KEYS', frozenset({'0123456789abcdef'}))
+    fresh = pile(lab)           # HEAVY is 2: a folder proven only as version 1 lacks the newer outputs
+    assert not fresh.reused and len(lab.calls) == 1
+
+
+def test_unversioned_folder_with_an_unproven_key_runs_again(lab):
+    _unversioned(lab, 'fedcba9876543210')
     assert 'fedcba9876543210' not in run._SITE_PAIRS_V1_KEYS
     fresh = pile(lab)
     assert not fresh.reused and len(lab.calls) == 1
 
 
-def test_the_running_q03_folder_is_the_proven_one():
-    # reproduced by migration/golden/site_pair_contacts/heavy_v1/prove.py (prove.log)
+def test_the_reproduced_version_1_key_is_the_proven_one():
     assert run._site_pairs_v1({}, {}, '/x/jobs/site_pair_contacts/group-f5bc2598b9ffdf87')
     assert not run._site_pairs_v1({}, {}, '/x/jobs/site_pair_contacts/group-13b9f14a78c4cfe5')
     assert not run._site_pairs_v1({}, {}, None)

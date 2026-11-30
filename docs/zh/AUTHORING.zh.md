@@ -1,16 +1,16 @@
 ---
-title: "为轻量集写一个量（measure）"
+title: "写一个量（measure）"
 status: current
-source: "assets/sets/light/AUTHORING.md (git blob ecb127e6ef02)"
+source: "assets/AUTHORING.md (git blob c8e97048eb2a)"
 ---
 
-> 中文镜像，以英文原文 `assets/sets/light/AUTHORING.md` 为准（git blob 4c9119ba3673，2026-11-29 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob c8e97048eb2a，2026-11-30 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
-# 为轻量集写一个量（measure）
+# 写一个量（measure）
 
 一个量由一份 YAML 定义（`measures/<name>.yaml`）和一个配方（recipe，`recipes/<file>.py`）组成。配方在一个登记的镜像（`images.yaml`）里运行，由 hicrun 调用（`hic measure` / `hicrun.measure`）。没有计划或编译步骤。验证过的查询（verified query，`queries/<name>.yaml` + `.py`）用普通 Python 把量组合起来。
 
-量为什么长成现在这样（设计规则、每条规则服务的目标、它们换来了多少可测的收益、还有什么没解决），在 `assets/sets/light/MEASURE-DESIGN.md` 里说明。
+量为什么长成现在这样（设计规则、每条规则服务的目标、它们换来了多少可测的收益、还有什么没解决），在 [MEASURE-DESIGN.md](MEASURE-DESIGN.zh.md) 里说明。
 
 ## 配方协议
 
@@ -29,7 +29,7 @@ write_result(job, tables={'<output name>': out / 'x.tsv'}, files={'plot': out / 
 - 表写成带表头的 TSV。每样本的汇总表只有一行，它的列列在 `summary.columns` 下。hicrun 把这些列合并进 `values.tsv`（每个样本一行），供 `compare` 使用。
 - 表和说明里不放结论性的词（不写 “significant”“changed”“stronger”）。比较属于 `hicrun.compare`：它在独立单位上做检验，使用登记里的分层和配对，并给出每个 p 及其下限（floor）。量给出每个样本的值；当定义是一个分组量时，给出每组的值。
 - 出错时要明确报错。如果某一步给不出正确的数字，就带着原因和怎么才能修好抛出错误。绝不悄悄返回不完整的结果。工具用不了的区域（例如没有 GC 的臂）要跳过，并列在 facts 里。
-- 共用的辅助函数：`_hic.py` 和 `_stats.py` 归协调者（coordinator）所有。一个族（family）的辅助函数放进 `_<family>.py`。
+- 共用的辅助函数：`_hic.py` 和 `_stats.py` 给每个族用；要改先和维护者商量。一个族（family）的辅助函数放进 `_<family>.py`。
 
 ## 定义字段
 
@@ -43,8 +43,14 @@ readings:                         # 可选：主读数和并排的读数（见�
   change: true                    # 可选：读数是带符号的变化量；每个分叉都和它的基准读数比正负号
   main: {column: <col>, table: <output>, where: {<col>: <value>}, answers: <它回答什么>}
   beside: [{column: <col>, table: <output>, answers: <它回答什么>, differs_by: <它差在哪个选择>}]
+  across: [{table: <output>, column: <col>, by: <存选择取值的列>, param: <参数> | at: <取值>, answers: <它回答什么>}]
+  # 任何读数都可选（见下文「读数之间互相比」）：sense: opposite（分叉）、least_difference: <数或列>、
+  # test: {binomial: [<a>, <b>]} | {p: <列>} | {rows: {count: <列>, total: <列>}}、ranks: <列>、
+  # why_empty: <列>、defined_where: {<列>: <值或 [值]>}、lower_bound: <列>（见下文「按定义为空的格」）
 problems: [{kind: validity, when: <汇总列的条件>, object: <regions、samples……>, count: <col>, facts: [<汇总列>], means: <文字>, action: <登记过的参数值、列或调用>}]
-user_says: [<用户会用的说法>]
+keywords: [<main>, <second>]   # keywords.yaml 的一到两个键（见下文「关键词和简表」）
+question: <一句话>              # 它回答什么，和相邻资产相比（见下文「关键词和简表」）
+not_for: <一句话>               # 它不回答什么，以及哪个资产回答
 per: sample | group
 recipe: <file>.py
 image: custardpy-3.6.1            # images.yaml 的一个键
@@ -52,6 +58,7 @@ inputs: {map: ..., <other>: ...}
 references: [gc, arms]            # 配方读取的基因组装配（assembly）表（可选）
 outputs: {<table>: {file: ..., columns: {...}}}
 summary: {table: <table>, columns: [...]}   # 合并进 values.tsv 的每样本数值（或 null）
+pools: <summary column>           # 可选：每个值平均了多少个窗口（loop、位点）的那一列（见下文「读数」）
 cost: {cores: N, minutes_per_sample_100kb: M}
 parameters:
   <name>:
@@ -65,23 +72,22 @@ parameters:
     says: <可选：关于这个参数在这个量里的注意事项>
     decision: <可选：关键决定：为什么是这个默认值，另一个值会怎样，什么时候换>
     auto: {rule: ..., source: ..., needs: [<输入或参照>], fallback: <值>, fallback_means: ..., scope: ...}  # 只用于 default auto
-limits: [<这个数字不测什么、已知的偏差>]
+limits: [<这个数字不测什么、已知的偏差；不重复 read_first：这一页把两者印成一份清单>]
 depth_sensitive:                  # 可选：数字随测序深度变化（计数或已检出特征的集合）
   draws: 1                        # 被比较的深度不同时，默认做等深度抽样（0 = 仅在被要求时）
-  source: <为什么：工具文档、方法论文，或旧库的默认值>
+  source: <为什么：工具文档或方法论文>
   why_off: <draws 为 0 时：为什么默认用全深度>
 p_counts: {<p or q column>: <它数的是什么：单位、bin、基因、区域、环形移位>}   # 当数的不是单位时
 depth_line: false                 # 可选：不加 Depth 行（map_depth、map_draw 本身）
 inputs_at: {<input>: {<input param>: <own param>}}   # 可选：这个量自己持有某个给定结果的那项设置；{param: <own>, grid: resolution} 取整到输入的 bin 网格
 sources: [<papers and tools>]
-migrated_from: {file: sets/core/measures/<old>.yaml, tag: compile-final-20261126, changes: [<相对旧默认值或旧逻辑的每一处改动，附理由>]}
-golden: [<reference directory>]   # 这个量所对照检查的、直接用标准工具的运行
+reference: <可选：这个量对照过的标准工具和版本，例如 `compared with a direct run of cooltools 0.7.0 (image custardpy-3.6.1)`>
 methods: [<method note>]          # 可选：这个量所采用的跨量决定（methods/）
 ```
 
-参数在调用者读到它们的地方解释：`hic describe` 先打印问题层级（question-level）的参数，每个都带它的来源和它接受的每个值的文字。在每个量里含义都相同的名字（`chroms`、`weight`、`resolution`、`view` 等）在 `parameters.yaml` 里解释一次；量自己没有文字的地方，describe 就用那段文字，所以只在含义不同的地方才写自己的。声明参数接受的值（`choices`，或 `alternatives` 的键；`{NONE: }` 采用共用文字），并为每个值写一句话，说明何时使用它，以及选错了会对数字造成什么影响。从一个错误默认值里学到的教训，写进这句话；对一份数据对、对另一份数据错的默认值是决策点（见下面 Decisions），不是一句话；`migrated_from` 保留它的历史。`checks/check_param_guidance.py` 会让没有 level 的参数、以及没有文字的已声明值检查失败。
+参数在调用者读到它们的地方解释：`hic describe` 先打印问题层级（question-level）的参数，每个都带它的来源和它接受的每个值的文字。在每个量里含义都相同的名字（`chroms`、`weight`、`resolution`、`view` 等）在 `parameters.yaml` 里解释一次；量自己没有文字的地方，describe 就用那段文字，所以只在含义不同的地方才写自己的。声明参数接受的值（`choices`，或 `alternatives` 的键；`{NONE: }` 采用共用文字），并为每个值写一句话，说明何时使用它，以及选错了会对数字造成什么影响。从一个错误默认值里学到的教训，写进这句话；对一份数据对、对另一份数据错的默认值是决策点（见下面 Decisions），不是一句话。`checks/check_param_guidance.py` 会让没有 level 的参数、以及没有文字的已声明值检查失败。
 
-`golden` 的条目是相对于实验室金标准参考（golden-reference）根目录的路径（例如 `graduation/core-set/C/references/<name>` 或 `post-release/decompile-plan/migration/golden/<measure>`）。这个根目录在实验室一侧：实验室的运行仓库（runs repository）记录它在哪里，实验室 shell 里 `HICAGENT_GOLDEN` 指向它。hicrun 不读 `golden`；它是告诉维护者参考运行在哪里。不要在量里写任何实验室的绝对路径。
+新的或改过的量，要和在同样输入上直接用标准工具算出的参考值比。每次参考运行放在哪里由维护者在资产集之外记录；`reference:` 写明对照的是哪个工具、哪个版本。hicrun 不读 `reference:`。不要在量里写参考运行的路径。
 
 运行时的约定（属于 hicrun，不属于配方）：
 - `resolution` 的默认值可以是 `finest`（共有的最细层，`finest.min`）、`coarsest`，或带 `nearest: {target: <bp>}` 的 `nearest`（最接近目标的共有层）；运行日志条目会说明它解析成了什么。
@@ -91,6 +97,17 @@ methods: [<method note>]          # 可选：这个量所采用的跨量决定�
 - 单位（Units）：分组输入为每个样本带 `unit` 和 `unit_basis`；没有登记单位时，每个文库是一个单位，`unit_basis` 会这样说明。在单位上做检验的配方，把 `p_counts`（n 数的是什么）写在它的 p 旁边。
 - 数 bin、基因、区域或移位的 p 或 q，要在 `p_counts` 里声明；运行日志条目会把它打印出来。一次调用只给得出这种 p 时（两个条件之间只有一次比较，比如按基因的变化），把它列成一个并排读数，它的 `answers` 写明比的是什么、它不是条件之间的检验；调用结果就在那里印出它，不再每次调用都报一条设计问题。
 - 区间：读数的区间写成 `<column>_low/_high`、`<column>_block_low/_high` 或 `<column>_ci_low/_high`（或用列名首字母：`median_difference` 写 `md_block_low`）；每行一个值的表，写 `block_low/high`、`ci_low/high` 或 `pair_min/max`（带 `n_pairs`）。运行时把主读数和它的区间一起印出，先取块区间，只在区间不含 0 时才把一个分叉的正负号算作方向（`perm_low/high` 这种零分布范围不是区间；不足三个文库对的范围、或某一边不足三个值，都不算散布）。查询在两种选择下互相比的计数要有同类的写明的检验（compartment_comparison：A->B 对 B->A 换区数的两侧二项检验）。
+- 读数之间互相比：运行时把每个分叉和它的基读数在共有的行上比，各自按这次调用自己的证据判（上面的区间、声明的 `test`），读法不同时报「depends on choice」：方向相反；一种下有变化、另一种下没有；一种下找到值、另一种下没有（同一行、格子为空：什么都没找到时把格子写空或 NaN，行要保留；一个读数在哪一行都没有值，是这次没算，不拿来比）；或几行的先后相反。主读数在等深图上的值（`depth_sensitive`）也照这样和主读数比，算按深度的分叉，不用另写并排读数。读数可以声明的字段：
+  - `sense: opposite`（分叉）：它的变化和基读数的变化衡量同一件事，正负号含义相反（近程斜率变平和远近比下降）。比号前先对齐，量里和 compare 里都一样；几行的先后也倒过来。
+  - `least_difference: <数或列>`：不比它大的差（一个 bin：`bin_size`）不算方向，和区间含 0 一样（bin 网格上的值相差整数个 bin，一个 bin 是最小的一步）；两行之间的差、以及 compare 里效应是差的时候也照这样（读所比读数自己的这个字段）。
+  - `test`：这次调用自己的计数怎样把一个值分开，取常规的两侧 5 % 水平：`{binomial: [<计数 a>, <计数 b>]}`（值是同一行上两个计数之差或其中一个，例如上调对下调的调用数：等概率的精确二项检验；读数的方向就是哪个计数更大）、`{p: <列>}`（这一行自己对 0 的 p）、`{rows: {count: <列>}}` 或 `{rows: {count: <列>, total: <列>}}`（两行互相比：计数的等概率精确二项检验，或份额 count/total 的 Fisher 精确检验）。计数要是可比的机会（同一张图上的两类、同一组环上的两个位点集），在 `answers` 里写明。
+  - `ranks: <键列>`：被问的是哪几行更大（两类、两个位点集、各期）。只在这一列（以及只随它变的列，如每个条件的那一个样本）不同的几行互相比：区间不重叠，或 `test` 的按行检验分得开，才算分得开。主读数的 Result 一行写出这次定得下的先后和定不下的几对；分叉的先后相反、两种都分得开时报「depends on choice」，只有一种分得开时写成一种选择下有先后、另一种下没有。组里一个值出现两次（重复）的不在这里排，交给 compare。声明了 `ranks` 的分叉印出自己的先后一行，前三对之外的按分得开、分不开计数。分叉那一行写明它所对的读数（主读数，或它 `of:` 的读数），定义页列出按方向互相比的读数。
+- 沿一个选择的各个取值读（`readings.across`）：同一个读数能在一个选择的几个取值上读时（尾部宽度、侧翼宽度、距离段、阈值），配方写一张表，每个取值一行（再乘上平常的行），量在 `across` 下声明它：`{table, column, by, param | at, answers}`，`of`、`where`、`differs_by`、`ranks`、`why_empty`、`defined_where` 和 `lower_bound` 和并排读数一样。`by` 是存取值的列，用参数自己的单位。表里要有主读数所用取值的那一行：`param:` 写这个取值是调用里哪个参数的值，选择不是参数值时用 `at:` 写出这个取值（`by` 里的一个词）。这一行要和主读数完全一样（同样的行、同样的重抽样种子，所以区间也一样）。只写值得读的取值，默认值在内：调用的取值和它附近的几个（一个宽度和它的几次减半，取整到 bin），或距离的十倍段。compare 对每个取值跑一次它的设计，取值超过十二个的 across 读数不跑（会说明）。两种方法（一个统计量、一个背景、一种加权）仍用 `beside`；另一个问题用 `also`。
+
+  主读数的取值是调用自己的选择、但这个选择是一个列表时（几个拟合区间），用一个词给它那一行命名（`fit: range_1`）并用 `at:`；和它重复的固定行不要写。
+- 按定义为空的格：只在部分行上有定义的读数用 `defined_where: {<列>: <值或 [值]>}` 写明；配方知道某格为什么空时，把原因用文字写进这个读数的 `why_empty` 列（或这一行的 `not_evaluable` 列），有值的格留空；值落在读取窗口之外时用 `lower_bound` 列写明。这几种都不当成「只有一种读法找到了值」来报。从汇总表读的读数，它的 `why_empty` 列也要列进 `summary.columns`：读数是从 values.tsv 读的，而 values.tsv 只有汇总列。
+- `pools: <汇总列>`：每行平均很多窗口的量（在 loop 或位点上叠加的 pileup）写出数这些窗口的那一列。分辨率问题就会说明每个值合并了多少个窗口，免得把很多稀疏窗口的平均值当成一个噪声大的窗口来读。
+- 自己判分叉的查询（把各步的结果互相比）调用 `hicrun.result.admit(rule, ...)`，也就是运行时判量的读数和 compare 的分叉用的同一套规则：`sign`（同一行的值在两种或更多选择下）、`empty`（一个空格是不是没找到值）、`order`（两行排不排先后：跨登记批次的不排）和 `declared`（一条声明的问题算不算分叉）。
 
 ## 决策
 
@@ -98,8 +115,9 @@ methods: [<method note>]          # 可选：这个量所采用的跨量决定�
 
 - **文献定得下的**：和每个参数一样，写默认值和它的 `source`。只有当这个参数取错值在记录过的分析里改变过结论时，才加 `decision:`（一两句：为什么是这个值，另一个值对数字有什么影响，什么时候换）。`hic describe` 把这些一起印成这个量的关键决定；调用结果列出用了什么值。
 - **数据按已发表的规则定的**：`default: auto` 加一个 `auto:` 块：规则 `rule`、出处 `source`、它读的输入（`needs`：这个量的数据输入或参照，不能是比较结果或条件）、缺了某个输入时退回的值 `fallback` 和这意味着什么（`fallback_means`），以及范围 `scope`（逐区域、逐样本）。配方执行规则，把选了什么写成事实：`facts.choices.<parameter> = {value: auto, rule, chosen: {<value>: <count>}, of: <对象个数>, unit: <对象是什么>, fallback: true|false, reason: <为什么退回，每张图同一句>, table: <列出每个对象的文件>}`。运行时把它印出来，并把退回变成一条有效性问题。
-- **定不下的**：两种都站得住、正负号可能不同的读数并排给出，配方能写两种时出自同一个作业。`readings:` 点出主读数（领域通常的读法，带出处）和其余的读数，每个写它回答什么问题。是同一件事另一种读法的并排读数叫分叉：写出它差在哪个选择（`differs_by`）；它是某个并排读数而不是主读数的分叉时，再写那个读数的列（`of: <column>`，例如合并的外部计数的近端和远端分段）。没有 `differs_by` 的并排读数测的是别的东西，从不比正负号。读数可以是一张表里部分行的一列（`where: {reading: vs_flanks}`，`'vs *'` 匹配前缀）；分叉和它的基准是同一张表同一列、只是 `where` 不同，或 `change: true` 时，运行时比较正负号；`compare` 对被比较读数的分叉用同一设计各比一次。它取代 `robust` 一行。查询按子问题声明（`readings_by_aspect: {<aspect>: {main, beside}}`，每个读数用 `step:` 点出存这张表的结果，`values` 是它的逐样本表，成对的列用 `also:`）；它的结果回答块先写主读数、后写并排的。`readings:` 本身是量的形状，运行时打印并校验它。
-- **这次调用自己的计数上的条件**：`problems:`，`when` 写在汇总列上，加上对象 `object`、意味着什么 `means` 和可以怎么办 `action`；`action` 只能指向登记过的参数值、列或调用。`when` 里的阈值要有出处；没有出处就给计数（`> 0`）或不设条件，并在读数的 `answers` 里说明。种类 `kind` 是 `validity`、`left out`、`design` 或 `depends on choice`；最后一种点出数据让一个没有定论的选择变得要紧的地方（量保留文献的默认值），带上让 agent 自己判断的计数，`action` 指向其他取值。判断一个问题要看的事实（领先多少、漏掉多少）写进它的 `facts: [<汇总列>]`，和问题一起、带这次调用在问题成立的行上的值打印出来；它们不是读数，不放进 `readings:`，放进去会被当成答案、当成分叉。
+- **定不下的**：两种都站得住、正负号可能不同的读数并排给出，配方能写两种时出自同一个作业。`readings:` 点出主读数（领域通常的读法，带出处）和其余的读数，每个写它回答什么问题。是同一件事另一种读法的并排读数叫分叉：写出它差在哪个选择（`differs_by`）；它是某个并排读数而不是主读数的分叉时，再写那个读数的列（`of: <column>`，例如合并的外部计数的近端和远端分段）。没有 `differs_by` 的并排读数测的是别的东西，从不比正负号。读数可以是一张表里部分行的一列（`where: {reading: vs_flanks}`，`'vs *'` 匹配前缀）；分叉和它的基准是同一张表同一列、只是 `where` 不同，或 `change: true` 时，运行时比较正负号；`compare` 对被比较读数的分叉用同一设计各比一次。它取代 `robust` 一行。查询按它结果回答块的段声明（`readings_by_section: {<section>: {main, beside}}`，段名就是回答块里的 `**<section>**` 标签；每个读数用 `step:` 点出存这张表的结果，`values` 是它的逐样本表，成对的列用 `also:`）；它的结果回答块先写主读数、后写并排的。`readings:` 本身是量的形状，运行时打印并校验它。
+- **这次调用自己的计数上的条件**：`problems:`，`when` 写在汇总列上，加上对象 `object`、意味着什么 `means` 和可以怎么办 `action`；`action` 只能指向登记过的参数值、列或调用。除了汇总列，`when` 还能取 `units_per_condition`（这次调用里该行所属条件的单位数），以及拿某个参数和它接受的一个值比（`grouping == own and units_per_condition <= 1`）。`when` 里的阈值要有出处；没有出处就给计数（`> 0`）或不设条件，并在读数的 `answers` 里说明。种类 `kind` 是 `validity`、`left out`、`design` 或 `depends on choice`；最后一种点出数据让一个没有定论的选择变得要紧的地方（量保留文献的默认值），带上让 agent 自己判断的计数，`action` 指向其他取值。声明的 `depends on choice` 要拿两个读数的数字来比：`when` 只取决于某个参数的值（`band == None`）的，是没设的决策，运行时把它写在那个参数的 Choices 一行，不放在 Problems 下；分叉要声明成 `beside` 或 `across` 读数。判断一个问题要看的事实（领先多少、漏掉多少）写进它的 `facts: [<汇总列>]`，和问题一起、带这次调用在问题成立的行上的值打印出来；它们不是读数，不放进 `readings:`，放进去会被当成答案、当成分叉。
+- **查询自己的问题**：只有查询看得到的（把各步的结果互相比，例如一张图的两半），写成 `hic.problem(kind, object, text, means, action, n=, of=, unit=, items=, measure=)`，放进 `hic.QueryResult(..., problems=[...])`，不写成回答里的一句话；它和各步的问题一起印在 Problems 下，在回答之前。
 
 `checks/check_decision_fields.py` 检查这些字段指向的列、输入和值都已声明。字段里不写数据集名、题号或已发表的结论。
 
@@ -114,36 +132,26 @@ says: <一段话说明问题，用这个领域的说法>
 approach: [<定下的做法：先写这个领域通常的读法，再写与它并列的，再写默认值>]
 report: <汇报哪种读法以及为什么，一句话；资产定义页会把它打印出来>
 deviate: [<分析者什么时候可以另做，以及那时要说什么>]
-user_says: [<应该在 hic find 里找到它的说法>]
 sources: [<papers and tools>]
 flag_report: {columns: [<summary columns>], says: <what they say>}   # 可选：作业的标记要求汇报的数
 ```
 
-每个采用这份说明的量或查询声明 `methods: [<name>]`；它的资产定义页随后会打印一行，指出这份说明和该汇报的读法（一个作业对它发现了什么，即 `facts.method_flags`，成为一条 validity 问题；有 `flag_report` 时它的 `->` 让 agent 汇报这次调用的值里的那几列，所以要把它们留在量的 `summary` 里），`hic describe <name>` 会列出谁采用了它。`hic find` 通过名字、标题和用户说法（不含正文）找到一份说明，所以它不会在分析问题上挤掉量。一份说明要远不到一页；不放数据集名、问题编号或结论。
+每个采用这份说明的量或查询声明 `methods: [<name>]`；它的资产定义页随后会打印一行，指出这份说明和该汇报的读法（一个作业对它发现了什么，即 `facts.method_flags`，成为一条 validity 问题；有 `flag_report` 时它的 `->` 让 agent 汇报这次调用的值里的那几列，所以要把它们留在量的 `summary` 里），`hic describe <name> --detail` 会列出谁采用了它。`hic list` 在最后一组列出每份说明，`hic describe <note>` 给出它的 `report`。一份说明要远不到一页；不放数据集名、问题编号或结论。
 
-## 族（Families）
+## 关键词和简表（Keywords and the brief page）
 
-一个分析族（analysis family，`families.yaml`）是这个集合里的一类分析：它的标准子问题（`aspects`），按分析者规划它们的顺序排列，带有这种拆分的来源，以及两三行的 `guide`。`hic find` 会附上它多数结果所属的族的表（其他的只列名字），所以即使问题里没有一个词匹配，回答同一分析另一部分的资产也会被列出；`hic catalog [family]` 全部打印出来。这张表由资产自己的字段构建，所以一个新的量通过写下它们来加入一个族：
+agent 分三步找资产：`hic list`（全部查询和量，每个一行，按分析关键词分组）、`hic describe <names>`（简表：区分几个候选用的信息）和 `hic describe <name> --detail`（定义页的其余部分，调用之前读）。没有搜索也没有排名，所以资产靠清单里的 `title` 被找到，靠简表里的那几行被选中：
 
 ```yaml
-family: <family>                    # families.yaml 的一个键
-aspect: <aspect>                    # 它回答的子问题（查询：它运行的各个 aspect 的列表）
-also_in: <family>/<aspect>          # 可选，最多一个：也列在第二个族的表里
-question: <one sentence>            # 它回答的科学问题，以及它与邻近资产有何不同
-not_for: <one sentence>             # 它不回答什么，以及哪个资产回答
+keywords: [<main>, <second>]        # keywords.yaml 的一到两个键；两组都列
+question: <一句话>                  # 它回答的科学问题，以及和相邻资产的区别
+not_for: <一句话>                   # 它不回答什么，以及哪个资产回答
 ```
 
-- `question` 用这个领域的说法指出问题，并与同一个或相邻子问题下的资产作对比；不写软件包名、输入格式或实现（它们留在 `says` 里）。`answers` 是查询的示例问题列表，不是这个字段。
-- `not_for` 指出读者可能从它那里期待的最接近的东西，以及做那件事的资产。
-- 同一个 aspect 下的资产是该子问题的替代项；不同的 aspect 互相补充。只有当有资产回答某个 aspect 时，才把它加进 `families.yaml`。
-- 每一行最多 220 个字符，find 给一个族的子问题文字的页面最多 12,000 个字符（`checks/check_families.py`）：find 在每次命中时都完整打印这两行，整页必须能放进 agent 的客户端对一次调用所显示的内容里。
-- 这个集合的每个查询和量都要归位。新加一个时给它这些字段；先扩展一个族（新增一个 aspect）再考虑新增族，只有在没有任何族涵盖这类分析、并且有不止一个资产时才新增族。没有这些字段的资产保留它旧的 find 行，并列在 `hic catalog` 末尾。
-
-## 迁移一个旧的量
-
-遵循 `decompile-plan/migration/MIGRATION.md`：
-1. 读旧逻辑：标签 `compile-final-20261126` 处的旧量、它的片段（fragment）和它的算子（operator）。
-2. 读历史：金标准回放（golden-replay）那一行、参考目录、`eval-archive/measures/<name>.md`，以及改过这个量的那些决定。
-3. 定下能定的。旧默认值是起点。只有数据或出处能定的地方才留默认值；改了会动别的查询结论的地方，改为暴露（`decision:`、`problems:`、`readings:`）。要改，需要一个出处、该默认值自己的来源所指出的错误，或它会误导的证据。
-4. 实现这个量。
-5. 对照金标准参考检查它。要在金标准输入上运行它，写一份 `migration/golden/<measure>/registry.yaml` 登记，布局与覆盖波（coverage-wave）的登记相同。把结果记录在 `migration/MIGRATION-<family>.tsv` 里。
+- `keywords.yaml` 存关键词表（`<id>: <title>`），这个集合的每类分析一条；`hic list` 按它的顺序打印各组。只有没有任何关键词涵盖的分析才新加关键词。
+- `title` 是 `hic list` 打印的那一行：用领域的说法写这个量，工具名是通常叫法时写上工具。
+- `question` 用这个领域的说法指出问题，并与相邻的资产作对比；不写软件包名、输入格式或实现（它们留在 `says` 里）。`answers` 是查询的示例问题列表（在完整页上），不是这个字段。
+- `not_for` 指出读者最可能期待它做、它却不做的事，以及做这件事的资产，还有会改变「选哪个资产」的分叉（两个资产可能把样本排成不同的顺序、一个读数回答的是另一个问题）。同一个作业里的分叉（主读数旁边的并排读数、参数上的决策）放在完整页上，不放这里。
+- 相邻的标准分析没有资产回答时，`not_for` 写明库里没有，并给出登记镜像里的标准工具（`other loop callers (Mustache, Chromosight) are not in the library: custardpy.3.6.1.sif`）。只写你确知镜像里有的。
+- 查询的简表还列出它运行的量，取自它 `steps:` 列表里写出的量名；每一步都用量名来写（`checks/check_keywords.py` 检查查询代码调用的每个量都写到了）。
+- 每个查询和量都有 `keywords`、`question` 和 `not_for`（`checks/check_keywords.py`）。

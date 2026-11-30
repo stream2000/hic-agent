@@ -6,10 +6,9 @@ library is its own unit, and `unit_basis` says the unit was not registered so n 
 (`cohort`, `batch` or `series`), and registered pairs (`paired_control`).
 
 Why libraries by default when no unit is registered: the registry does not say whether a condition's replicate
-libraries are independent biological replicates or technical repeats of one source. Pooling them into one unit (the
-light runtime until 11-27) turned that unknown into "one biological unit", and no test was made; the old engine counted
-libraries and gave the smallest p the design allows. Counting libraries is the old baseline, and every call's result
-and measure card says that n counts libraries (and that technical repeats would overstate n); units='pooled' pools them."""
+libraries are independent biological replicates or technical repeats of one source. Pooling them into one unit turns that
+unknown into "one biological unit", and no test can be made; counting libraries gives the smallest p the design
+allows. Libraries are counted by default, and every call's result and measure card says that n counts libraries (and that technical repeats would overstate n); units='pooled' pools them."""
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,8 +76,8 @@ class Sample:
     @property
     def pooled_unit(self):
         """units='pooled': the replicate libraries of one condition with no registered unit (and not in a registered
-        pair) form one unit, for when they are technical repeats of one source (the light runtime's default until
-        11-27). A library without a replicate number stays its own unit, as before."""
+        pair) form one unit, for when they are technical repeats of one source. A library without a replicate number stays
+        its own unit."""
         if self.unit_registered or self.record.get('replicate') in (None, ''):
             return self.unit
         return f'{self.condition} (pooled libraries)'

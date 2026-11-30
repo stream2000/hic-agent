@@ -1,5 +1,5 @@
 """normalization 'auto' with a `prefer:` list is resolved once for the whole call from the registry's stored vectors
-(the old library's dataset-wide choice); a measure without `prefer` keeps 'auto' for each job, its keys unchanged."""
+(one choice for the dataset); a measure without `prefer` keeps 'auto' for each job, its keys unchanged."""
 import pytest
 import yaml
 

@@ -1,19 +1,19 @@
 # Testing
 
-The tests prove that the light runtime (`src/hicrun`, `bin/hic`) still keeps its promises to a caller. They are
+The tests prove that the runtime (`src/hicrun`, `bin/hic`) still keeps its promises to a caller. They are
 small on purpose: a test that fails while the code is right costs more than it saves.
 
 ## One tier
 
 | tier | where | what it guards | when it runs | blocks |
 |---|---|---|---|---|
-| **core** (alias `all`) | `tests_light/` | behaviors a caller of hicrun relies on: job keys and reuse, heavy-step reuse (conversion, balancing), GPU jobs, inputs and registered feature files, the call result and the run log, the definition fields (`readings:`, `problems:`, `auto:`) | every commit, every hand-back | **yes** |
+| **core** (alias `all`) | `tests/` (and `eval/tests/` where `eval/` is present) | behaviors a caller of hicrun relies on: job keys and reuse, heavy-step reuse (conversion, balancing), GPU jobs, inputs and registered feature files, the call result and the run log, the definition fields (`readings:`, `problems:`, `auto:`) | every commit, every hand-back | **yes** |
 
-The light asset set's own checks (recipes run in their registered images on tiny synthetic inputs) are not in this
+The asset set's own checks (recipes run in their registered images on tiny synthetic inputs) are not in this
 repository. They run from the assets repository against a core checkout:
 
 ```bash
-sets/light/checks/run.sh <images directory> <this checkout> <scratch parent>
+checks/run.sh <images directory> <this checkout> <scratch parent>
 ```
 
 Tests that need real lab data (registries, references, real images on real maps) are not in this repository either.
@@ -22,7 +22,7 @@ Tests that need real lab data (registries, references, real images on real maps)
 
 ```bash
 scripts/test/tier.sh core                                  # every commit; a few seconds
-scripts/test/tier.sh core tests_light/test_gpu_jobs.py -k device   # only the given paths; pytest options pass through
+scripts/test/tier.sh core tests/test_gpu_jobs.py -k device   # only the given paths; pytest options pass through
 scripts/test/clean_env.sh                                  # the tier in an offline container with no lab paths (HICAGENT_CLEAN_IMAGE)
 ```
 
@@ -38,7 +38,7 @@ scripts/test/clean_env.sh                                  # the tier in an offl
    `hicagent_config`, default `~/.local/share/hicagent/runs`) and prints the summary. A test over 20 s is named there.
 
 A path that does not exist stops the run with exit 2 before anything runs. Plain `pytest` also works (it collects
-`tests_light`, the `testpaths` in `pyproject.toml`), but use `tier.sh` for a result you report.
+`tests`, the `testpaths` in `pyproject.toml`), but use `tier.sh` for a result you report.
 
 ## Isolation
 

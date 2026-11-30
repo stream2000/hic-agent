@@ -147,7 +147,7 @@ def test_a_measure_p_over_genes_with_two_units_says_what_can_be_done(tmp_path, m
     record = _record('genes', ['p', 'effect'], p_counts={'p': 'genes'})
     _fake(tmp_path, monkeypatch, {'genes': record}, lambda m, l: {'p': 0.01, 'effect': 0.3})
     p = [x for x in hicrun.measure('genes', ds).problems if x['kind'] == 'design'][0]
-    assert 'not that the conditions differ' in p['means'] and p['action'].startswith('lead with the effect size')
+    assert 'not that the conditions differ' in p['means'] and p['action'].startswith("give the effect with each sample's value")
 
 
 def test_a_beside_reading_with_no_value_is_not_printed(tmp_path, monkeypatch):

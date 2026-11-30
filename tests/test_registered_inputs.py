@@ -137,3 +137,21 @@ def test_registered_calls_stay_the_main_reading_without_a_branch(tmp_path, monke
     result = api.measure('calls', ds, samples=['a', 'b'], depth_draws=0)     # different depths, branch off
     calls = [j for j in seen if j['measure'] == 'calls']
     assert len(calls) == 2 and all('registered_loop' in j['inputs'] for j in calls) and not result.beside
+
+
+def test_samples_prints_the_registration_s_notes_defaults_and_registered_files(tmp_path):
+    from hicrun import cli, data
+    reg = tmp_path / 'd.yaml'
+    reg.write_text(yaml.safe_dump({
+        'schema_version': 1, 'assembly': 'hg38', 'samples': {'a': {'condition': 'c', 'files': {}}},
+        'notes': ['Two cultures of donor 415.'], 'defaults': {'reference_condition': 'c'},
+        'external_sets': {'genes': {'type': 'gene_set', 'path': '/x/genes.tsv', 'file': {'path': '/x/genes.tsv',
+                                                                                   'sha256': 'f' * 64, 'mtime_ns': 1}}},
+        'published_rna_files': {'GSM1': {'condition': 'c', 'file': {'path': '/x/rna.txt.gz', 'sha256': 'e' * 64}}},
+        'time_axis': {'field': 'hours'}}))
+    text = cli.registration_text(data.Dataset('d', reg))
+    assert '- Two cultures of donor 415.' in text and 'Defaults: reference_condition: c' in text
+    assert 'genes  gene_set  /x/genes.tsv' in text and 'GSM1  c          /x/rna.txt.gz' in text
+    assert 'a measure takes the path, not the name' in text
+    assert 'sha256' not in text and 'fff' not in text and 'mtime' not in text
+    assert text.endswith(f'Also in the registration ({reg}): time_axis')

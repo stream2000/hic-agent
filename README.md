@@ -4,7 +4,7 @@ HiCAgent gives AI agents Hi-C analyses whose steps are already verified. The run
 a command line, `hic`. It reads a flat asset set and runs each registered recipe in its registered image:
 
 - a **verified query** answers one type of question end to end; its result answer block gives the reading of each
-  sub-question, and its `REPORT.md` holds that block and every table;
+  part it runs, and its `REPORT.md` holds that block and every table;
 - a **measure** is one defined quantity, computed by a recipe that calls the standard tool (cooltools, cooler,
   CustardPy and others) in a registered image; every parameter has a default and a source, and its `CARD.md` is the
   full record of the call;
@@ -18,9 +18,6 @@ changed) and output digests. The same job asked again in one work folder is answ
 be cooler/mcool or Juicer `.hic`.
 
 How an agent uses it: [src/hicrun/USAGE.md](src/hicrun/USAGE.md). What changed: [CHANGELOG.md](CHANGELOG.md).
-
-The old engine (MCP server, compiler, plans and bindings, compiled pages) is in git history at tag
-`legacy-engine-final-20261127`.
 
 ## Install
 
@@ -39,9 +36,9 @@ conda activate hicagent
 ```
 
 The asset library is a git submodule at `assets/` (`git clone --recurse-submodules …`, or `git submodule update
---init`). The light asset set is `sets/light` of that repository. Its images are listed in its `images.yaml`;
+--init`); the set is that repository's root. Its images are listed in its `images.yaml`;
 `scripts/runtime/build-assets-image.sh <images>/hicagent-assets.sif` builds the `hicagent-assets` image from an
-activated environment satisfying `sets/light/images/hicagent-assets.environment.yml` (Apptainer and conda-pack).
+activated environment satisfying `assets/images/hicagent-assets.environment.yml` (Apptainer and conda-pack).
 
 ## Configure
 
@@ -49,7 +46,7 @@ hicrun reads where things are from environment variables or one YAML file (`HICR
 [CONFIG.md](CONFIG.md):
 
 ```sh
-export HICRUN_ASSETS=/path/to/hicagent-assets/sets/light
+export HICRUN_ASSETS=/path/to/hicagent-assets
 export HICRUN_REGISTRY=/path/to/registry          # dataset registrations, one <name>.yaml each
 export HICRUN_REFERENCES=/path/to/references      # <assembly>/gc.<bin>.parquet, <assembly>/arms.tsv
 export HICRUN_IMAGES=/path/to/images              # the SIF files images.yaml names
@@ -61,8 +58,9 @@ How to register a dataset: [data/registry/FIELDS.md](data/registry/FIELDS.md).
 ## Run
 
 ```sh
-hic find "compartments tumour vs normal"         # verified queries first, then measures
-hic describe compartment_comparison              # definition, parameters (default, source), limits
+hic list compartments                            # every query and measure of one analysis keyword, one line each
+hic describe compartment_comparison e1_concordance   # choosing: what each answers and does not
+hic describe compartment_comparison --detail     # before the call: parameters (default, source), decisions, limits
 hic query compartment_comparison my_dataset reference='Normal colon' condition='Primary colorectal tumour'
 hic measure compartment_eigenvector my_dataset --samples a,b
 ```
@@ -80,18 +78,18 @@ print(out.report())
 ## Test
 
 ```sh
-scripts/test/tier.sh core          # tests_light: the light runtime, synthetic data only; blocks every commit
+scripts/test/tier.sh core          # tests/: the runtime, synthetic data only; blocks every commit
 ```
 
-The light asset set's own checks run in their images from the assets repository:
-`sets/light/checks/run.sh <images> <this checkout> <scratch>`. See [docs/TESTING.md](docs/TESTING.md).
+The asset set's own checks run in their images from the assets repository:
+`checks/run.sh <images> <this checkout> <scratch>`. See [docs/TESTING.md](docs/TESTING.md).
 
 ## Documentation
 
 - [How an agent uses hicrun](src/hicrun/USAGE.md)
 - [Configuration](CONFIG.md) and [dataset registration](data/registry/FIELDS.md)
 - [Testing](docs/TESTING.md)
-- [Evaluation](docs/evaluation/index.md), starting with [how we score](docs/evaluation/scoring.md)
+- [Evaluation](docs/evaluation.md)
 - Evaluation questions and the local runner: 21 questions from published analyses, with their data, judging sheets
   and scoring points, and `eval/run.py`, which puts one to your own agent in a sandbox. They are kept in the lab's
   copy of this repository (`eval/`) and are not published here, so that the answers stay out of public trees.

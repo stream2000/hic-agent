@@ -1,25 +1,25 @@
 ---
 title: "测试"
 status: current
-source: "docs/TESTING.md (git blob 54d6f6ea4e99)"
+source: "docs/TESTING.md (git blob afc24f915a50)"
 ---
 
-> 中文镜像，以英文原文 `docs/TESTING.md` 为准（git blob 54d6f6ea4e99，2026-11-28 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/TESTING.md` 为准（git blob afc24f915a50，2026-11-30 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 测试
 
-这些测试证明轻量运行时（`src/hicrun`、`bin/hic`）仍然兑现它对调用者的承诺。它们特意写得很小：代码是对的、测试却失败，代价比它省下的还大。
+这些测试证明运行时（`src/hicrun`、`bin/hic`）仍然兑现它对调用者的承诺。它们特意写得很小：代码是对的、测试却失败，代价比它省下的还大。
 
 ## 一档
 
 | 档 | 位置 | 守什么 | 何时运行 | 是否拦 |
 |---|---|---|---|---|
-| **core**（别名 `all`） | `tests_light/` | hicrun 的调用者所依赖的行为：作业键（job key）和复用、重步骤的复用（转换、平衡）、GPU 作业、输入和登记的特征文件、调用结果和运行日志、定义字段（`readings:`、`problems:`、`auto:`） | 每次提交、每次交回 | **是** |
+| **core**（别名 `all`） | `tests/`（有 `eval/` 时还有 `eval/tests/`） | hicrun 的调用者所依赖的行为：作业键（job key）和复用、重步骤的复用（转换、平衡）、GPU 作业、输入和登记的特征文件、调用结果和运行日志、定义字段（`readings:`、`problems:`、`auto:`） | 每次提交、每次交回 | **是** |
 
-轻量资产集自己的检查（配方在登记的镜像里对很小的合成输入运行）不在这个仓库里。它们从资产仓库针对一个 core 检出运行：
+资产集自己的检查（配方在登记的镜像里对很小的合成输入运行）不在这个仓库里。它们从资产仓库针对一个 core 检出运行：
 
 ```bash
-sets/light/checks/run.sh <images directory> <this checkout> <scratch parent>
+checks/run.sh <images directory> <this checkout> <scratch parent>
 ```
 
 需要真实实验室数据的测试（登记、参考、真实镜像跑真实接触图）也不在这个仓库里。
@@ -28,7 +28,7 @@ sets/light/checks/run.sh <images directory> <this checkout> <scratch parent>
 
 ```bash
 scripts/test/tier.sh core                                  # 每次提交；几秒钟
-scripts/test/tier.sh core tests_light/test_gpu_jobs.py -k device   # 只跑给定的路径；pytest 选项会透传
+scripts/test/tier.sh core tests/test_gpu_jobs.py -k device   # 只跑给定的路径；pytest 选项会透传
 scripts/test/clean_env.sh                                  # 在没有实验室路径的离线容器里跑这一档（HICAGENT_CLEAN_IMAGE）
 ```
 
@@ -38,7 +38,7 @@ scripts/test/clean_env.sh                                  # 在没有实验室�
 2. 把检出复制到一个私有的临时目录（`HICAGENT_TEST_SCRATCH`，默认 `~/.cache/hicagent/tests`）并在那里运行，所以测试从不写进启动它的目录。它使用 `PYTEST_WORKERS`（若设置；`0` 表示串行），其次 `HICAGENT_MAX_PROCS`，再其次取 `nproc` 和 32 中较小的；
 3. 在 `<runs>/tests/<date-time-host-tier-pid>/` 下写出 `SUMMARY.md`、`junit.xml` 和 `pytest.log`（`runs` 来自 `hicagent_config`，默认 `~/.local/share/hicagent/runs`），并打印摘要。超过 20 秒的测试会在摘要里点名。
 
-路径不存在时，运行在任何东西开始之前就以退出码 2 停下。直接用 `pytest` 也行（它收集 `tests_light`，即 `pyproject.toml` 里的 `testpaths`），但要汇报的结果请用 `tier.sh`。
+路径不存在时，运行在任何东西开始之前就以退出码 2 停下。直接用 `pytest` 也行（它收集 `tests`，即 `pyproject.toml` 里的 `testpaths`），但要汇报的结果请用 `tier.sh`。
 
 ## 隔离
 

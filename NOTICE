@@ -9,7 +9,7 @@ UCSC Genome Browser and NCBI RefSeq
 The known-locus tables contain transcription start sites derived from
 the UCSC refGene tracks for hg19, hg38, mm9, and mm10, based on NCBI RefSeq.
 Assembly lengths and chromosome arm coordinates are derived from UCSC
-assembly reference files. Source registrations are in assets/sets/core/references/.
+assembly reference files.
 
 https://www.ncbi.nlm.nih.gov/refseq/
 https://genome.ucsc.edu/credits.html
@@ -18,8 +18,8 @@ CustardPy
 ---------
 HiCAgent references and invokes CustardPy to reproduce methods for
 compartment analysis, insulation, loop and domain calls, and directional
-relative frequency. The operator registrations describe the correspondence
-between HiCAgent and the reference workflows. CustardPy is a separate
+relative frequency. The asset set's recipes that port CustardPy name the
+functions they follow. CustardPy is a separate
 GPL-3.0 project from the Nakato laboratory.
 
 https://github.com/rnakato/CustardPy

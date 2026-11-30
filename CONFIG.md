@@ -6,7 +6,7 @@ variable wins over the file.
 
 | YAML key | Environment variable | Default or purpose |
 | --- | --- | --- |
-| assets | HICRUN_ASSETS | The light asset set: `measures/`, `queries/`, `recipes/`, `images.yaml`. Default `assets/sets/light` of this checkout. |
+| assets | HICRUN_ASSETS | The asset set: `measures/`, `queries/`, `recipes/`, `images.yaml`. Default `assets/` of this checkout (the assets submodule). |
 | references | HICRUN_REFERENCES | The references root: `<assembly>/gc.<bin>.parquet`, `<assembly>/arms.tsv`. Default `~/.local/share/hicagent/references`. |
 | images | HICRUN_IMAGES | The folder with the SIF files `images.yaml` names. Default `~/.local/share/hicagent/images`. |
 | registry | HICRUN_REGISTRY | A folder of dataset registrations (`<name>.yaml`), or several folders or files separated by `:` (a list in YAML). How to write one: [data/registry/FIELDS.md](data/registry/FIELDS.md). |

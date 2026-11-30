@@ -1,6 +1,6 @@
 """Test isolation for every test in this repository (docs/TESTING.md).
 
-`scripts/test/tier.sh core` runs tests_light/, the tests of the light runtime (src/hicrun), on synthetic data only.
+`scripts/test/tier.sh core` runs tests/, the tests of the runtime (src/hicrun), on synthetic data only.
 
 Before anything is collected, the settings a developer or a lab machine may have exported are cleared and the XDG
 directories point into a private temporary directory, so no test reads a lab registry, asset set, image folder or

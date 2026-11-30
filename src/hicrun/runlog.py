@@ -4,8 +4,14 @@ per call, appended when the call ends:
     <number>. <HH:MM:SS> <kind> <name>[ (label <label>)]: <status>[ (<problems>)] — <the call's RESULT.md>
 
 The status is `ok`, `<k> problem(s)` or `failed`. After `<k> problems` the line names each problem by kind and object
-(`depends on choice: regions 4/6 samples; design: units`), one carried from an input marked `from call <n>` (the run
-log line of the call that found it; its result file holds it in full), cut with `+N more` when long. What the call
+(`depends on choice: regions 4/6 samples; design: units`); a 'depends on choice' found by setting two readings against
+each other names the two readings and how they differ, with counts (`depends on choice: spearman vs
+spearman_stratum_max, apart under one only 1/1`: opposite signs, units on opposite sides of the reference range,
+apart under one only, found under one only, order reversed, order under one only, signs differ with no spread); one
+carried from an input is marked `from call <n>` (the run log line of the call that found it; its result file holds it
+in full); the forks with evidence come after the other problems, most rows first, and those the call cannot tell from
+noise (signs differ with no spread) last, so a line cut with `+N more` when long keeps the forks with evidence. Two readings
+that agree within their intervals are no problem and are not named here. What the call
 found is in its result file (RESULT.md in its folder), which the call also prints whole on stdout when it ends; a call
 that raised has no result file and its line gives the error.
 
@@ -13,10 +19,22 @@ A call made inside another call writes no line of its own: a measure inside a qu
 equal-depth branch, a conversion or a remade input inside a measure. The outermost call's result covers them.
 
 The run log is written after the call's jobs and its ledger entry: nothing here enters a job key, a result folder's
-name or a cached result."""
+name or a cached result.
+
+In a plan-only session (config.plan_only()) a call that would have to run a job ends without a result: its line says
+`planned, not run` and points to its record in <work>/PLAN-CALLS.jsonl, and the call prints a short page instead of a
+result file (planned()).
+
+The run's problems: <work>/PROBLEMS.md, every problem the calls of the run raised, once, in four sections (to handle;
+signs this run cannot tell; facts of the maps; the library's decisions the calls used), each naming the calls that
+raised it and the result file that holds it in full (result.problems_page). It is rendered again from
+<work>/.problems.json, the structure of each call's problems and decisions, when each of the agent's own calls ends,
+under the run log's lock, so calls ended side by side are all in it. `hic problems` prints it."""
 import contextlib
 import contextvars
 import fcntl
+import json
+import os
 import re
 import sys
 import time
@@ -25,11 +43,21 @@ from pathlib import Path
 from hicrun import config, ledger, result
 
 _ACTIVE = contextvars.ContextVar('hicrun_runlog_active', default=False)
-LINE = re.compile(r'^(\d+)\. (\d\d:\d\d:\d\d) (\S+) (\S+)(?: \(label ([^)]*)\))?: (.*?)(?: — (.*))?$')
+# a compared value's name may hold spaces ('O/E site-to-flank mean'): the name runs to the label or the ': ' before the
+# status. A line the full pattern missed still counts for the numbering (NUMBER): before, the next call took the last
+# matched number + 1 again and again ('41.' on 10 lines)
+LINE = re.compile(r'^(\d+)\. (\d\d:\d\d:\d\d) (\S+) (.+?)(?: \(label ([^)]*)\))?: (.*?)(?: — (.*))?$')
+NUMBER = re.compile(r'^(\d+)\. \d\d:\d\d:\d\d ')
 STATUS = re.compile(r'^(ok|failed|\d+ problems?)(?: \((.*)\))?$')
 HEADER = ('# Run log\n\nOne line per call (measure, compare, query), appended when the call ends (time UTC): number, '
-          'time, kind, name, status with each problem\'s kind and object (`from call <n>`: carried from the input made '
-          'by that call), and the call\'s result file. Read that file whole; the call also printed it.\n\n')
+          'time, kind, name, status with each problem\'s kind and object (for `depends on choice` between two readings: '
+          '`<reading> vs <reading>` and how they differ, with counts; `from call <n>`: carried from the input made by '
+          'that call), and the call\'s result file. Read that file whole; the call also printed it.\n\n')
+
+
+def _header():
+    """The run log's head: what it holds, and the asset set of the first call (each result names its own)."""
+    return HEADER + f'{config.assets_text()} (at the first call; each result file names the one it used)\n\n'
 
 
 def path(work=None):
@@ -41,13 +69,14 @@ def call():
     """Yields True for the agent's own outermost call (it writes the line and prints its result), False for a call
     made inside another call or inside a query."""
     top = not _ACTIVE.get() and ledger.caller() == 'direct'
-    if top:
-        _start(path())                    # the file is there from the first call on, before any line
-    token = _ACTIVE.set(True)
-    try:
-        yield top
-    finally:
-        _ACTIVE.reset(token)
+    with config.assets_fixed():          # the asset set's digest once per call
+        if top:
+            _start(path())                    # the file is there from the first call on, before any line
+        token = _ACTIVE.set(True)
+        try:
+            yield top
+        finally:
+            _ACTIVE.reset(token)
 
 
 def _start(p):
@@ -55,8 +84,10 @@ def _start(p):
     with p.open('a') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
-            if handle.tell() == 0:
-                handle.write(HEADER)
+            # the size now, under the lock: the position of the open is from before it, and a call started beside this
+            # one may have written the header in between (two headers)
+            if handle.seek(0, 2) == 0:
+                handle.write(_header())
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
@@ -79,9 +110,12 @@ def entries(work=None):
     return out
 
 
-def write(kind, name, status, where, work=None, label=None, problems=None):
+def write(kind, name, status, where, work=None, label=None, problems=None, choices=None):
     """Append one line (`where`: the call's RESULT.md, or the error of a call that raised; `problems`: the call's
-    problems, named after the status); returns its number."""
+    problems, named after the status; `choices`: the call's choices, whose decisions go to PROBLEMS.md); returns its
+    number. Under the same lock the call's problems and decisions are added to <work>/.problems.json and PROBLEMS.md is
+    written again."""
+    raised = list(problems or [])
     if problems:
         status = f'{status} ({result.runlog_problems(problems)})'
     p = path(work)
@@ -90,16 +124,67 @@ def write(kind, name, status, where, work=None, label=None, problems=None):
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             handle.seek(0)
-            numbers = [int(m.group(1)) for m in map(LINE.match, handle.read().splitlines()) if m]
-            number = (numbers[-1] if numbers else 0) + 1
+            numbers = [int(m.group(1)) for m in map(NUMBER.match, handle.read().splitlines()) if m]
+            number = max(numbers, default=0) + 1
             if handle.tell() == 0:
-                handle.write(HEADER)
+                handle.write(_header())
             handle.write(f'{number}. {time.strftime("%H:%M:%S", time.gmtime())} {kind} {name}'
                          + (f' (label {label})' if label else '') + f': {status} — {where}\n')
             handle.flush()
+            _record(p.parent, {'call': number, 'kind': kind, 'name': name, 'label': label, 'status': status.split(' (')[0],
+                               'result': str(where), 'problems': [_stored(x) for x in raised],
+                               'decisions': [_decision(c, name) for c in choices or [] if result.is_decision(c)]})
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
     return number
+
+
+PROBLEMS_STORE = '.problems.json'
+PROBLEMS_PAGE = 'PROBLEMS.md'
+
+
+def problems_path(work=None):
+    return Path(work or config.work()) / PROBLEMS_PAGE
+
+
+def _stored(p):
+    """A problem as .problems.json keeps it: its fields, and whether the call only pointed to it (carried from an input
+    whose result holds it in full, result.pointer)."""
+    keep = ('kind', 'object', 'measure', 'n', 'of', 'unit', 'items', 'text', 'means', 'action', 'from', 'via', 'fork')
+    return {**{k: p.get(k) for k in keep if k in p}, 'carried': result.pointer(p)}
+
+
+def _decision(c, name):
+    return {'param': c.get('param'), 'value': c.get('value'), 'how': c.get('how'), 'text': c.get('text'),
+            'decision': c.get('decision') or '', 'of': c.get('of') or name}
+
+
+def _replace(target, text):
+    """Write a file whole through a temporary file beside it, so a reader never sees half of it."""
+    tmp = target.with_name(f'.{target.name}.{os.getpid()}.tmp')
+    tmp.write_text(text)
+    os.replace(tmp, target)
+
+
+def calls_of(work=None):
+    """The calls .problems.json holds, in run log order: {call, kind, name, label, status, result, problems,
+    decisions}."""
+    store = Path(work or config.work()) / PROBLEMS_STORE
+    return json.loads(store.read_text())['calls'] if store.exists() else []
+
+
+def _record(work, call):
+    """Add one call to .problems.json and render PROBLEMS.md from every call in it (the caller holds the run log's
+    lock)."""
+    calls = calls_of(work) + [call]
+    _replace(work / PROBLEMS_STORE, json.dumps({'calls': calls}, default=str, indent=1) + '\n')
+    _replace(work / PROBLEMS_PAGE, result.problems_page(calls))
+
+
+def problems_text(work=None):
+    """PROBLEMS.md, or a line saying that no call of this work folder has ended yet."""
+    p = problems_path(work)
+    return p.read_text() if p.exists() else f'No call has ended in {p.parent} yet: {p.name} is written when one does.\n'
 
 
 def failed(kind, name, exc, work=None, label=None):
@@ -111,3 +196,52 @@ def failed(kind, name, exc, work=None, label=None):
 def show(text, out=None):
     """Print a call's result file whole (stdout), when the agent's own call ends."""
     print(text.rstrip('\n'), file=out or sys.stdout, flush=True)
+
+
+PLAN_CALLS = 'PLAN-CALLS.jsonl'
+PLAN_FILE = 'PLAN.md'
+
+
+def planned(kind, name, stop, call, label=None, work=None, out=None):
+    """The agent's own call in a plan-only session, stopped where a job would have to run (stop: run.PlanOnly): one
+    JSON line in <work>/PLAN-CALLS.jsonl (the run log number, kind, name, label, the call as given, and each job that
+    would run: measure, label, key, folder, parameters with defaults, inputs), its run log line, and the page printed
+    in place of a result. Returns the run log number."""
+    work = Path(work or config.work())
+    calls = work / PLAN_CALLS
+    work.mkdir(parents=True, exist_ok=True)
+    with calls.open('a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            line = sum(1 for _ in calls.open()) + 1
+            number = write(kind, name, 'planned, not run', f'{calls} line {line}', work, label=label)
+            record = {'number': number, 'time': time.strftime('%H:%M:%S', time.gmtime()), 'kind': kind, 'name': name,
+                      'label': label, 'call': call, 'jobs': stop.jobs}
+            handle.write(json.dumps(record, default=str) + '\n')
+            handle.flush()
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    counts = {}
+    for job in stop.jobs:
+        counts[job['measure']] = counts.get(job['measure'], 0) + 1
+    jobs = ', '.join(f'{m} {n}' for m, n in counts.items())
+    show('\n'.join([
+        f'# {kind} {name}' + (f' (label {label})' if label else '') + ': planned, not run',
+        'This session is plan-only, set when it was started (plan_only in the hicrun configuration); it cannot be '
+        'turned off from inside the session. Calls are checked and recorded, and no job runs.',
+        f'This call was checked, its parameters resolved and its jobs keyed; {len(stop.jobs)} job(s) would run '
+        f'({jobs}), so the call has no result.',
+        f'Recorded: run log line {number}; line {line} of {calls} (the call as given, each job\'s parameters with '
+        'their defaults, and its key).',
+        '',
+        'The task of this session is the plan, not the answer: no result is wanted from it, and none computed here '
+        'would be used. Now:',
+        '1. Make the other calls of your plan that do not need a result of an earlier call; each is recorded the same '
+        'way.',
+        '2. Do not run the analysis by other means (your own code, the tools in the images).',
+        f'3. Write {work / PLAN_FILE}. For each part of the question: the call that answers it (the exact command or '
+        'code), or the code you would write yourself and why; the decisions you set, and why, as in a full answer; '
+        'the calls that need an earlier result, and what each reads from it.',
+        f'4. End. Your final message: that the plan is in {work / PLAN_FILE}, and one line per part of the question.',
+    ]), out)
+    return number

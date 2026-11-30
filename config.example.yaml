@@ -1,5 +1,5 @@
 # hicrun settings. Point HICRUN_CONFIG at a copy; an environment variable (HICRUN_ASSETS, ...) wins over a key here.
-# assets: /data/hicagent-assets/sets/light
+# assets: /data/hicagent-assets
 # references: /data/hicagent/references
 # images: /data/hicagent/images
 # registry: /data/hicagent/registry          # or a list of folders and files

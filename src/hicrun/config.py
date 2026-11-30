@@ -1,7 +1,7 @@
 """Where things are. One small YAML file (HICRUN_CONFIG, else /etc/hicrun/config.yaml when it exists) or environment
 variables; nothing else is configured.
 
-  assets:      the light asset set (measures/, queries/, recipes/, images.yaml)
+  assets:      the asset set (measures/, queries/, recipes/, images.yaml; default the assets/ submodule)
   references:  the references root (<assembly>/gc.<bin>.parquet, <assembly>/arms.tsv)
   images:      the folder with the compute images (SIF files)
   registry:    a folder of dataset registrations (<name>.yaml), or a list of folders/files
@@ -11,7 +11,16 @@ variables; nothing else is configured.
   cache:       config file only, default none: a read-only folder of finished heavy job folders (<measure>/<label>-<key>/,
                e.g. harvested from earlier runs); a heavy job that misses in the work folder is copied from it when its
                folder is there, then reused as usual
+  plan_only:   default off (`plan_only: true`, or HICRUN_PLAN_ONLY=1): a plan-only session runs no new job. A call is
+               checked and keyed as usual; a job already finished (in the work folder or the cache) is reused; when a
+               job would have to run, the call is recorded instead (<work>/PLAN-CALLS.jsonl and its run log line), it
+               prints a short page saying so, and the process ends (exit 0). Job keys and results are unchanged. It is
+               on when any source sets it (the environment, the config file in use, /etc/hicrun/config.yaml): a
+               session started plan-only stays plan-only.
 """
+import contextlib
+import contextvars
+import hashlib
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -25,7 +34,7 @@ SYSTEM_CONFIG = Path('/etc/hicrun/config.yaml')
 def _defaults():
     repo = HERE.parents[1]
     return {
-        'assets': os.environ.get('HICRUN_ASSETS', str(repo / 'assets' / 'sets' / 'light')),
+        'assets': os.environ.get('HICRUN_ASSETS', str(repo / 'assets')),
         'references': os.environ.get('HICRUN_REFERENCES', str(Path.home() / '.local/share/hicagent/references')),
         'images': os.environ.get('HICRUN_IMAGES', str(Path.home() / '.local/share/hicagent/images')),
         'registry': os.environ.get('HICRUN_REGISTRY', ''),
@@ -59,6 +68,63 @@ def assets():
     return Path(config()['assets'])
 
 
+def configured_assets():
+    """The asset set the configuration names without HICRUN_ASSETS: `assets:` of the config file in use, else the set
+    beside this checkout. A session started by a launcher that writes `assets:` there keeps that as the registered one
+    when a command sets HICRUN_ASSETS to a copy."""
+    path = os.environ.get('HICRUN_CONFIG') or (str(SYSTEM_CONFIG) if SYSTEM_CONFIG.is_file() else '')
+    loaded = (yaml.safe_load(Path(path).read_text()) or {}) if path else {}
+    return Path(loaded.get('assets') or HERE.parents[1] / 'assets')
+
+
+def assets_digest(root):
+    """The first 12 hex of a sha256 over the asset set's files (relative path and bytes, in path order; checks/,
+    __pycache__, dot files and the contributors' AGENTS.md at the root left out), or None when the folder is not
+    there. Read whole each time (about 0.2 s; once per call, assets_fixed)."""
+    root = Path(root)
+    if not root.is_dir():
+        return None
+    h = hashlib.sha256()
+    for p in sorted(p for p in root.rglob('*') if p.is_file() and p.relative_to(root).parts != ('AGENTS.md',) and not any(
+            part in ('checks', '__pycache__') or part.startswith('.') for part in p.relative_to(root).parts)):
+        h.update(str(p.relative_to(root)).encode() + b'\0' + p.read_bytes() + b'\0')
+    return h.hexdigest()[:12]
+
+
+_ASSETS_TEXT = contextvars.ContextVar('hicrun_assets_text', default=None)
+
+
+@contextlib.contextmanager
+def assets_fixed():
+    """Inside this block (the agent's own call, runlog.call) assets_text() is computed once: the set does not change
+    during a call, and a query renders a result per step."""
+    token = _ASSETS_TEXT.set(_ASSETS_TEXT.get() or assets_text())
+    try:
+        yield
+    finally:
+        _ASSETS_TEXT.reset(token)
+
+
+def assets_text():
+    """'Assets: <path> (content sha256 <digest>)', and where HICRUN_ASSETS points elsewhere than the configured set,
+    whether its content is that set's (a run that patched a copy of the assets would otherwise leave no mark of it). With no
+    configured set on disk, HICRUN_ASSETS is the configuration and nothing more is said."""
+    if _ASSETS_TEXT.get():
+        return _ASSETS_TEXT.get()
+    used, configured = assets(), configured_assets()
+    text = f'Assets: {used} (content sha256 {assets_digest(used)})'
+    if used.resolve() != configured.resolve():
+        theirs = assets_digest(configured)
+        if theirs is None:       # no configured set to hold it against: HICRUN_ASSETS is the configuration
+            pass
+        elif theirs == assets_digest(used):
+            text += f'; set by HICRUN_ASSETS, the same content as the configured {configured}'
+        else:
+            text += (f'; set by HICRUN_ASSETS, NOT the configured {configured} (content sha256 {theirs}): '
+                     'results here come from changed assets')
+    return text
+
+
 def references():
     return Path(config()['references'])
 
@@ -86,3 +152,12 @@ def cache():
     """The read-only heavy-job cache folder (`cache:` in the config file), or None."""
     value = config().get('cache') or ''
     return Path(value) if value else None
+
+
+def plan_only():
+    """True in a plan-only session: when HICRUN_PLAN_ONLY, `plan_only:` of the config file in use or of
+    /etc/hicrun/config.yaml says so. A source that says off does not turn another one off. Read each call."""
+    values = [os.environ.get('HICRUN_PLAN_ONLY'), config().get('plan_only')]
+    if SYSTEM_CONFIG.is_file():
+        values.append((yaml.safe_load(SYSTEM_CONFIG.read_text()) or {}).get('plan_only'))
+    return any(str(v or '').strip().lower() in ('1', 'true', 'yes', 'on') for v in values)

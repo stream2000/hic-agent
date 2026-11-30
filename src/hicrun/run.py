@@ -10,9 +10,9 @@ GPU: when HICRUN_GPU (or `gpu:` in the config file) names a CUDA device (an inde
 for one (`optional`, or `{when: <clause or list of clauses>}`, a clause {<param>: <value or list>, without: [<input>]}
 matched against the job's parameters and inputs: a job runs on the device when any clause matches), its jobs run with
 `--nv` and that device as CUDA_VISIBLE_DEVICES, one job per device at a time on this machine (a lock file per device in
-~/.cache/hicrun/locks, the same for every session of the user whatever its TMPDIR; the old engine's rule), and job.json
+~/.cache/hicrun/locks, the same for every session of the user whatever its TMPDIR), and job.json
 says `backend: cuda`. A job that does not match (e.g. loop_calls reading registered calls) has no device: no lock, no
-backend in its key. The backend is part of the job key (the old reuse key had it; HiCCUPS on the GPU and on the CPU differ
+backend in its key. The backend is part of the job key (HiCCUPS on the GPU and on the CPU differ
 in a few calls at the FDR edge); the device is not."""
 import contextvars
 import fcntl
@@ -113,15 +113,17 @@ def _helpers(recipe):
     return [seen[k] for k in sorted(seen)]
 
 
-# Heavy steps (user decision 11-27, an exception, not a rule for other recipes): the key holds a hand-kept version
-# instead of the recipe and helper sources, so an edit of a shared helper the step does not use converts nothing again.
-# Bump the version whenever the step's output would change for some parameters.
-# loop_calls (genome-wide HiCCUPS, hours per map on the CPU) since 11-27: version 1 = the recipe as of assets t3/light-runtime
-# after the loop-calls fix round (hiccups, dots and registered routes).
+# Heavy steps (an exception, not a rule for other recipes): the key holds a hand-kept version instead of the recipe
+# and helper sources, so an edit of a shared helper the step does not use converts nothing again. Bump the version
+# whenever the step's output would change for some parameters.
+# loop_calls (genome-wide HiCCUPS, hours per map on the CPU): version 1 = the recipe with its hiccups, dots and
+# registered routes.
 # site_pairs (site_pair_contacts: every chromosome of every map read for millions of windows, over 3 hours for one
-# default call on two 5 kb maps) since 11-27: version 1 = site_pairs.py of assets 066a433c..ae6364eb (sha256 c5dc70c2...);
-# it covers site_pairs.py, _sites.py, _motifs.py and the _loops pileup primitives it imports (REQUESTS-domains R8).
-HEAVY = {'hic_to_cool.py': 1, 'loop_calls.py': 1, 'site_pairs.py': 1}
+# default call on two 5 kb maps): version 1 = site_pairs.py of assets 066a433c..ae6364eb (sha256 c5dc70c2...); it
+# covers site_pairs.py, _sites.py, _motifs.py and the _loops pileup primitives it imports. Version 2 (assets 4f0c88d8):
+# its outputs gained scaled_contacts, the centre pixels' share of the whole map beside center_oe; a version-1 folder
+# lacks that column.
+HEAVY = {'hic_to_cool.py': 1, 'loop_calls.py': 1, 'site_pairs.py': 2}
 
 
 def gpu_device(measure, params, inputs=None):
@@ -173,8 +175,8 @@ def job_key(recipe, image_name, inputs, params, references, backend=None, nuclea
 def _earlier_heavy(measure, recipe, identity, inputs, params, references, image_name):
     """A finished folder of the same heavy job under an older key, or None. Same inputs, parameters and references
     (job.json), and its result written after the input files last changed. A folder that records heavy_version and the
-    image digest (job.json since 11-27) must match both and the input file identities. An older folder records
-    neither; it counts as version 1 only when its recipe's _LEGACY_V1 rule says the current code writes the same output
+    image digest (job.json of every later folder) must match both and the input file identities. An older folder records
+    neither; it counts as version 1 only when its recipe's _UNVERSIONED_V1 rule says the current code writes the same output
     for it, and its log names the current image file, older than the result."""
     if recipe.name not in HEAVY:
         return None
@@ -200,14 +202,14 @@ def _earlier_heavy(measure, recipe, identity, inputs, params, references, image_
             ok = (j['heavy_version'] == identity['heavy_version'] and j.get('image_sha256') == identity['image']
                   and sorted(map(list, j.get('files') or [])) == sorted(map(list, identity['files'])))
         else:
-            ok = HEAVY[recipe.name] == 1 and _legacy_image(old, image_name, res) and \
-                _LEGACY_V1[recipe.name](json.loads(res.read_text()), params, old)
+            ok = HEAVY[recipe.name] == 1 and _unversioned_image(old, image_name, res) and \
+                _UNVERSIONED_V1[recipe.name](json.loads(res.read_text()), params, old)
         if ok:
             found.append((res.stat().st_mtime, old))
     return max(found)[1] if found else None
 
 
-def _legacy_image(folder, image_name, result):
+def _unversioned_image(folder, image_name, result):
     """An older folder's log starts with the apptainer argv: it must name the current image file, older than the result."""
     try:
         path = config.images() / catalog.images()[image_name]['local']
@@ -243,8 +245,8 @@ def _loop_calls_v1(result, params, folder=None):
 
 # Folders of site_pairs.py version 1 written before it was a heavy step. Its facts are the same in earlier drafts, so
 # they prove nothing; the folder name does: the old key hashed the recipe and helper sources, and each key here was
-# reproduced from site_pairs.py version 1 and committed helper versions (decompile-plan
-# migration/golden/site_pair_contacts/heavy_v1/prove.py, prove.log).
+# reproduced from site_pairs.py version 1 and committed helper versions (the proof is kept with the maintainers'
+# reference runs).
 _SITE_PAIRS_V1_KEYS = frozenset({'f5bc2598b9ffdf87'})
 
 
@@ -254,7 +256,7 @@ def _site_pairs_v1(result, params, folder=None):
     return folder is not None and Path(folder).name.rsplit('-', 1)[-1] in _SITE_PAIRS_V1_KEYS
 
 
-_LEGACY_V1 = {'hic_to_cool.py': _hic_to_cool_v1, 'loop_calls.py': _loop_calls_v1, 'site_pairs.py': _site_pairs_v1}
+_UNVERSIONED_V1 = {'hic_to_cool.py': _hic_to_cool_v1, 'loop_calls.py': _loop_calls_v1, 'site_pairs.py': _site_pairs_v1}
 
 
 def _from_cache(measure, recipe, folder):
@@ -274,16 +276,61 @@ def _from_cache(measure, recipe, folder):
     return True
 
 
+class PlanOnly(SystemExit):
+    """Raised in a plan-only session (config.plan_only()) where a job would have to run: `jobs` lists each such job
+    (measure, label, key, the folder it would have, its parameters and inputs). It is a SystemExit with code 0, so no
+    `except Exception` takes it; the agent's own call records it and prints a page (api), then the process ends."""
+
+    def __init__(self, jobs):
+        super().__init__(0)
+        self.jobs = jobs
+
+
+def _job_folder(measure, label, recipe_name, inputs, params, references, image_name='custardpy-3.6.1',
+                nuclear_chromosomes=None, map_normalization=None):
+    """(recipe, device, key, identity, folder) of a job: what run_job runs and where."""
+    recipe = config.assets() / 'recipes' / recipe_name
+    device = gpu_device(measure, params, inputs)
+    key, identity = job_key(recipe, image_name, inputs, params, references, backend='cuda' if device else None,
+                            nuclear_chromosomes=nuclear_chromosomes, map_normalization=map_normalization)
+    return recipe, device, key, identity, config.work() / 'jobs' / measure / f'{label}-{key}'
+
+
+def _short(value):
+    """An input as the plan records it: paths and numbers as they are, a table of rows by its length."""
+    if isinstance(value, dict):
+        return {k: _short(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)) and len(value) > 20:
+        return f'<{len(value)} items>'
+    if isinstance(value, (list, tuple)):
+        return [_short(v) for v in value]
+    return value if isinstance(value, (str, int, float, bool, type(None))) else str(value)
+
+
+def _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name):
+    """None when the job would be reused (finished in the work folder, in the cache, or an earlier heavy folder), else
+    the record of a job that would have to run. Reads only; nothing is written."""
+    cache = config.cache()
+    if (folder / 'result.json').exists() or (
+            cache is not None and recipe.name in HEAVY and (cache / measure / folder.name / 'result.json').is_file()):
+        return None
+    if _earlier_heavy(measure, recipe, identity, inputs, params, references, image_name):
+        return None
+    return {'measure': measure, 'label': label, 'key': key, 'folder': str(folder), 'recipe': recipe.name,
+            'image': image_name, 'params': _short(params), 'inputs': _short(inputs)}
+
+
 def run_job(measure, label, recipe_name, inputs, params, references, cores=1, image_name='custardpy-3.6.1',
             context=None, nuclear_chromosomes=None, map_normalization=None):
     """nuclear_chromosomes: the dataset's nuclear chromosomes (Dataset.nuclear_chromosomes); map_normalization: how the
     sample's stored values are normalized (Sample.map_normalization, e.g. NONE). Each is passed to the recipe as the job
     field of that name, and is in the job key only when given."""
-    recipe = config.assets() / 'recipes' / recipe_name
-    device = gpu_device(measure, params, inputs)
-    key, identity = job_key(recipe, image_name, inputs, params, references, backend='cuda' if device else None,
-                            nuclear_chromosomes=nuclear_chromosomes, map_normalization=map_normalization)
-    folder = config.work() / 'jobs' / measure / f'{label}-{key}'
+    recipe, device, key, identity, folder = _job_folder(measure, label, recipe_name, inputs, params, references,
+                                                        image_name, nuclear_chromosomes, map_normalization)
+    if config.plan_only():
+        planned = _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name)
+        if planned:
+            raise PlanOnly([planned])
     folder.mkdir(parents=True, exist_ok=True)
     # one job folder per content: a second call of the same job (another process or thread) waits for the first and
     # reuses its result instead of writing into the same folder
@@ -342,7 +389,7 @@ def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, param
     log = folder / 'log.txt'
     env = {k: v for k, v in os.environ.items() if not k.startswith(('APPTAINER_BIND', 'SINGULARITY_BIND'))}
     with log.open('w') as handle:
-        handle.write(' '.join(argv) + '\n')      # the first line stays the argv (_legacy_image reads it)
+        handle.write(' '.join(argv) + '\n')      # the first line stays the argv (_unversioned_image reads it)
         handle.flush()
         with _device_lock(device, handle):
             code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT, env=env).returncode
@@ -353,8 +400,10 @@ def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, param
         entry = ledger.append(kind='job', measure=measure, label=label, key=key, folder=str(folder), error=True,
                               exit=code, error_kind=error_kind(code, tail), error_text=tail[-4000:],
                               params=params, inputs=inputs, seconds=seconds, context=context or {})
+        # the first line holds the reason: a failed-jobs problem and the other readers of a job error show that line
         return JobResult(label, folder, {}, {}, {}, [], seconds, False,
-                         error=f'{measure} {label} failed (exit {code}); log {log}:\n{tail}', ledger_id=entry['id'])
+                         error=f'{measure} {label} failed (exit {code}): {error_line(tail, log)} (log {log})\n{tail}',
+                         ledger_id=entry['id'])
     partial.rename(result_path)
     result = json.loads(result_path.read_text())
     out = {name: str(path) for name, path in result['tables'].items()}
@@ -412,17 +461,33 @@ _FILE = re.compile(r'^(FileNotFoundError|PermissionError|BlockingIOError|IsADire
 _EXCEPTION = re.compile(r'^[A-Za-z_][\w.]*(Error|Exception)\b')
 
 
+ERROR_LINE = 300
+
+
+def error_line(tail, log):
+    """The reason of a failed job, from the last lines of its log: the last exception or apptainer FATAL line, its
+    spaces collapsed, cut at ERROR_LINE characters (the whole line stays in the log), or 'no error line in <log>'.
+    Before, a failed-jobs problem printed 'log <log>:' and an empty reason while the ValueError was in the log."""
+    lines = [' '.join(x.split()) for x in tail.splitlines() if x.strip()]
+    found = next((x for x in reversed(lines) if _EXCEPTION.match(x) or x.startswith('FATAL: ')), None)
+    if found is None:
+        return f'no error line in {log}'
+    return found if len(found) <= ERROR_LINE else found[:ERROR_LINE] + ' ... (cut; the whole line is in the log)'
+
+
 def error_kind(code, tail):
     """The kind of a failed job, from its exit code and the last lines of its log (first rule that matches):
-    timeout  stopped from outside before it finished: killed or interrupted (exit 124, 130, 137, 143 or a negative
-             signal code; KeyboardInterrupt, TimeoutError, 'timed out', 'Killed' in the log);
+    stopped  stopped from outside before it finished: killed or interrupted (exit 124, 130, 137, 143 or a negative
+             signal code; KeyboardInterrupt, TimeoutError, 'timed out', 'Killed' in the log). hicrun sets no time
+             limit on a job, so this is a kill from outside (the caller, the out-of-memory killer, a tool's own
+             timeout), not a limit of hicrun's;
     image    the image could not run the recipe: an apptainer FATAL line, a missing module or shared library;
     data     an input could not be read (an OSError: file missing, locked or unreadable), or the code checked an input
              and refused it: the last frame of the traceback is a `raise` statement (the recipe's or a tool's check);
     library  any other Python exception: the recipe or a tool it calls broke on its input (a recipe bug or misuse);
     other    no traceback at all (for example the recipe exited 0 without writing its result)."""
     if code in (124, 130, 137, 143) or (code is not None and code < 0) or _STOPPED.search(tail):
-        return 'timeout'
+        return 'stopped'
     if _IMAGE.search(tail):
         return 'image'
     if _FILE.search(tail):
@@ -448,6 +513,19 @@ def run_many(jobs, cores_per_job=1, total_cores=None):
     total = total_cores or config.cores()
     cores_per_job = max(1, min(int(cores_per_job or 1), total))     # a job never asks for more than the session has
     workers = max(1, total // max(1, cores_per_job))
+    if config.plan_only():
+        # every job of the batch is checked here, so the record lists the whole batch, not the first job a worker met
+        planned = []
+        for job in jobs:
+            args = {k: job[k] for k in ('measure', 'label', 'recipe_name', 'inputs', 'params', 'references')}
+            extra = {k: job[k] for k in ('image_name', 'nuclear_chromosomes', 'map_normalization') if k in job}
+            recipe, _, key, identity, folder = _job_folder(**args, **extra)
+            found = _planned(job['measure'], job['label'], recipe, key, identity, folder, job['inputs'], job['params'],
+                             job['references'], extra.get('image_name', 'custardpy-3.6.1'))
+            if found:
+                planned.append(found)
+        if planned:
+            raise PlanOnly(planned)
     with ThreadPoolExecutor(max_workers=min(workers, max(1, len(jobs)))) as pool:
         # each job runs in a copy of the caller's context, so its ledger entry names the query that asked for it
         futures = [pool.submit(contextvars.copy_context().run, run_job, cores=cores_per_job, **job) for job in jobs]
