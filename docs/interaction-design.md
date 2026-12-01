@@ -237,9 +237,16 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      written on that parameter's line, not under Problems: it is a value to choose, not two readings that differ.
      A parameter a job could not use (the column it reads is not in the input) has `; not read: <reason>` on its line;
   4. **Result**: the main reading and each reading beside it, with this call's numbers and whether the beside
-     reading has the sign of the main one. A beside reading with no value in this call is left out (three runs
+     reading has the sign of the main one. Right under the Main line, `On these data: ...` gives what the jobs computed
+     on their own data about which reading fits it or whether two readings agree (a recipe's `on_these_data` fact):
+     sentences that differ between maps only in their numbers are one line with each number as its range, and a
+     sentence that differs otherwise names its maps. It is printed once, under the main reading, not again under an
+     also reading. A reading that declares the value its spread sets it apart from (`neutral: 1` for an
+     observed/expected ratio) is counted `apart from 1`, and a fork between two such readings is read by the side of 1
+     each lies on. A beside reading with no value in this call is left out (three runs
      printed empty readings: `class_a=A-to-B ,`, `no value in this call`); the main reading is always printed, and
-     with no value it says why (`the jobs failed`, or that no row of its table holds it). A reading read in some
+     with no value it says why (`the jobs failed`, that no row of its table holds it, or, for a reading made only
+     under some calls, its declared `absent` text instead of its answer: when it is made and what to give). A reading read in some
      rows given as a pattern names the rows it matched (`rows reading=vs activity_matched`, not `vs *`). A comparison gives its design line and each contrast's primary test row
      (test, n and what n counts, effect, p, the smallest p the design allows, q), and every reading joined to the
      compared one by forks (`differs_by`, `of`: its base, the base's other forks, its own forks and theirs) compared
@@ -253,10 +260,33 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      one choice (`readings.across`) adds one line under the reading it varies: `Across: <column> across <choice>
      (<file>, <column>; the main reading uses <choice> <value>): <value> <number>; ...; same sign as at <choice> <value> in
      every row at <k> of <n> values`; a value that turns the reading is one `depends on choice` problem, `<column>
-     across <choice>`, listing every value's numbers for the rows that turn. In a comparison each contrast gets one
-     line of its effect at each value (`across <choice> (<file>): <value> effect <e>; ...`), and with two or more
-     contrasts one line names the contrast of largest |effect| at each value (a fact: compare has no test of one
-     contrast against another). Where samples carry registered batches, rows of a reading that ranks are ordered
+     across <choice>`, listing every value's numbers for the rows that turn. A level read per sample with no
+     direction (an O/E per class, one map a condition) is set against along the choice by the order of its conditions
+     within each group of rows: the line says `Order of condition within each group as at <choice> <value>: <value>
+     in <k> of <K> pairs`, and an order that turns where neither side has a spread is a kind of its own, `order turns,
+     no spread`, in one `depends on choice` that lists the turned pairs compactly (eight at most, each with its two
+     values; the mean where a condition has several samples). An across reading that declares `ranks: false` (its
+     values are other scales or subsets, such as distance ranges, not choices) sets no order of conditions against;
+     its line says so, and compare sets the effect at each value against the main one. In a comparison each contrast
+     gets one line of its effect at each value (`across <choice> (<file>): <value> effect <e>; ...`), which ends with
+     the values that turn the contrast (`differs at ...`, in Problems), then the values whose effect has the other
+     sign while neither effect is set apart from 0 by the call's spread (`the other sign at ..., not in Problems`), and
+     says `same sign as at <value> at every value` only when neither list has a value; with two or more contrasts
+     one line names the contrast of largest |effect| at each value (a fact: compare has no test of one contrast
+     against another).
+
+     Two more indented lines can follow a contrast's test row. Where every registered stratum (batch, enzyme) holds
+     one map a side, the stratum difference at the reference is the yardstick of the change: `larger than the
+     difference between <field> at <reference> (<difference>): yes|no|in part in <k> of <K> (the change by <field>:
+     ...; <reference> by <field>: ...)`; a change larger than it in no stratum is a validity problem. With
+     `pair_by=` the change is paired by chromosome (or chromosome pair) within each map: `paired by chrom (<n> chrom
+     values): median change <m>, mean <x> (95% over chrom draws <lo> to <hi>)`, followed at once by the yardstick's
+     answer where there is one (`; larger than the difference between ...: in part, in 1 of 2 (this interval is within
+     one map and does not hold that difference)`), then how many keys rise and fall and the same per stratum; a
+     chromosome-pair table gives the delete-one-chromosome jackknife instead. The yardstick's answer sits on the
+     paired line because agents copied the paired interval into answers without the line above it. Both are columns
+     of `comparison.tsv` (`strata_difference_at_reference`, `strata_larger`, `paired_*`), since scripts read that
+     table and not the printed result. Where samples carry registered batches, rows of a reading that ranks are ordered
      within a batch only, and the main reading's Result line says how many pairs in no common batch were not
      ordered. A query gives its result answer block (5.5);
   5. **Files**: one line per file, what it holds.
@@ -332,6 +362,12 @@ Each part below gives its responsibility, what it holds, what it leaves to other
     change under one caller and none under the other);
   - equal depth: the main reading of the equal-depth branch (its first draw) is set against the main reading as a fork
     by depth, on the rows the two share (it was only written beside as `<column>_equal_depth`).
+  - found along a series: where a found / not-found fork is read on a dataset that registers a series (a time
+    course), the problem adds the first time each reading finds the value in each series, since the onset is what
+    such a question asks and a run read one late time point of the fork and missed that the other reading finds it
+    earlier.
+  A fork sentence names its first 12 rows one by one and counts the rest (`+N more`); every row stays in the table
+  it names (a chromosome-pair reading listed 83 of 253 pairs in 10 kB before).
   The fields are on the reading, so the rules are general; a measure that declares none reads as before. A fork's
   Result line names the reading it is set against (`Same sign as bcv_abundance_pooled`, not the main reading, for a
   fork `of:` another one), and a fork that declares `ranks` prints its own order too; the order line counts the pairs

@@ -2,7 +2,7 @@
 import textwrap
 
 from hicrun import catalog
-from hicrun.result import fork_base
+from hicrun.result import fork_base, reading_name
 
 
 def _para(text, indent=''):
@@ -107,19 +107,22 @@ def reading_lines(record):
                          + ' (printed as a Main line when the call makes it; not set against the main reading)', '  '))
     for b in spec.get('beside') or []:
         out.append(_para(f'Read beside it: {where(b)}' + (f': {b["answers"]}' if b.get('answers') else '')
-                         + (f' (differs by {b["differs_by"]}' + (f'; another way to read {b["of"]}' if b.get('of')
-                                                                    else '') + ')' if b.get('differs_by') else ''), '  '))
+                         + (f' (differs by {b["differs_by"]}'
+                            + (f'; another way to read {reading_name(b["of"])}' if b.get('of') else '') + ')'
+                            if b.get('differs_by') else ''), '  '))
     for a in spec.get('across') or []:
         file = ((record.get('outputs') or {}).get(a['table']) or {}).get('file', a['table'])
         rows = ', '.join(f'{k}={v}' for k, v in (a.get('where') or {}).items())
-        uses = f"the call's {a['param']}" if a.get('param') else f'{a["by"]} {a["at"]}'
+        base = a.get('of') or main
+        base_column = base.get('column') if isinstance(base, dict) else base
+        against_text = (f', set against {reading_name(base)}' if base_column != a['column'] else '') + (
+            '' if a.get('param') else f' at {a["by"]} {a["at"]}')
         out.append(_para(f'Read along {a.get("param") or a["by"]}: {a["column"]} in {file}'
-                         + (f' (rows {rows})' if rows else '') + f' at every value of {a["by"]} the table holds, '
-                         f'each set against the rows at the value {a.get("of") or main["column"]} uses ({uses}): '
-                         f'{a["answers"]}.', '  '))
+                         + (f' (rows {rows})' if rows else '') + against_text + f': {a["answers"]}.', '  '))
     if spec.get('across'):
-        out.append(_para('Along each of these, a value whose rows point the other way, or are apart from 0 where those '
-                         'are not, is reported as a problem (depends on choice) with every value\'s numbers.', '  '))
+        out.append(_para('Each of these holds its column at every value of the choice in its table, set against the '
+                         'rows at the call\'s value; a value whose rows point the other way, or are apart from 0 where '
+                         'those are not, is reported as a problem (depends on choice) with every value\'s numbers.', '  '))
     signed = []         # the forks set against their base by direction, as result.readings sets them
     for b in spec.get('beside') or []:
         base = fork_base(spec, b)

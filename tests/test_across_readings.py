@@ -84,7 +84,63 @@ def test_a_level_with_no_spread_is_set_against_by_presence_only(tmp_path):
     rows = [{'sample': s, 'flank': f, 'change': v} for s in ('a', 'b') for f, v in ((10000, 1.2), (20000, 1.1))]
     item, problems = _run(tmp_path, _record({}, change=False, per='sample'), rows)
     assert not problems and not item['signed']
-    assert 'compare sets the effect at each value' in rs.across_line(item)
+    line = rs.across_line(item)
+    assert 'compare sets the effect at each value' in line
+    # the order of the rows is not set against without ranks: the line does not claim it (per group the same)
+    assert 'in presence;' in line and 'presence or order' not in line
+    item, _ = _run(tmp_path, _record({}, change=False, per='group'), rows)
+    assert 'in presence; a level per sample has no direction here and no order of conditions' in rs.across_line(item)
+
+
+def _per_sample(tmp_path, by_sample, conditions):
+    """A level read per sample (no direction, no spread): one job a sample, rows {class, mask: level}."""
+    record = {'name': 'm', 'per': 'sample', 'summary': {'table': 'summary', 'columns': ['oe']},
+              'outputs': {'summary': {}, 'by_mask': {}},
+              'parameters': {'mask': {'default': 'each', 'type': 'str', 'level': 'question', 'source': 's'}},
+              'readings': {'main': {'column': 'oe', 'answers': 'the level of each class'},
+                           'across': [{'table': 'by_mask', 'column': 'oe', 'by': 'mask', 'param': 'mask',
+                                       'answers': 'the level with the mask at each choice'}]}}
+    jobs = [_job(tmp_path, s, [{'mask': m, 'class': c, 'oe': v} for (c, m), v in rows.items()], 'by_mask')
+            for s, rows in by_sample.items()]
+    values = [{'sample': s, 'condition': conditions[s], 'class': c, 'oe': v}
+              for s, rows in by_sample.items() for (c, m), v in rows.items() if m == 'each']
+    items = rs.readings(record, values, jobs, params={})
+    return next(i for i in items if i['role'] == 'across'), rs.across_problems(record, items)
+
+
+def test_a_level_per_sample_is_set_against_by_the_order_of_its_conditions_within_each_group(tmp_path):
+    # trans: KO below WT with the mask each, above with the mask common; cis keeps its order
+    item, (p,) = _per_sample(tmp_path, {
+        'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0, ('cis', 'each'): 1.05, ('cis', 'common'): 1.06},
+        'k': {('trans', 'each'): 9.5, ('trans', 'common'): 10.4, ('cis', 'each'): 0.95, ('cis', 'common'): 0.96}},
+        {'w': 'WT', 'k': 'KO'})
+    assert not item['signed'] and item['rank_by'] == 'condition'
+    line = rs.across_line(item)
+    assert 'Order of condition within each group as at mask each: common in 1 of 2 pairs' in line
+    assert 'differs at common (Problems)' in line and 'No value differs' not in line
+    assert ('order turns, no spread', 1, 1, 'values') in p['fork']['kinds']
+    assert 'the order of condition within a group turned where this call gives no spread on either side' in p['text']
+    assert ('The pairs that turn: class=trans: condition=KO below condition=WT at each (main) (9.5, 9.9), '
+            'above at common (10.4, 10)') in p['text']
+    assert 'cis' not in p['text'].split('The pairs that turn:')[1]
+    assert 'the order of condition depends on mask where this call gives no spread' in p['means']
+
+
+def test_a_level_per_sample_whose_order_holds_says_presence_or_order(tmp_path):
+    item, problems = _per_sample(tmp_path, {
+        'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0},
+        'k': {('trans', 'each'): 9.5, ('trans', 'common'): 9.6}}, {'w': 'WT', 'k': 'KO'})
+    assert not problems
+    line = rs.across_line(item)
+    assert 'Order of condition within each group as at mask each: common in 1 of 1 pairs' in line and 'No value differs from mask each in presence or order' in line
+
+
+def test_a_level_per_sample_of_one_condition_is_set_against_by_presence_only(tmp_path):
+    item, problems = _per_sample(tmp_path, {
+        'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0},
+        'k': {('trans', 'each'): 9.5, ('trans', 'common'): 10.4}}, {'w': 'WT', 'k': 'WT'})
+    assert not problems and not item['ranked']
+    assert 'in presence; a level per sample has no direction here' in rs.across_line(item)
 
 
 def test_a_cell_empty_by_definition_is_no_value_not_found(tmp_path):
@@ -203,7 +259,9 @@ def test_compare_runs_the_design_at_every_value_and_says_a_turn(tmp_path, monkey
     hicrun, ds = _strength(tmp_path, monkeypatch, at_wide=0)
     values = hicrun.measure('cs', ds)
     (line,) = [x for x in values.text.splitlines() if x.startswith('Across: ')]
-    assert 'compare sets the effect at each value' in line
+    # the measure orders the conditions within each value (no spread); compare reads the effect with its interval
+    assert 'Order of condition within each group as at corner_fraction 0.2: 0.1 in 1 of 1 pairs; 0.4 in 0 of 1 pairs' in line
+    assert 'differs at 0.4 (Problems)' in line
     _fake_compare_job(tmp_path, monkeypatch, ci={'A': (0.5, 1.5)})
     out = api.compare(values, ds, reference='wt')
     (p,) = [x for x in out.problems if x['kind'] == 'depends on choice']
@@ -223,6 +281,21 @@ def test_compare_across_values_that_agree_gives_a_line_and_no_problem(tmp_path, 
     out = api.compare(values, ds, reference='wt')
     assert not [x for x in out.problems if x['kind'] == 'depends on choice']
     assert 'effect 2; same sign as at 0.2 at every value' in out.text
+
+
+def test_compare_across_other_sign_without_a_fork_is_not_called_the_same_sign(tmp_path, monkeypatch):
+    # the effect at 0.4 has the other sign, but the interval holds 0 at every value: no fork, and no "same sign" either
+    from test_result_file import _fake_compare_job
+    from hicrun import api
+    hicrun, ds = _strength(tmp_path, monkeypatch, at_wide=0)
+    values = hicrun.measure('cs', ds)
+    _fake_compare_job(tmp_path, monkeypatch, ci={'A': (-2, 2)})
+    out = api.compare(values, ds, reference='wt')
+    assert not [x for x in out.problems if x['kind'] == 'depends on choice']
+    (line,) = [x for x in out.text.splitlines() if x.startswith('  across corner_fraction')]
+    assert line.endswith('0.4 effect -1; the other sign at 0.4, not in Problems: neither effect is set apart from 0 '
+                         "by this call's spread")
+    assert 'same sign' not in line
 
 
 # ---------------------------------------------------------------------------------------------- resolution problem
@@ -270,5 +343,61 @@ def test_the_definition_page_prints_an_across_reading():
     record = _record({'where': {'reading': 'vs_flanks'}})
     record['outputs']['by_flank'] = {'file': 'by_flank.tsv'}
     text = ' '.join(' '.join(describe.reading_lines(record)).split())
-    assert "Read along flank: change in by_flank.tsv (rows reading=vs_flanks) at every value of flank the table holds" \
-        in text and "(the call's flank)" in text and 'the same change with the flanks at each width' in text
+    assert "Read along flank: change in by_flank.tsv (rows reading=vs_flanks): the same change" in text \
+        and "at every value of the choice in its table, set against the rows at the call's value" in text
+
+
+def test_a_cell_its_row_says_cannot_be_read_is_no_fork_and_the_line_counts_rows_with_a_value(tmp_path):
+    # a saddle band with no A-B corner pixel has no strength: its row says why (not_evaluable), no 'found under one only'
+    rows = [{'sample': s, 'band': b, 'strength': v, 'not_evaluable': '' if v != '' else 'no A-B corner pixels'}
+            for s, vals in (('a', (3.3, '')), ('b', (3.3, 2.35)), ('c', (3.1, 2.37)))
+            for b, v in zip(('all', '0-1Mb'), vals)]
+    record = _record({}, change=False, per='sample')
+    record['readings']['across'] = [{'table': 'by_flank', 'column': 'strength', 'by': 'band', 'at': 'all',
+                                     'answers': 'each band'}]
+    record['readings']['main']['column'] = 'strength'
+    item, problems = _run(tmp_path, record, rows)
+    assert not problems
+    line = rs.across_line(item)
+    assert '0-1Mb 2.35 to 2.37 over 2 rows' in line and 'all (main) 3.1 to 3.3 over 3 rows' in line
+    unsaid = [dict(r, not_evaluable='') for r in rows]               # an empty cell with no reason is still one
+    assert _run(tmp_path, record, unsaid)[1]
+
+
+def test_two_samples_a_condition_turn_by_their_means(tmp_path):
+    level = lambda t_each, t_common: {('trans', 'each'): t_each, ('trans', 'common'): t_common}
+    _, (p,) = _per_sample(tmp_path, {'w1': level(9.9, 10.0), 'w2': level(9.7, 10.0),
+                                     'k1': level(9.5, 10.4), 'k2': level(9.3, 10.2)},
+                          {'w1': 'WT', 'w2': 'WT', 'k1': 'KO', 'k2': 'KO'})
+    assert 'condition=KO below condition=WT at each (main) (9.4, 9.8), above at common (10.3, 10)' in p['text']
+    assert '(a condition of several samples: their mean)' in p['text']
+
+
+def test_one_sample_against_two_turns_by_the_mean(tmp_path):
+    level = lambda t_each, t_common: {('trans', 'each'): t_each, ('trans', 'common'): t_common}
+    _, (p,) = _per_sample(tmp_path, {'w': level(9.9, 10.0), 'k1': level(9.5, 10.4), 'k2': level(9.3, 10.2)},
+                          {'w': 'WT', 'k1': 'KO', 'k2': 'KO'})
+    assert 'condition=KO below condition=WT at each (main) (9.4, 9.9)' in p['text']
+
+
+def test_ranks_false_declares_the_values_scales_and_sets_no_order_against(tmp_path):
+    item, problems = _per_sample(tmp_path, {
+        'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0},
+        'k': {('trans', 'each'): 9.5, ('trans', 'common'): 10.4}}, {'w': 'WT', 'k': 'KO'})
+    assert problems                                    # the default: the turned order is a choice to report both ways
+    record_rows = {'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0},
+                   'k': {('trans', 'each'): 9.5, ('trans', 'common'): 10.4}}
+    record = {'name': 'm', 'per': 'sample', 'summary': {'table': 'summary', 'columns': ['oe']},
+              'outputs': {'summary': {}, 'by_mask': {}},
+              'parameters': {'mask': {'default': 'each', 'type': 'str', 'level': 'question', 'source': 's'}},
+              'readings': {'main': {'column': 'oe', 'answers': 'the level'},
+                           'across': [{'table': 'by_mask', 'column': 'oe', 'by': 'mask', 'param': 'mask',
+                                       'ranks': False, 'answers': 'the level at each scale'}]}}
+    jobs = [_job(tmp_path, s, [{'mask': m, 'class': c, 'oe': v} for (c, m), v in rows.items()], 'by_mask')
+            for s, rows in record_rows.items()]
+    values = [{'sample': s, 'condition': {'w': 'WT', 'k': 'KO'}[s], 'class': c, 'oe': v}
+              for s, rows in record_rows.items() for (c, m), v in rows.items() if m == 'each']
+    items = rs.readings(record, values, jobs, params={})
+    item = next(i for i in items if i['role'] == 'across')
+    assert not rs.across_problems(record, items) and not item['ranked']
+    assert 'no order of conditions was set against (the values are other scales, not choices)' in rs.across_line(item)

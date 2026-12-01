@@ -21,6 +21,17 @@ before you write your own code for the same thing. They work at three levels:
   - When a side has two units or fewer, it shows the values, says where each condition value lies against the
     reference units' range (inside, above, below), and gives no p.
   - Every p is given with the smallest p the design allows.
+  - When each batch (or enzyme, or other stratum) has one map per condition, the row prints beside the change the
+    reference condition's difference between the strata, as a yardstick, and how many strata change by more than it.
+    `comparison.tsv` carries both (`strata_difference_at_reference`, `strata_larger`); a change larger than the
+    yardstick in no stratum is a problem.
+  - `pair_by='chrom'` (Python) compares a table with one row per sample and chromosome: the change is paired by
+    chromosome within each map, then summarized (median, how many chromosomes rise and fall, a 95 % interval over
+    chromosomes). The interval is between chromosomes of the same maps, not between biological units.
+    `pair_by=('chrom1', 'chrom2')` reads one row per chromosome pair (trans); `weight=<column>` weighs the rows
+    (pixels, contacts), and the interval is a jackknife that leaves out one chromosome at a time. The paired summary
+    is in `comparison.tsv` (`paired_*` columns) and in `paired_<key>.tsv`. With strata, the paired row ends with
+    whether the change is larger than the strata difference (yes, no, or in part: k of K).
 
   A compare row is the test over the design. You do not need to compute your own test beside it.
 
@@ -106,10 +117,13 @@ Read it before you build on the numbers. Each line says what it means; the parts
   (arrowhead_domains, label wt; resolution=25000)`).
 - **Result** says where the answer is, with this call's numbers, each value with its own interval (the block interval
   first). `Main` is the main reading; a call that makes several comparisons (each stratum, every map against every
-  other) has a Main line for each, read for its own question. `Beside` is another way to read the same question
+  other) has a Main line for each, read for its own question. `On these data:` lines right under it give what the jobs
+  computed on their own data about which reading fits these maps or whether two readings agree (one line, each number
+  as its range over the maps); read them before you choose a reading. A reading made only under some calls says, when
+  it has no value, when it is made and what to give. `Beside` is another way to read the same question
   (`differs by <choice>`) and ends with how often it agrees with the main reading. `Also` is a reading of another
   question, set against nothing; `Against <row>` sets every row against the one it names. `Across <choice>` reads the same number at each value
-  of one choice the call computed; a value that turns it is listed under Problems with every value's numbers. Order lines give only the
+  of one choice the call computed; a value that turns it (its sign, or the order of the conditions) is listed under Problems with every value's numbers. Order lines give only the
   orders this call's evidence settles. A comparison gives its design line and each contrast's test row (n and what it
   counts, effect, p, the smallest p the design allows, q); with too few units for a test, a `values:` line describes
   where each value sits. A query gives its **answer block**: one part per section (`**<section>**`) with the main
@@ -180,6 +194,13 @@ hic.compare(s, ds, value='strength', reference='...')
 hic.compare('/workspace/my_values.tsv', ds, value='my_score', reference='...')   # your own per-sample table
 ```
 
+Pass the result `hic.measure` returned to `hic.compare`, not a table built from its `values.tsv`: only the result
+carries the measure's beside readings and its across tables, so only then does the comparison give the beside effect
+and the effect at every value of the across choice. A table you build yourself is compared as it stands.
+
+An input that a definition says is read *by content* takes a file another call wrote, by its path (for example
+common_mask's `masked_bins.tsv` as `mask=`); the call is keyed by the file's content, not its path.
+
 ## Depth
 
 - Every measure that reads maps counts each sample's total and cis contacts and its map resolution (Rao et al. 2014:
@@ -187,9 +208,11 @@ hic.compare('/workspace/my_values.tsv', ds, value='my_score', reference='...')  
   depth ratio between the compared maps and names the maps whose map resolution is coarser than the read layer.
   `values.tsv` gets `cis_contacts` (per sample) or `cis_ratio_a_over_b` (per pair). Numbers only; nothing is refused.
   `hic measure map_depth <dataset>` or `hic samples <dataset> --depth` gives the full table.
-- Measures whose numbers follow depth (counts and sets of called features) redo themselves on maps drawn to equal
-  depth when the compared depths differ, and put `<column>_equal_depth` beside the full-depth columns.
-  `depth_draws=1` asks for it on any measure that reads maps; `depth_draws=0` turns it off.
+- Measures whose numbers follow depth (counts and sets of called features: loop, boundary and domain calls) redo
+  themselves on maps drawn to equal depth when the compared depths differ; their main reading is then the equal-depth
+  value (`<column>_equal_depth`), with the full-depth reading beside it, and `hic compare` reads the same column by
+  default (the full-depth reading is a beside line). `depth_draws=1` asks for it on any measure that reads maps (the
+  full-depth reading stays the main one there); `depth_draws=0` turns it off.
 
 ## More
 
@@ -204,4 +227,7 @@ hic.compare('/workspace/my_values.tsv', ds, value='my_score', reference='...')  
 - `hic samples <dataset>` also prints the registration's notes, defaults and registered files (external sets, other
   file groups) with their paths. Pass a registered file to a measure by its path: a name is read as a file path.
 - Results are stored under `$HICRUN_WORK` (`/workspace/hic`). If you ask for the same job again, the stored result is
-  reused.
+  reused. Where the session has a shared heavy-job store, a `.hic` conversion, loop call or site-pair pile-up already
+  made with the same file, parameters and image is read from it: the conversion note says how many maps were reused
+  from the store, the measure's `jobs.tsv` has a `heavy_store` column for the jobs that were, and their ledger entries
+  carry `heavy_store`.

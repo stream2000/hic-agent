@@ -99,6 +99,37 @@ def test_readings_main_and_beside_and_a_declared_problem(tmp_path, monkeypatch, 
     assert 'Main: A' in r.text and 'Beside: A_without' in r.text
 
 
+def test_a_criterion_the_job_computed_is_printed_under_the_main_reading(tmp_path, monkeypatch):
+    ds = _registry(tmp_path)
+    record = _record('frac', ['A', 'A_without'],
+                     readings={'main': {'column': 'A', 'answers': 'share of A bins'},
+                               'beside': [{'column': 'A_without', 'answers': 'the same without flagged'}]})
+    said = {'wt0': ['the two readings agree.', 'only wt0 is coarse.', 'share 94.9% of the total.'],
+            'wt1': ['the two readings agree.', 'share 94.6% of the total.'],
+            'ko2': ['the two readings agree.', 'share 94.8% of the total.'], 'ko3': ['the two readings agree.']}
+    _fake(tmp_path, monkeypatch, {'frac': record}, lambda m, l: {'A': 0.4, 'A_without': 0.38},
+          facts=lambda m, l: {'on_these_data': said[l]})
+    lines = hicrun.measure('frac', ds).text.splitlines()
+    main = next(i for i, x in enumerate(lines) if x.startswith('Main: A'))
+    assert lines[main + 1] == 'On these data: the two readings agree.'
+    # sentences that differ only in their numbers are one, the number as its range over the jobs that wrote it
+    share = next(x for x in lines if x.startswith('On these data') and 'share' in x)
+    assert share.startswith('On these data (') and share.endswith('): share 94.6 to 94.9% of the total.')
+    assert sorted(share[len('On these data ('):share.index(')')].split(', ')) == ['ko2', 'wt0', 'wt1']
+    assert set(lines[main + 2:main + 4]) == {'On these data (wt0): only wt0 is coarse.', share}
+    assert lines[main + 4].startswith('Beside: A_without')
+
+
+def test_a_criterion_is_printed_once_under_the_main_reading_not_under_an_also_reading(tmp_path, monkeypatch):
+    ds = _registry(tmp_path)
+    record = _record('frac', ['A', 'A_without'],
+                     readings={'main': {'column': 'A', 'answers': 'share of A bins'},
+                               'also': [{'column': 'A_without', 'answers': 'another comparison'}]})
+    _fake(tmp_path, monkeypatch, {'frac': record}, lambda m, l: {'A': 0.4, 'A_without': 0.38},
+          facts=lambda m, l: {'on_these_data': ['the two readings agree.']})
+    assert hicrun.measure('frac', ds).text.count('On these data: the two readings agree.') == 1
+
+
 def test_a_change_of_the_other_sign_in_a_beside_reading_is_a_problem(tmp_path, monkeypatch):
     ds = _registry(tmp_path, n=1)
     record = _record('profile', ['center'], per='sample',

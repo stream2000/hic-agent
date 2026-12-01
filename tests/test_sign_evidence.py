@@ -157,6 +157,12 @@ def test_a_main_reading_with_only_empty_cells_says_why_it_was_not_made():
                                       'feature_association')
     assert rs.reading_line({**item, 'absent': ''}).endswith('no value: no row of values.tsv holds it in this call')
     assert 'absent' in rs.READING_KEYS
+    # with no value its absent text stands for the answer; with a value, or without absent, the answer is printed
+    said = {**item, 'answers': 'what share of boundaries fails to recover'}
+    assert 'Answers' not in rs.reading_line(said)
+    assert rs.reading_line({**said, 'absent': ''}).endswith('Answers: what share of boundaries fails to recover')
+    assert rs.reading_line({**said, 'rows': [((('sample', 'H3K4me1'),), '0.5')]}).endswith(
+        'Answers: what share of boundaries fails to recover')
 
 
 def test_two_values_a_side_are_no_evidence_of_spread():

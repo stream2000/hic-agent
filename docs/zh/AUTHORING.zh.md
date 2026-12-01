@@ -1,10 +1,10 @@
 ---
 title: "写一个量（measure）"
 status: current
-source: "assets/AUTHORING.md (git blob c8e97048eb2a)"
+source: "assets/AUTHORING.md (git blob 5bf22df305f3)"
 ---
 
-> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob c8e97048eb2a，2026-11-30 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob 5bf22df305f3，2026-12-01 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 写一个量（measure）
 
@@ -24,12 +24,17 @@ write_result(job, tables={'<output name>': out / 'x.tsv'}, files={'plot': out / 
 - `inputs`：
   - 每样本（per-sample）的量得到 `map`（一个 cooler URI `file.mcool::/resolutions/N`）和其他声明的输入（以文件路径给出）；
   - 分组（group）的量得到 `maps` 或 `tracks`，形式为 `[{label, path, group}]`（group = 该样本的条件），以及按原样给出的字典 `{name: path}`。
-  - 描述以 `named files` 开头的输入（例如每个样本都用的信号轨道或 BED 注释），在每个作业里都得到按原样给出的字典 `{name: path}`；给每样本的量的任何其他字典，是每个样本标签一个文件。描述里写了 `optional` 的输入可以省略。
+  - 描述以 `named files` 开头的输入（例如每个样本都用的信号轨道或 BED 注释），在每个作业里都得到按原样给出的字典 `{name: path}`；在描述里写明这些文件怎么合（各读各的、合并、取共有）。给每样本的量的任何其他字典，是每个样本标签一个文件。描述里写了 `optional` 的输入可以省略。
+  - 描述里写了 `by content` 的输入，按内容命名的一份拷贝绑定（`<work>/content/<sha256>`），所以读别的作业写出的文件的作业（一次调用里各图的共用遮盖，交给每张图自己的作业），只要文件内容相同，键就不变，不管是哪次调用写的。
+  - 分组量的结果交给另一个量当输入时，是它第一个声明的输出表；每样本量的结果是每个样本一张表。要把几个同形的输出交给别的量（每个阈值一个位点集）的量，把它们写成这次调用的文件（`write_result(files=...)`，例如 `sites_at/fold<c>.tsv`），并在参数说明里写明该传哪个。
+  - 基因组输入可以是 UCSC `.2bit`，或带 `.fai` 的 FASTA；作业原地读这个文件。
 - `facts`：读者要信任这些数字必须知道的事，例如被丢弃的区域、权重、坐标轴的选择或工具版本。`notes`：同样这些事实的短句。它们出现在这次调用的运行日志条目的 “Facts” 下（只有数字和样本名不同时，跨样本合并），也出现在量的结果卡（card）的 “Facts to read” 下。
+- `facts.on_these_data`（一句话或一个列表）：作业在自己的数据上算出的判据，说明哪种读法适合这份数据、或两个读数是否一致（在这里定下一个决策点的事实：一个诊断量、一个份额、一个大小）。调用结果把它印成主读数那一行正下方的 `On these data: ...`。每个作业写成同一种形式，这样各张图只差数字的句子会合成一行，每个数写成它的范围。
 - 表写成带表头的 TSV。每样本的汇总表只有一行，它的列列在 `summary.columns` 下。hicrun 把这些列合并进 `values.tsv`（每个样本一行），供 `compare` 使用。
 - 表和说明里不放结论性的词（不写 “significant”“changed”“stronger”）。比较属于 `hicrun.compare`：它在独立单位上做检验，使用登记里的分层和配对，并给出每个 p 及其下限（floor）。量给出每个样本的值；当定义是一个分组量时，给出每组的值。
 - 出错时要明确报错。如果某一步给不出正确的数字，就带着原因和怎么才能修好抛出错误。绝不悄悄返回不完整的结果。工具用不了的区域（例如没有 GC 的臂）要跳过，并列在 facts 里。
-- 共用的辅助函数：`_hic.py` 和 `_stats.py` 给每个族用；要改先和维护者商量。一个族（family）的辅助函数放进 `_<family>.py`。
+- 共用的辅助函数：`_hic.py` 和 `_stats.py` 给每个族用；要改先和维护者商量。一个族（family）的辅助函数放进 `_<family>.py`。`_stats.block_interval` 给出每行一个值的染色体块区间（1000 次抽样、种子 0、95 %；不足三条染色体不给）。
+- 镜像：配方在定义指名的镜像里运行。不是每个登记的镜像都有 cooler（`macs3-3.0.4` 里是 MACS3 和 pyBigWig）；在那里运行的配方只导入不需要 cooler 也能加载的辅助模块（`_hic`、`_tracks`）。
 
 ## 定义字段
 
@@ -45,9 +50,12 @@ readings:                         # 可选：主读数和并排的读数（见�
   beside: [{column: <col>, table: <output>, answers: <它回答什么>, differs_by: <它差在哪个选择>}]
   across: [{table: <output>, column: <col>, by: <存选择取值的列>, param: <参数> | at: <取值>, answers: <它回答什么>}]
   # 任何读数都可选（见下文「读数之间互相比」）：sense: opposite（分叉）、least_difference: <数或列>、
-  # test: {binomial: [<a>, <b>]} | {p: <列>} | {rows: {count: <列>, total: <列>}}、ranks: <列>、
+  # test: {binomial: [<a>, <b>]} | {p: <列>} | {rows: {count: <列>, total: <列>}}（都可再加 blocks: {...}）、
+  # ranks: <列>（across 读数上也可写 false）、against: <参数>、neutral: <值>、found_when: {column: <列>,
+  # at_least: <数或参数>}、absent: <文字>、of: <列> | {column: <列>, where: {...}}、
   # why_empty: <列>、defined_where: {<列>: <值或 [值]>}、lower_bound: <列>（见下文「按定义为空的格」）
 problems: [{kind: validity, when: <汇总列的条件>, object: <regions、samples……>, count: <col>, facts: [<汇总列>], means: <文字>, action: <登记过的参数值、列或调用>}]
+refuse: [{when: <参数条件>, say: <为什么、该传什么>}]   # 可选：在调用时拒绝的参数组合
 keywords: [<main>, <second>]   # keywords.yaml 的一到两个键（见下文「关键词和简表」）
 question: <一句话>              # 它回答什么，和相邻资产相比（见下文「关键词和简表」）
 not_for: <一句话>               # 它不回答什么，以及哪个资产回答
@@ -79,7 +87,7 @@ depth_sensitive:                  # 可选：数字随测序深度变化（计�
   why_off: <draws 为 0 时：为什么默认用全深度>
 p_counts: {<p or q column>: <它数的是什么：单位、bin、基因、区域、环形移位>}   # 当数的不是单位时
 depth_line: false                 # 可选：不加 Depth 行（map_depth、map_draw 本身）
-inputs_at: {<input>: {<input param>: <own param>}}   # 可选：这个量自己持有某个给定结果的那项设置；{param: <own>, grid: resolution} 取整到输入的 bin 网格
+inputs_at: {<input>: {<input param>: <own param>}}   # 可选：这个量自己持有某个给定结果的那项设置；{param: <own>, grid: resolution} 取整到输入的 bin 网格；beside: <own param> 再在那个取值上做一份
 sources: [<papers and tools>]
 reference: <可选：这个量对照过的标准工具和版本，例如 `compared with a direct run of cooltools 0.7.0 (image custardpy-3.6.1)`>
 methods: [<method note>]          # 可选：这个量所采用的跨量决定（methods/）
@@ -93,7 +101,9 @@ methods: [<method note>]          # 可选：这个量所采用的跨量决定�
 - `resolution` 的默认值可以是 `finest`（共有的最细层，`finest.min`）、`coarsest`，或带 `nearest: {target: <bp>}` 的 `nearest`（最接近目标的共有层）；运行日志条目会说明它解析成了什么。
 - 每个读取接触图的量，都会在它的运行日志条目的状态里得到深度比，在量的结果卡上得到一行 `Depth`（map_depth：总接触数和 cis 接触数、图分辨率、深度比），并在 values.tsv 里得到 `cis_contacts`；不要为此在配方里数接触。
 - 带 `draws: 1` 的 `depth_sensitive` 会让 hicrun 在被比较的深度不同时，在抽到最低 cis 接触数的图（map_draw）上重做这个量，并在汇总列旁边加上 `<column>_equal_depth`。想在一个作业里用同样抽样的配方，可以调用 `_maps.equal_depth_maps`。
-- `inputs_at` 让 hicrun 重做某个设置与量自己的设置不同的给定结果（例如另一个窗口的绝缘（insulation）轨道），作为同一个量的同样的作业，所以它们会被缓存和共享；运行日志条目会说明重做了什么、怎么在给定的设置下比较。配方仍然检查以路径给出的表。
+- `inputs_at` 让 hicrun 重做某个设置与量自己的设置不同的给定结果（例如另一个窗口的绝缘（insulation）轨道），作为同一个量的同样的作业，所以它们会被缓存和共享；运行日志条目会说明重做了什么、怎么在给定的设置下比较。配方仍然检查以路径给出的表。条目写了 `beside: <param>` 时，还在那个参数的取值上把这个输入再做一份（0 或等于主取值时不做），在等深抽样上也重做，以 `<input>_beside` 交给配方；配方写一张 `by_<param>` 表，并沿主参数声明一个 across 读数。
+- `refuse: [{when, say}]` 在调用时、转换任何图或跑任何作业之前，拒绝一种参数取值的组合：`when` 只比较参数（和问题的 `when` 一样），`say` 写为什么、该传什么。用在每个作业遇到这种组合都会失败的地方；配方仍保留自己的拒绝，给直接运行用。
+- `stratum_field`（一个参数，默认 `auto`）：在样本之间互相比的量，在分组输入里得到每个样本的分层。hicrun 像 compare 那样解析 `auto`（cohort、batch 或 series，第一个能把样本分开的；`none` = 不分层），并记下它选的字段。
 - 单位（Units）：分组输入为每个样本带 `unit` 和 `unit_basis`；没有登记单位时，每个文库是一个单位，`unit_basis` 会这样说明。在单位上做检验的配方，把 `p_counts`（n 数的是什么）写在它的 p 旁边。
 - 数 bin、基因、区域或移位的 p 或 q，要在 `p_counts` 里声明；运行日志条目会把它打印出来。一次调用只给得出这种 p 时（两个条件之间只有一次比较，比如按基因的变化），把它列成一个并排读数，它的 `answers` 写明比的是什么、它不是条件之间的检验；调用结果就在那里印出它，不再每次调用都报一条设计问题。
 - 区间：读数的区间写成 `<column>_low/_high`、`<column>_block_low/_high` 或 `<column>_ci_low/_high`（或用列名首字母：`median_difference` 写 `md_block_low`）；每行一个值的表，写 `block_low/high`、`ci_low/high` 或 `pair_min/max`（带 `n_pairs`）。运行时把主读数和它的区间一起印出，先取块区间，只在区间不含 0 时才把一个分叉的正负号算作方向（`perm_low/high` 这种零分布范围不是区间；不足三个文库对的范围、或某一边不足三个值，都不算散布）。查询在两种选择下互相比的计数要有同类的写明的检验（compartment_comparison：A->B 对 B->A 换区数的两侧二项检验）。
@@ -102,7 +112,17 @@ methods: [<method note>]          # 可选：这个量所采用的跨量决定�
   - `least_difference: <数或列>`：不比它大的差（一个 bin：`bin_size`）不算方向，和区间含 0 一样（bin 网格上的值相差整数个 bin，一个 bin 是最小的一步）；两行之间的差、以及 compare 里效应是差的时候也照这样（读所比读数自己的这个字段）。
   - `test`：这次调用自己的计数怎样把一个值分开，取常规的两侧 5 % 水平：`{binomial: [<计数 a>, <计数 b>]}`（值是同一行上两个计数之差或其中一个，例如上调对下调的调用数：等概率的精确二项检验；读数的方向就是哪个计数更大）、`{p: <列>}`（这一行自己对 0 的 p）、`{rows: {count: <列>}}` 或 `{rows: {count: <列>, total: <列>}}`（两行互相比：计数的等概率精确二项检验，或份额 count/total 的 Fisher 精确检验）。计数要是可比的机会（同一张图上的两类、同一组环上的两个位点集），在 `answers` 里写明。
   - `ranks: <键列>`：被问的是哪几行更大（两类、两个位点集、各期）。只在这一列（以及只随它变的列，如每个条件的那一个样本）不同的几行互相比：区间不重叠，或 `test` 的按行检验分得开，才算分得开。主读数的 Result 一行写出这次定得下的先后和定不下的几对；分叉的先后相反、两种都分得开时报「depends on choice」，只有一种分得开时写成一种选择下有先后、另一种下没有。组里一个值出现两次（重复）的不在这里排，交给 compare。声明了 `ranks` 的分叉印出自己的先后一行，前三对之外的按分得开、分不开计数。分叉那一行写明它所对的读数（主读数，或它 `of:` 的读数），定义页列出按方向互相比的读数。
+  - `test: {..., blocks: {table, block, ...}}`：在一张对象表上按染色体抽样得出的证据，用在同一条染色体上的对象不独立的地方（相邻位点共用锚点）。`block` 指表里分块的列（`chrom`），再加 `a:`/`b:`（各计数的对象，配 `binomial`）、`count:`（配 `rows: {count, total}`；`total:` 是总数的对象，不写就是这一行的全部对象）或 `value:`（每块一个值，配 `ranks`）之一。这样两行只在它们之差在抽样上的区间不含 0 时才算分得开；声明的精确检验作为描述印出。`nested: rest` 让嵌在另一个集合里的集合和那个集合的其余部分比。
+  - `against: <参数>`（配 `ranks`）：每一行先和这个参数指名的那一行比（阴性对照、问题指名的背景），各带证据，分得开的分不开的都列，然后才是其他对。
+  - `neutral: <值>`：读数的区间要和哪个值分开。观测/期望比声明 `neutral: 1`：它的 Result 一行按 `apart from 1` 计数，两个这样的读数之间的分叉按各自落在 1 的哪一侧来读。什么都不声明的读数和 0 比。没有区间的读数上它不起作用。
+  - `found_when: {column, at_least}`：只有证据列达到阈值（一个数，或这次调用里某个参数的值）时，值才算找到，所以低于阈值的值不算「只有一种读法找到的值」。
+  - `absent: <文字>`：只在部分调用下才算的读数（给了某个参数、某个条件有两个样本），写明什么时候算、要给什么。没有值时，Result 印这段文字，不印它的 answers。
+  - `of: {column, where}` 把一个带 `where:` 的读数指为分叉的基准（`of: <列>` 指不带 `where:` 的）。
+  - 同一个量、换成一种数据能判定的估计（已知在这里有偏的那种）的并排读数，不写 `differs_by`：它只供参考、不和主读数比，作业的 `on_these_data` 写明为什么该读主读数那一行。给同一个量定上下界的两个估计也不是分叉：印其中一个当读数，把上下界和把值放在两者之间的依据写进 `on_these_data`。
+  - 数据定不下的两种读法（每张图自己的像素，或每张图都有的像素）都作 beside，各自在 `answers` 里写「两种下都报告变化」；它们不是 across 读数。
 - 沿一个选择的各个取值读（`readings.across`）：同一个读数能在一个选择的几个取值上读时（尾部宽度、侧翼宽度、距离段、阈值），配方写一张表，每个取值一行（再乘上平常的行），量在 `across` 下声明它：`{table, column, by, param | at, answers}`，`of`、`where`、`differs_by`、`ranks`、`why_empty`、`defined_where` 和 `lower_bound` 和并排读数一样。`by` 是存取值的列，用参数自己的单位。表里要有主读数所用取值的那一行：`param:` 写这个取值是调用里哪个参数的值，选择不是参数值时用 `at:` 写出这个取值（`by` 里的一个词）。这一行要和主读数完全一样（同样的行、同样的重抽样种子，所以区间也一样）。只写值得读的取值，默认值在内：调用的取值和它附近的几个（一个宽度和它的几次减半，取整到 bin），或距离的十倍段。compare 对每个取值跑一次它的设计，取值超过十二个的 across 读数不跑（会说明）。两种方法（一个统计量、一个背景、一种加权）仍用 `beside`；另一个问题用 `also`。
+
+  两个取值上的行，按除 `by` 和读数的 `where` 列以外的每个文字列配对：在取值之间会变的标记（True/False、每个取值一个的标签）要写成数（0/1），否则同一个样本在两个取值上的行配不上。行是要比正负号的计数或变化（`change: true`）时，每行写一个 `<column>_block_low/_high` 区间；没有它，运行时只比光秃秃的正负号，接近 0 的差会被读成翻转。每样本、没有方向的水平读数（每类一个 O/E），沿选择按每组行内条件的先后来比。取值是别的尺度或子集（距离段、频带、结构域内和跨结构域的对）、不是同一读数的不同选法时，声明 `ranks: false`：沿它们翻转的先后正是读数要显示的，所以不比先后，compare 拿每个取值上的效应和主取值上的比。
 
   主读数的取值是调用自己的选择、但这个选择是一个列表时（几个拟合区间），用一个词给它那一行命名（`fit: range_1`）并用 `at:`；和它重复的固定行不要写。
 - 按定义为空的格：只在部分行上有定义的读数用 `defined_where: {<列>: <值或 [值]>}` 写明；配方知道某格为什么空时，把原因用文字写进这个读数的 `why_empty` 列（或这一行的 `not_evaluable` 列），有值的格留空；值落在读取窗口之外时用 `lower_bound` 列写明。这几种都不当成「只有一种读法找到了值」来报。从汇总表读的读数，它的 `why_empty` 列也要列进 `summary.columns`：读数是从 values.tsv 读的，而 values.tsv 只有汇总列。

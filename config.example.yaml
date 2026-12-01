@@ -6,3 +6,4 @@
 # work: /data/hicagent/work                  # default ./hic under the current folder
 # cores: 16
 # gpu: 0
+# heavy_store: /data/hicagent/heavy-store    # read-only finished heavy jobs shared across work folders (HICRUN_HEAVY_STORE)

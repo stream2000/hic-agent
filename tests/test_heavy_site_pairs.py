@@ -62,10 +62,10 @@ def _unversioned(lab, key):
 
 
 def test_site_pairs_is_heavy_and_a_helper_edit_keeps_its_result(lab):
-    assert run.HEAVY['site_pairs.py'] == 2     # 2 since its outputs gained scaled_contacts
+    assert run.HEAVY['site_pairs.py'] == 6     # 2: scaled_contacts; 3: by_distance.tsv; 4: by_relation, by_rank, sets; 5: no distance line with ranks; 6: sets each
     first = pile(lab)
     assert not first.reused and len(lab.calls) == 1
-    assert json.loads((first.folder / 'job.json').read_text())['heavy_version'] == 2
+    assert json.loads((first.folder / 'job.json').read_text())['heavy_version'] == run.HEAVY['site_pairs.py']
     (lab.assets / 'recipes' / '_hic.py').write_text('def read_job():\n    return 2\n')
     again = pile(lab)
     assert again.reused and again.folder == first.folder and len(lab.calls) == 1

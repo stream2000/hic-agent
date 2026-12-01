@@ -14,8 +14,9 @@ a command line, `hic`. It reads a flat asset set and runs each registered recipe
 Every call the agent makes writes its result (`RESULT.md` in the call's folder) and prints it whole when it ends: its
 status, the problems to handle, the key choices, where the answer is and which file holds what; the run log
 (`<work>/RUNLOG.md`) lists the calls, one line each ([interaction design](docs/interaction-design.md)). Every job is recorded in a ledger (`<work>/ledger.jsonl`): recipe and image digests, inputs, parameters (default or
-changed) and output digests. The same job asked again in one work folder is answered from its folder. Input maps can
-be cooler/mcool or Juicer `.hic`.
+changed) and output digests. The same job asked again in one work folder is answered from its folder; a heavy job
+(a `.hic` conversion, loop calls) can also be read from a shared read-only store ([CONFIG.md](CONFIG.md)). Input maps
+can be cooler/mcool or Juicer `.hic`.
 
 How an agent uses it: [src/hicrun/USAGE.md](src/hicrun/USAGE.md). What changed: [CHANGELOG.md](CHANGELOG.md).
 
@@ -90,7 +91,7 @@ The asset set's own checks run in their images from the assets repository:
 - [Configuration](CONFIG.md) and [dataset registration](data/registry/FIELDS.md)
 - [Testing](docs/TESTING.md)
 - [Evaluation](docs/evaluation.md)
-- Evaluation questions and the local runner: 21 questions from published analyses, with their data, judging sheets
+- Evaluation questions and the local runner: questions from published analyses, with their data, judging sheets
   and scoring points, and `eval/run.py`, which puts one to your own agent in a sandbox. They are kept in the lab's
   copy of this repository (`eval/`) and are not published here, so that the answers stay out of public trees.
 

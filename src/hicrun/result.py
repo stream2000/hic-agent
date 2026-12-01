@@ -187,11 +187,11 @@ def pointer(p):
 # --------------------------------------------------------------------------------------------- definition fields
 
 READING_KEYS = {'column', 'table', 'where', 'answers', 'differs_by', 'of', 'sense', 'least_difference', 'test', 'ranks',
-                'lower_bound', 'absent', 'found_when', 'against', 'why_empty', 'defined_where'}
+                'lower_bound', 'absent', 'found_when', 'against', 'why_empty', 'defined_where', 'neutral'}
 # a reading of one table along the values of one choice (`readings.across`): the rows at each value of `by` set against
 # the rows at the value the main reading uses (the call's value of `param`, or the fixed `at`)
 ACROSS_KEYS = {'table', 'column', 'by', 'param', 'at', 'answers', 'of', 'where', 'differs_by', 'ranks', 'why_empty',
-               'defined_where', 'lower_bound'}
+               'defined_where', 'lower_bound', 'neutral'}
 TEST_KEYS = {'binomial', 'p', 'rows', 'blocks'}
 AUTO_KEYS = {'rule', 'source', 'needs', 'fallback', 'fallback_means', 'means', 'scope'}
 PROBLEM_KEYS = {'kind', 'when', 'object', 'count', 'facts', 'means', 'action', 'table', 'when_source'}
@@ -277,18 +277,18 @@ def check_record(record):
                     if blocks.get('nested') not in (None, 'rest'):
                         bad(f'{field}.test.blocks.nested', "'rest': a set nested in another is set against the rest of it")
             if 'of' in r:
-                bases = [x['column'] for x in [readings['main'], *also, *beside] if isinstance(x, dict) and x is not r
-                         and not x.get('where')]
-                if i == 0 or r['of'] not in bases:
-                    bad(f'{field}.of', 'the column of another reading (one with no where:) this one is a fork of'
-                        + (f' ({", ".join(bases)})' if bases else ''))
+                others = [x for x in [readings['main'], *also, *beside] if isinstance(x, dict) and x is not r]
+                if i == 0 or not any(names_reading(r['of'], x) for x in others):
+                    bad(f'{field}.of', 'the reading this one is a fork of: the column of one with no where:, or '
+                        '{column:, where:} of one with where:'
+                        + (f' ({", ".join(reading_name(x) for x in others)})' if others else ''))
                 if not r.get('differs_by'):
                     bad(f'{field}.of', 'a fork says what it differs by: give differs_by: with of:')
         across = readings.get('across') or []
         if not isinstance(across, list):
             bad('readings.across', 'a list of readings along the values of one choice')
         params = record.get('parameters') or {}
-        bases = [x['column'] for x in [readings['main'], *also, *beside] if isinstance(x, dict) and not x.get('where')]
+        bases = [x for x in [readings['main'], *also, *beside] if isinstance(x, dict)]
         for i, a in enumerate(across):
             field = f'readings.across[{i}]'
             if not isinstance(a, dict) or not all(a.get(k) for k in ('table', 'column', 'by', 'answers')):
@@ -304,19 +304,32 @@ def check_record(record):
                            'or at: (that value, when the choice is not a parameter)')
             if 'param' in a and a['param'] not in params:
                 bad(f'{field}.param', f'{a["param"]!r} is not a parameter of this measure')
-            if 'of' in a and a['of'] not in bases:
-                bad(f'{field}.of', 'the column of a reading with no where: (' + ', '.join(bases) + ')')
+            if 'of' in a and not any(names_reading(a['of'], x) for x in bases):
+                bad(f'{field}.of', 'the column of a reading with no where:, or {column:, where:} of one with where: ('
+                    + ', '.join(reading_name(x) for x in bases) + ')')
             for k in ('where', 'defined_where'):
                 if k in a and not isinstance(a[k], dict):
                     bad(f'{field}.{k}', 'a mapping {column: value or [values]}')
-        of = {r['column']: r['of'] for r in beside if isinstance(r, dict) and r.get('of') and not r.get('where')}
+        of = {reading_key(r): reading_key(r['of']) for r in beside if isinstance(r, dict) and r.get('of')}
         for col in of:
             seen, x = [col], of[col]
             while x in of and x not in seen:
                 seen.append(x)
                 x = of[x]
             if x in seen:
-                bad('readings.beside', f'the of: chain {" -> ".join(seen + [x])} comes back to itself')
+                bad('readings.beside', f'the of: chain {" -> ".join(map(str, seen + [x]))} comes back to itself')
+    refuse = record.get('refuse')
+    if refuse is not None:
+        params = record.get('parameters') or {}
+        if not isinstance(refuse, list):
+            bad('refuse', 'a list of {when:, say:}: parameter values refused at the call')
+        for i, r in enumerate(refuse):
+            if not isinstance(r, dict) or set(r) != {'when', 'say'} or not all(r.values()):
+                bad(f'refuse[{i}]', 'a mapping with when: (parameters only) and say: (why, and what to pass)')
+            for part in str(r['when']).split(' and '):
+                m = WHEN.match(part) or WHEN_WORD.match(part)
+                if not m or m.group(1) not in params:
+                    bad(f'refuse[{i}].when', f'{part.strip()!r}: each part compares a parameter of this measure')
     declared = record.get('problems')
     if declared is not None:
         if not isinstance(declared, list):
@@ -401,6 +414,15 @@ def num(x):
 def g(x, digits=3):
     v = num(x)
     return str(x) if v is None else f'{v:.{digits}g}'
+
+
+def g2(a, b):
+    """Two values with as many significant digits as tell them apart (3 to 6): an order of 1.012 against 1.009 is not
+    printed as 1.01 against 1.01."""
+    for d in range(3, 7):
+        if g(a, d) != g(b, d):
+            break
+    return g(a, d), g(b, d)
 
 
 def size(bp):
@@ -725,13 +747,24 @@ def least_of(spec, row=None, rows=()):
 def direction(spec, value, row):
     """The number whose sign is a reading's direction on a row: for a reading that declares `test: {binomial: [a, b]}`,
     which of its two counts is larger (a - b: the value may be one of the counts, as calls up against calls down);
-    else its value."""
+    for a reading that declares its `neutral` value (1 for an observed/expected ratio), the value less it; else its
+    value."""
     counts = ((spec or {}).get('test') or {}).get('binomial')
     if counts:
         a, b = num(row.get(counts[0])), num(row.get(counts[1]))
         if a is not None and b is not None:
             return a - b
+    null = null_value(spec)
+    if null and num(value) is not None:
+        return num(value) - null
     return value
+
+
+def null_value(spec):
+    """The value a reading's own spread sets it apart from: its declared `neutral` value (1 for an observed/expected
+    ratio, whose interval holding 1 is no enrichment), else 0."""
+    v = num((spec or {}).get('neutral'))
+    return 0.0 if v is None else v
 
 
 def _block_share(spec, row):
@@ -779,16 +812,18 @@ def _sign_parts(spec, row):
 
 def _evidence(row, column, spec=None, rows=()):
     """[(text, verdict)] of the spread this call measured for the row's value of `column`: the least difference
-    (verdict False under it), each interval (block interval first; True when it leaves out 0), the values per unit of
+    (verdict False under it), each interval (block interval first; True when it leaves out 0, or the reading's declared
+    `neutral` value: 1 for a ratio), the values per unit of
     a compare row with FEWEST_UNITS or more a side (True when the sides do not overlap), the reading's declared test
     (`_sign_parts`). A verdict None is a description, not evidence. Each text that does not set the value apart says
     so ('holds 0'), so a line with several names the one that decided."""
     out = []
     least, name = least_of(spec, row, rows)
     v = num(row.get(column))
+    null = null_value(spec)
     for lo, hi, what in intervals(row, column, named=True):
-        holds = min(lo, hi) <= 0 <= max(lo, hi)
-        out.append((f'{what} {g(lo)} to {g(hi)}' + (' holds 0' if holds else ''), not holds, 'interval'))
+        holds = min(lo, hi) <= null <= max(lo, hi)
+        out.append((f'{what} {g(lo)} to {g(hi)}' + (f' holds {g(null)}' if holds else ''), not holds, 'interval'))
     sides = _sides(row)
     if _enough(sides):
         a, b = sides
@@ -796,7 +831,7 @@ def _evidence(row, column, spec=None, rows=()):
         out.append(('values ' + ', '.join(g(x) for x in a) + ' against ' + ', '.join(g(x) for x in b)
                     + ('' if apart else ' overlap'), apart))
     out += _sign_parts(spec, row)
-    if least is not None and v is not None and abs(v) <= least:
+    if least is not None and v is not None and abs(v - null) <= least:
         out.append((f'within the least difference {name}', False))
     bound = (spec or {}).get('lower_bound')
     if bound and v is None and (num(row.get(bound)) or 0) > 0:
@@ -1025,6 +1060,15 @@ def _holds(cond, row, params=None):
         if not {'>': x > y, '>=': x >= y, '<': x < y, '<=': x <= y, '==': x == y, '!=': x != y}[op]:
             return False
     return True
+
+
+def refused(record, params):
+    """The `say` of the first `refuse:` entry this call's parameters meet, or None: a combination of values the recipe
+    cannot read, refused at the call (before any map is converted or job runs), with what to pass."""
+    for r in record.get('refuse') or []:
+        if _holds(r['when'], params, params):
+            return ' '.join(str(r['say']).split())
+    return None
 
 
 def _fact(values):
@@ -1371,6 +1415,14 @@ def _pattern(v):
     return any('*' in str(x) for x in (v if isinstance(v, list) else [v]))
 
 
+def _why_columns(record):
+    """The `why_empty` columns of a measure's readings: text that says why a value is empty, not a name of the row (a
+    reason set on some rows only would otherwise tell them apart and stand in their labels)."""
+    readings = record.get('readings') or {}
+    listed = [readings.get('main') or {}, *[r for role in ('also', 'beside', 'across') for r in readings.get(role) or []]]
+    return {r['why_empty'] for r in listed if isinstance(r, dict) and isinstance(r.get('why_empty'), str)}
+
+
 def reading_rows(record, spec, values, jobs, evidence=False):
     """[(key, value)] of one reading: from the call's values.tsv rows (the summary table) or each job's table. A `where`
     column given as a pattern ('vs *') stays in the key, so the rows say which value they matched. With `evidence`,
@@ -1378,7 +1430,7 @@ def reading_rows(record, spec, values, jobs, evidence=False):
     the row itself (its intervals and counts, to set two rows against each other)."""
     summary = (record.get('summary') or {}).get('table')
     table, col, where = spec.get('table') or summary, spec['column'], spec.get('where') or {}
-    skip = {col, *[k for k, v in where.items() if not _pattern(v)]}
+    skip = {col, *[k for k, v in where.items() if not _pattern(v)], *_why_columns(record)}
 
     def one(key, r, row_jobs):
         if not evidence:
@@ -1397,7 +1449,9 @@ def reading_rows(record, spec, values, jobs, evidence=False):
         with open(path) as handle:
             for r in csv.DictReader(handle, delimiter='\t'):
                 if col in r and _matches(r, where):
-                    out.append(one((('job', job.label),) + _row_key(r, skip), r, [job]))
+                    # a `<column>_why_empty` says why a cell is empty: a reason, not a name of the row
+                    why = {c for c in r if c.endswith('_why_empty')}
+                    out.append(one((('job', job.label),) + _row_key(r, skip | why), r, [job]))
     return out
 
 
@@ -1417,8 +1471,32 @@ def fork_base(spec, reading):
         return None
     if reading.get('of'):
         return next((x for x in [spec['main'], *(spec.get('also') or []), *(spec.get('beside') or [])]
-                     if x['column'] == reading['of'] and not x.get('where')), spec['main'])
+                     if x is not reading and names_reading(reading['of'], x)), spec['main'])
     return spec['main']
+
+
+def names_reading(of, reading):
+    """Whether a reading's `of` names `reading`: a column names the reading of that column with no where:, a mapping
+    {column:, where:} the reading of that column with that where: (two readings of one column, rows apart)."""
+    if isinstance(of, dict):
+        return reading.get('column') == of.get('column') and (reading.get('where') or {}) == (of.get('where') or {})
+    return reading.get('column') == of and not reading.get('where')
+
+
+def reading_key(reading):
+    """A reading (or an `of` naming one) as a key: its column, with its where: when it has one."""
+    if not isinstance(reading, dict):
+        return reading
+    where = reading.get('where') or {}
+    return reading.get('column') if not where else (reading.get('column'), json.dumps(where, sort_keys=True))
+
+
+def reading_name(reading):
+    """A reading (or an `of` naming one) as text: its column, with `rows <where>` when it has where:."""
+    if not isinstance(reading, dict):
+        return str(reading)
+    where = reading.get('where') or {}
+    return str(reading.get('column')) + (f' (rows {", ".join(f"{k}={v}" for k, v in where.items())})' if where else '')
 
 
 EQUAL_DEPTH_CHOICE = 'depth: full-depth maps or maps drawn to equal depth (depth_draws)'
@@ -1492,9 +1570,11 @@ def readings(record, values, jobs, equal=None, params=None, batch_of=None):
         item['depth'] = 'equal' if at_equal else None
         if base is not None:
             same_table = (r.get('table') or summary) == (base.get('table') or summary)
-            signed = spec.get('change') or (r['column'] == base['column'] and same_table
-                                            and has_direction(base, full[id(base)])
-                                            and (r.get('where') or {}) != (base.get('where') or {}))
+            # signed: changes; the same column under another `where`; or two readings that each declare their neutral
+            # value (`neutral`: an O/E above or below 1 is a direction, whichever column holds it)
+            signed = spec.get('change') or (has_direction(base, full[id(base)]) and (
+                (r['column'] == base['column'] and same_table and (r.get('where') or {}) != (base.get('where') or {}))
+                or (num(r.get('neutral')) is not None and num(base.get('neutral')) is not None)))
             _set_against(item, base, r, full[id(base)], full[id(r)], signed, same_table,
                          (found_at(base, record, params), found_at(r, record, params)), batch_of)
         out.append(item)
@@ -1575,7 +1655,7 @@ def _item(role, r, record, full, base, group, params=None, batch_of=None):
             if r.get('why_empty') else [],
             'agree': None, 'of': None, 'flipped': [], 'one_sided': [], 'unsettled': [], 'unknown': [], 'agree_within': [],
             'presence': [], 'cut': [], 'present_of': 0, 'rank_flipped': [], 'rank_one_sided': [], 'pairs_of': 0,
-            'unpaired': 0, 'found': None, 'found_param': None, 'found_source': '', 'evidence': [],
+            'rank_unsettled': [], 'unpaired': 0, 'found': None, 'found_param': None, 'found_source': '', 'evidence': [],
             'row_p': _row_p(r, record, full), 'null': null_of(r)}
 
 
@@ -1602,7 +1682,7 @@ def across_at(a, record, params=None):
 def across_of(spec, a):
     """The reading an across reading reads along the values of its choice: the one its `of` names, else the main."""
     return next((x for x in [spec['main'], *(spec.get('also') or []), *(spec.get('beside') or [])]
-                 if a.get('of') and x['column'] == a['of'] and not x.get('where')), spec['main'])
+                 if a.get('of') and names_reading(a['of'], x)), spec['main'])
 
 
 def across_values(rows, by):
@@ -1627,6 +1707,12 @@ def _across(record, spec, a, values, jobs, params, group, batch_of):
     groups = across_values(rows, by)
     at = across_at(a, record, params)
     ref = next((v for v in groups if same_value(v, at)), None)
+    implied = None
+    # ranks: false declares the values other scales or subsets, not choices: an order that turns along them is what the
+    # reading shows, not a choice to report both ways (compare sets the effect at each value against the main one)
+    if ref is not None and 'ranks' not in a and not spec.get('change') and not has_direction(a, groups[ref]):
+        rows, implied = _with_conditions(rows, values)       # a level: its conditions are ordered within each group
+        groups = across_values(rows, by)
     base = across_of(spec, a)
     choice = a.get('param') or by
     file = _file_of(record, a['table'])
@@ -1637,22 +1723,47 @@ def _across(record, spec, a, values, jobs, params, group, batch_of):
             'base_where': base.get('where') or {}, 'base_answers': base.get('answers', ''), 'group': group,
             'values': list(groups), 'at_rows': {v: [(k, val, short_spread(row, a['column'], a))
                                                     for k, val, _, _, row in groups[v]] for v in groups},
-            'forks': [], 'signed': False, 'rows': [(k, v) for k, v, *_ in rows], 'per': record.get('per')}
+            'forks': [], 'signed': False, 'rows': [(k, v) for k, v, *_ in rows], 'per': record.get('per'),
+            'ranked': bool(a.get('ranks') or implied), 'rank_by': a.get('ranks') or implied,
+            'scales': a.get('ranks') is False}
     if ref is None:
         return item
     keys = {a['column'], by, *(a.get('where') or {})}
     item['row_keys'] = {k: _strip(k, keys) for k, *_ in rows}
-    rspec = {**a, 'where': {**(a.get('where') or {}), by: ref}}
+    order = {'ranks': implied, 'order_no_spread': True} if implied else {'order_no_spread': True}
+    rspec = {**a, 'where': {**(a.get('where') or {}), by: ref}, **order}
     item['signed'] = signed = bool(spec.get('change')) or has_direction(rspec, groups[ref])
     for v, full in groups.items():
         if v == ref:
             continue
-        vspec = {**a, 'where': {**(a.get('where') or {}), by: v}, 'differs_by': item['differs_by']}
+        vspec = {**a, 'where': {**(a.get('where') or {}), by: v}, 'differs_by': item['differs_by'], **order}
         fork = _item('beside', vspec, record, full, rspec, group, params, batch_of)
         _set_against(fork, rspec, vspec, groups[ref], full, signed, True, (None, None), batch_of)
         fork['value'] = v
         item['forks'].append(fork)
     return item
+
+
+def _with_conditions(rows, values):
+    """(rows, 'condition') with each row's key naming the condition of its sample, where every row is one sample's
+    (its job, or a sample column) and values.tsv gives each sample's condition, two conditions at least: a level with no
+    direction is then set against along a choice by the order of its conditions within each group of rows (a class,
+    a set), the order a change between them reads. Else (rows, None): presence only."""
+    cond = {str(r.get('sample')): str(r.get('condition')) for r in values or []
+            if r.get('sample') not in (None, '') and r.get('condition') not in (None, '')}
+    if len(set(cond.values())) < 2:
+        return rows, None
+    out = []
+    for k, *rest in rows:
+        d = dict(k)
+        if 'condition' in d:
+            out.append((k, *rest))
+            continue
+        sample = d.get('job', d.get('sample'))
+        if sample is None or str(sample) not in cond:
+            return rows, None
+        out.append((k + (('condition', cond[str(sample)]),), *rest))
+    return out, 'condition'
 
 
 def _values_named(item, mark=True):
@@ -1667,7 +1778,7 @@ def _values_named(item, mark=True):
 
 def _fork_differs(f):
     return bool(f['flipped'] or f['one_sided'] or f['unsettled'] or f['presence'] or f['rank_flipped']
-                or f['rank_one_sided'])
+                or f['rank_one_sided'] or f.get('rank_unsettled'))
 
 
 def across_line(item):
@@ -1688,7 +1799,8 @@ def across_line(item):
         if one:
             _, val, t = rows[0]
             return f'{v}{mark} {g(val)}' + (f' ({t})' if t else '')
-        return f'{v}{mark} {span(x for _, x, _ in rows)}' + (f' over {len(rows)} rows' if len(rows) > 1 else '')
+        valued = sum(num(x) is not None for _, x, _ in rows)       # the rows that hold a value, not every row
+        return f'{v}{mark} {span(x for _, x, _ in rows)}' + (f' over {valued} rows' if valued > 1 else '')
     shown = vals if len(vals) <= ACROSS_LISTED else [vals[0], *([item['ref']] if item['ref'] not in (None, vals[0], vals[-1])
                                                                 else []), vals[-1]]
     text = f'{head}: ' + '; '.join(at(v) for v in shown) + (f' ({len(vals)} values)' if len(shown) < len(vals) else '')
@@ -1702,19 +1814,30 @@ def across_line(item):
             same = [f for f in forks if f['of'] and f['agree'] == f['of']]
             text += f'. Same sign as {base} in every row at {len(same)} of {len(forks)} values'
         differ = [f for f in forks if _fork_differs(f)]
+        # the order of rows is set against where the across reading declares ranks, or (a level with no direction)
+        # by the conditions of its samples within each group of rows
+        pairs = max((f.get('pairs_of') or 0 for f in forks), default=0) if item.get('ranked') else 0
+        if pairs and not item['signed']:
+            kept = lambda f: f['pairs_of'] - len(f['rank_flipped']) - len(f['rank_one_sided']) \
+                - len(f.get('rank_unsettled') or [])
+            text += (f'. Order of {item["rank_by"]} within each group as {base}: '
+                     + _listed((f'{f["value"]} in {kept(f)} of {f["pairs_of"]} pairs' for f in forks), ACROSS_LISTED))
         if differ:
             text += ('; differs at ' + ', '.join(str(f['value']) for f in differ) + ' (Problems)')
         elif not item['signed']:
-            text += (f'. No value differs from {item["choice"]} {item["ref"]} in presence or order' + (
-                f'; a level per sample has no direction here: compare sets the effect at each value against the '
-                f'effect at {item["ref"]}' if item.get('per') == 'sample' else ''))
+            text += (f'. No value differs from {item["choice"]} {item["ref"]} in presence' + (' or order' if pairs else '')
+                     + (f'; a level per sample has no direction here and no order of conditions was set against'
+                        + (' (the values are other scales, not choices)' if item.get('scales') else '')
+                        + f': compare sets the effect at each value against the effect at {item["ref"]}'
+                        if item.get('per') in ('sample', 'group') and not pairs else ''))
         cross = max((f.get('cross_batch') or 0 for f in forks), default=0)
         if cross:
             text += f'. {cross} pairs across registered batches not ordered'
     return f'{text}. Answers: {item["answers"]}'
 
 
-OF_FIELD = {'presence': 'present_of', 'rank_flipped': 'pairs_of', 'rank_one_sided': 'pairs_of'}   # each kind's rows
+OF_FIELD = {'presence': 'present_of', 'rank_flipped': 'pairs_of', 'rank_one_sided': 'pairs_of',
+            'rank_unsettled': 'pairs_of'}   # each kind's rows
 
 
 def across_action(item):
@@ -1749,7 +1872,9 @@ def across_problems(record, items):
                  ('order reversed', 'rank_flipped', 'the rows ordered the other way, both apart'),
                  ('order under one only', 'rank_one_sided', 'an order at one of the two values only'),
                  ('signs differ, no spread', 'unsettled', 'signs that differ where this call gives no spread for one '
-                                                          'or both, so it cannot tell whether either is beyond noise')]
+                                                          'or both, so it cannot tell whether either is beyond noise'),
+                 ('order turns, no spread', 'rank_unsettled', f'the order of {item.get("rank_by")} within a group '
+                                                              'turned where this call gives no spread on either side')]
         texts, counts, keys = [], [], []
         for kind, field, said in kinds:
             hit = [f for f in item['forks'] if f[field]]
@@ -1770,6 +1895,12 @@ def across_problems(record, items):
         rows_text = '; '.join(f'{label.get(k, "row")} ' + ', '.join(
             f'at {v}{" (main)" if v == ref else ""} {g(val)}' + (f' ({t})' if t else '') for v, val, t in by_row.get(k, []))
                               for k in keys)
+        unsettled = [(f, e) for f in differ for e in f.get('rank_unsettled') or []]
+        turned = _listed((f'{_pair_name(f, *e[0], e[1])} at {ref} (main) ({", ".join(g2(*e[4]))}), '
+                          f'{"above" if e[5] > 0 else "below"} at {f["value"]} ({", ".join(g2(*e[8]))})'
+                          for f, e in unsettled), AGAINST_SHOWN)
+        if any('units' in (e[2], e[6]) for _, e in unsettled):
+            turned += ' (a condition of several samples: their mean)'
         means = []
         if any(f['flipped'] for f in differ):
             means.append(f'the direction depends on {choice}')
@@ -1783,8 +1914,12 @@ def across_problems(record, items):
         if any(f['unsettled'] for f in differ) and not means:
             means.append(f'whether the direction depends on {choice} is not known from this call')
         texts = [t[0].upper() + t[1:] for t in texts]
+        if any(f.get('rank_unsettled') for f in differ):
+            means.append(f'the order of {item.get("rank_by")} depends on {choice} where this call gives no spread: '
+                         f'report the order at each value of {choice}, not one as the finding')
         text = (f'{head}: {texts[0][0].lower()}{texts[0][1:]}.' + ''.join(f' {t}.' for t in texts[1:])
-                + (f' The rows that differ, at every value: {rows_text}.' if rows_text else ''))
+                + (f' The rows that differ, at every value: {rows_text}.' if rows_text else '')
+                + (f' The pairs that turn: {turned}.' if turned else ''))
         out.append(problem(
             'depends on choice', item['name'], text, '; '.join(means), across_action(item),
             n=len(differ), of=n, unit='values', items=[f'{choice}={f["value"]}' for f in differ],
@@ -1796,9 +1931,12 @@ def across_problems(record, items):
 def null_of(spec):
     """The value a reading's evidence sets it apart from, as printed: '0.5' for two counts judged by their block share
     (`test: {binomial: [a, b], blocks: {a: ...}}`: apart when the share of a over the blocks leaves out 0.5,
-    _block_share), else '0'. A fork sentence names it (a share of 0.98 to 0.991 was printed 'apart from 0')."""
+    _block_share), the reading's declared `neutral` value (1 for an observed/expected ratio), else '0'. A fork
+    sentence names it (a share of 0.98 to 0.991 was printed 'apart from 0')."""
     test = (spec or {}).get('test') or {}
-    return '0.5' if test.get('binomial') and (test.get('blocks') or {}).get('a') is not None else '0'
+    if test.get('binomial') and (test.get('blocks') or {}).get('a') is not None:
+        return '0.5'
+    return g(null_value(spec)) if num((spec or {}).get('neutral')) is not None else '0'
 
 
 SEX_CHROMOSOME = re.compile(r'^(chr)?[XYZW]$', re.I)
@@ -1915,7 +2053,7 @@ def _rank_groups(spec, full):
     names = list(dict.fromkeys(n for d, _ in rows for n in d if n != ranks))
     follows = {n for n in names if all(len({d.get(n) for d, _ in rows if d[ranks] == r}) == 1
                                        for r in {d[ranks] for d, _ in rows})}
-    units = {n for n in names if n in ('sample', 'unit') and n not in follows}
+    units = {n for n in names if n in ('sample', 'unit', 'job') and n not in follows}
     groups = {}
     for d, row in rows:
         groups.setdefault(tuple((n, d.get(n)) for n in names if n not in follows and n not in units), []).append(
@@ -1943,7 +2081,7 @@ def _set_against(item, base, fork, base_full, fork_full, signed, same_table, fou
     `where` columns), each judged on its own spread (`separated`):
       signed (both are signed changes): in how many paired rows the sign agrees (`sense: opposite` reads the fork's
         sign the other way), and the rows of the other direction: flipped (both apart from 0, or one or both with no
-        spread in this call: `unknown` names those readings) or one_sided (one apart from 0, the other's interval
+        spread in this call: `unknown` names those sides, 'base' or 'fork') or one_sided (one apart from 0, the other's interval
         holding 0); rows where neither is apart from 0 have no direction to set against each other and are left out;
       presence (same table): rows where one reading finds a value and the other none: its cell is empty, or under its
         `found_when` (`found`: each one's evidence column and threshold) its evidence is under the threshold; a row
@@ -1954,6 +2092,10 @@ def _set_against(item, base, fork, base_full, fork_full, signed, same_table, fou
       ranks (either declares it): pairs of rows whose order is reversed with both apart (rank_flipped), or reversed with
         one apart and the other not (rank_one_sided)."""
     keys = set(base.get('where') or {}) | set(fork.get('where') or {}) | {base['column'], fork['column']}
+    narrower = {k: v for k, v in (fork.get('where') or {}).items() if k not in (base.get('where') or {})}
+    picked = [x for x in base_full if _matches(x[4], narrower)] if narrower else []
+    if picked:      # a fork read on some rows of its base (flank strength on the across-flanks rows): those rows, by name
+        base_full, keys = picked, keys - set(narrower)
     flip = fork.get('sense') == 'opposite'
     shared = [sum(1 for n in c.values() if n > 1) for c in (_key_counts(base_full, keys), _key_counts(fork_full, keys))]
     if any(shared):          # rows the key does not tell apart cannot be paired: no fork is judged, the line says so
@@ -1984,15 +2126,16 @@ def _set_against(item, base, fork, base_full, fork_full, signed, same_table, fou
                 item['flipped'].append((k, a, ta, b, tb))
                 continue
             item['unsettled'].append((k, a, ta, b, tb))      # other signs, and no spread for one or both
-            for name, s in ((base['column'], sa), (item.get('name') or fork['column'], sb)):
-                if s is None and name not in item['unknown']:
-                    item['unknown'].append(name)
+            for side, s in (('base', sa), ('fork', sb)):     # named by side: the two may share a column (where:)
+                if s is None and side not in item['unknown']:
+                    item['unknown'].append(side)
     made = lambda i: any(num(x[i]) is not None for x in pairs)      # a reading with no value on any row: not made
     if same_table and made(1) and made(5):
         item['present_of'] = len(pairs)
         ev = lambda at, row: f'{at[0]} {g(row.get(at[0]))}' if at and num(row.get(at[0])) is not None else ''
         for k, a, _, ta, ra, b, _, tb, rb in pairs:
             (fa, wa), (fb, wb) = _found(found[0], a, ra), _found(found[1], b, rb)
+            item.setdefault('found_rows', []).append((k, fa, fb))     # for the first found along a series (onsets)
             if fa != fb and num(a) is not None and num(b) is not None:
                 # both readings give a value and only one's evidence reaches the threshold: they differ in how far the
                 # value stands above its noise, not in whether it was measured
@@ -2019,6 +2162,13 @@ def _set_against(item, base, fork, base_full, fork_full, signed, same_table, fou
             (oa, apart_a, ta, va), (ob, apart_b, tb, vb) = mine[p], theirs[p]
             if flip:
                 ob = -ob
+            if oa and ob and oa != ob and apart_a in (None, 'units') and apart_b in (None, 'units') \
+                    and (base.get('order_no_spread') or fork.get('order_no_spread')):
+                # along a choice (across), an order that turns where neither side has a spread in this call: as two
+                # signs that differ with no spread, it cannot be told from noise and is said with both numbers (two
+                # units a side, no test: their means)
+                item['rank_unsettled'].append((p, oa, apart_a, ta, va, ob, apart_b, tb, vb))
+                continue
             if oa == 0 or ob == 0 or oa == ob or (apart_a is not True and apart_b is not True) \
                     or 'shared' in (apart_a, apart_b):          # sets that share items are not ordered
                 continue
@@ -2146,7 +2296,7 @@ def _rank_pairs(spec, full, ranks, keys=(), batch_of=None, skipped=None):
     follows = {n for n in names if all(len({d.get(n) for d, _, _ in rows if d[ranks] == r}) == 1
                                        for r in {d[ranks] for d, _, _ in rows})}
     # the sample and unit of a ranked value that has several are its replicates, not a group of their own
-    units = {n for n in names if n in ('sample', 'unit') and n not in follows}
+    units = {n for n in names if n in ('sample', 'unit', 'job') and n not in follows}
     groups = {}
     for d, v, row in rows:
         gk = tuple((n, d.get(n)) for n in names if n not in follows and n not in units)
@@ -2163,6 +2313,11 @@ def _rank_pairs(spec, full, ranks, keys=(), batch_of=None, skipped=None):
                 elif skipped is not None:
                     skipped.append(p[:3])
             continue
+        if spec.get('order_no_spread') and any(values.count(v) > 1 for v in values):
+            # along a choice, a level with no spread: the conditions are ordered by the mean of their samples (one
+            # sample for some, several for others), a description, never apart
+            out += _mean_pairs(gk, members, batch_of, skipped)
+            continue
         members = sorted((m for m in members if values.count(m[0]) == 1), key=lambda m: str(m[0]))
         for i, (x, _, rx) in enumerate(members):
             for y, _, ry in members[i + 1:]:
@@ -2174,6 +2329,24 @@ def _rank_pairs(spec, full, ranks, keys=(), batch_of=None, skipped=None):
                 if a is None or b is None:
                     continue
                 out.append((gk, x, y, (a > b) - (a < b), apart, text, (a, b)))
+    return out
+
+
+def _mean_pairs(gk, members, batch_of=None, skipped=None):
+    """Pairs of `ranks` values ordered by the mean of each value's rows: (group, x, y, order, 'units', '', (mean x,
+    mean y))."""
+    by = {}
+    for v, x, _ in members:
+        by.setdefault(v, []).append(x)
+    names, out = sorted(by, key=str), []
+    for i, x in enumerate(names):
+        for y in names[i + 1:]:
+            if not admit('order', x=x, y=y, batch_of=batch_of):
+                if skipped is not None:
+                    skipped.append((gk, x, y))
+                continue
+            ma, mb = sum(by[x]) / len(by[x]), sum(by[y]) / len(by[y])
+            out.append((gk, x, y, (ma > mb) - (ma < mb), 'units', '', (ma, mb)))
     return out
 
 
@@ -2273,6 +2446,13 @@ def _pair_name(item, gk, x, y, order=None):
 
 
 AGAINST_SHOWN = 8          # rows named against the row a parameter picks: a screen of perturbations runs to dozens
+FORK_SHOWN = 12            # rows a fork sentence names one by one: a table of 253 chromosome pairs ran to 10 kB
+
+
+def _listed(parts, most=FORK_SHOWN):
+    """The first `most` of a fork sentence's rows, '; '-joined, and how many more there are."""
+    parts = list(parts)
+    return '; '.join(parts[:most]) + (f'; +{len(parts) - most} more' if len(parts) > most else '')
 
 
 def against_text(item, most=AGAINST_SHOWN):
@@ -2405,12 +2585,13 @@ def _ends(rows, shown):
             + ', '.join(_entry(*r) for r in rows[::-1][:k]))
 
 
-def _apart_text(flags):
-    """'k apart from 0' of the rows' own evidence (separated), with the rows not apart and those with no spread."""
+def _apart_text(flags, null='0'):
+    """'k apart from 0' (or from the reading's `neutral` value) of the rows' own evidence (separated), with the rows
+    not apart and those with no spread."""
     yes, no, none = (sum(1 for f in flags if f is x) for x in (True, False, None))
     if yes == no == 0:
         return 'no spread on any row'
-    return f'{yes} apart from 0' + (f', {no} not' if no else '') + (f', {none} with no spread' if none else '')
+    return f'{yes} apart from {null}' + (f', {no} not' if no else '') + (f', {none} with no spread' if none else '')
 
 
 CONDITIONS_LISTED = 12     # a reading with one row a condition lists every condition up to this many
@@ -2476,7 +2657,7 @@ def ranked_text(item, shown=4):
         spread = [t or (f'{pcol} {g(rps[i])}' if rps[i] is not None else '') for i, t in enumerate(spread)]
     flags = [apart[i] for i in idx]
     numbers = f'{len(keys)} rows, ' + (f'no interval on any row, {pcol} on each' if pcol and all(f is None for f in flags)
-                                       and any(rps[i] is not None for i in idx) else _apart_text(flags))
+                                       and any(rps[i] is not None for i in idx) else _apart_text(flags, item.get('null', '0')))
     missing = len(keys) - len(idx)
     if item.get('found'):
         numbers += ', ' + _found_counts(item)
@@ -2504,7 +2685,7 @@ def ranked_text(item, shown=4):
         numbers += f'. By {names} ({len(groups)} groups): the ends of each group\'s rows by {item_name}, on the lines below'
         for gk, members in groups.items():
             flags = [apart[i] for i, _ in members]
-            lines.append(f'  {" ".join(f"{n}={v}" for n, v in gk)}: {len(members)} rows, {_apart_text(flags)}; '
+            lines.append(f'  {" ".join(f"{n}={v}" for n, v in gk)}: {len(members)} rows, {_apart_text(flags, item.get("null", "0"))}; '
                          + _ends([(part[1], item['rows'][i][1], spread[i], q[i]) for i, part in members], shown))
     return numbers, lines
 
@@ -2520,7 +2701,8 @@ def reading_line(item, shown=4, failed=False):
     where = f' rows {_where_text(item["where"], item["rows"])}' if item['where'] else ''
     head = f'{item.get("name") or item["column"]} ({item["file"]}{where})'
     groups = []
-    if not vals or all(v is None or str(v).strip() in ('', 'nan', 'NaN') for v in vals):
+    empty = not vals or all(v is None or str(v).strip() in ('', 'nan', 'NaN') for v in vals)
+    if empty:
         numbers = ('no value: the jobs failed (Problems: failed jobs)' if failed else
                    'no value: ' + '; '.join(item['why_empty'][:2]) if item.get('why_empty') else
                    f'no value: {item["absent"]}' if item.get('absent') else
@@ -2545,10 +2727,11 @@ def reading_line(item, shown=4, failed=False):
     if item.get('cross_batch') and item['role'] == 'main':
         text += (f'. {item["cross_batch"]} pairs of rows in no common registered batch are not ordered (a design '
                  'compares within a batch)')
-    if item['answers']:
+    if item['answers'] and not (empty and item.get('absent') and not failed):     # absent says when it is made
         text += f'. Answers: {item["answers"]}'
     if item['role'] == 'beside' and item.get('unpaired'):
-        base = 'the main reading' if item.get('base_is_main', True) else item['base']
+        base = ('the main reading' if item.get('base_is_main', True) else
+                item['base'] + (f' rows {_where_text(item["base_where"])}' if item['base_where'] else ''))
         text += (f'. Not set against {base}: {item["unpaired"]} keys hold more than one row (the rows\' names do not '
                  'tell them apart), so no row can be paired with its own and no fork is judged')
     if item['role'] == 'beside' and item['of']:     # set against its base: the main reading, or the reading its `of` names
@@ -2567,7 +2750,8 @@ def reading_line(item, shown=4, failed=False):
                    f'{base} only in {under}, this reading only in {len(within) - under}')
             text += (f'. In {len(within)} of {item["of"]} rows ({", ".join(names)}'
                      + (f', +{len(within) - 2} more' if len(within) > 2 else '')
-                     + f') apart from 0 under {who}, the two agree within their intervals (not a difference between '
+                     + f') apart from {item.get("null", "0")} under {who}, the two agree within their intervals (not a '
+                       'difference between '
                        'the readings)')
     return '\n'.join([text, *groups])
 
@@ -2617,7 +2801,42 @@ def unit_kind(record, items, measure=''):
     return choices, problems
 
 
-def flipped_problems(record, items):
+def series_of(samples):
+    """{'by', 'time', 'of': {sample: (by value, time value)}} of the registered series (`series: {by, time}` of the
+    dataset: a time course in each batch) over a call's samples; None when the registration declares none or the
+    samples do not carry it."""
+    ds = next((x.dataset for x in samples or [] if getattr(x, 'dataset', None) is not None), None)
+    spec = (ds.record.get('series') or {}) if ds is not None else {}
+    by, time = spec.get('by'), spec.get('time')
+    if not by or not time:
+        return None
+    of = {x.name: (str(x.record.get(by)), x.record.get(time)) for x in samples
+          if x.record.get(by) not in (None, '') and x.record.get(time) not in (None, '')}
+    return {'by': by, 'time': time, 'of': of} if of else None
+
+
+def _onsets(item, series):
+    """{by value: ((time, sample) first found under the base, the same under the fork)} along the registered series,
+    in each `by` where the two differ (None where a reading finds none there); {} without a series."""
+    if not series or not item.get('found_rows'):
+        return {}
+    groups = {}
+    for k, fa, fb in item['found_rows']:
+        d = dict(_by_parts(k)[0])
+        at = series['of'].get(str(d.get('job') or d.get('sample')))
+        if at is not None:
+            groups.setdefault(at[0], []).append((at[1], str(d.get('job') or d.get('sample')), fa, fb))
+    order = lambda t: (0, float(t), '') if num(t) is not None else (1, 0.0, str(t))
+    out = {}
+    for by, rows in sorted(groups.items()):
+        rows.sort(key=lambda x: (order(x[0]), x[1]))
+        first = [next(((t, smp) for t, smp, *f in rows if f[i]), None) for i in (0, 1)]
+        if (first[0] or (None,))[0] != (first[1] or (None,))[0]:
+            out[by] = tuple(first)
+    return out
+
+
+def flipped_problems(record, items, series=None):
     """A fork that reads otherwise than its base reading where it counts, as one problem each (`readings`):
       rows where both are apart from 0 and point opposite ways (or where the call gives no spread for one or both,
         said so), and rows where one is apart from 0 and the other is not (a change under one choice, none under the
@@ -2627,6 +2846,8 @@ def flipped_problems(record, items):
         cut: the evidence values and the threshold's level and source are printed, the cut is the measure's own);
       pairs of rows of a `ranks` reading whose order is reversed with both apart, or reversed with one apart and the
         other not (an order under one choice, none under the other); pairs apart under neither give no problem.
+    With a registered series (`series`, series_of), a fork of found / not found also names, in each `by` where they
+    differ, the first `time` at which each reading finds a value (the onset each reading gives).
     The equal-depth reading of the main one is a fork like these, by depth. Each problem says what each reading
     answers and that they are two ways to read one question (fork_head), then only what this call's evidence shows,
     with no sentence that settles the choice for the agent; the action is fork_action, or no_spread_action
@@ -2658,28 +2879,30 @@ def flipped_problems(record, items):
         null_a, null_b = main.get('null', '0'), item.get('null', '0')
         nulls = null_a if null_a == null_b else f'its own null ({main["column"]} {null_a}, {name} {null_b})'
         if item['flipped']:
-            shown = '; '.join(f'{label[k]} {both(*rest)}' for k, *rest in item['flipped'])
+            shown = _listed(f'{label[k]} {both(*rest)}' for k, *rest in item['flipped'])
             texts.append((f'they point opposite ways (the sign of {name} reads the other way, so the same sign is the '
                           'other direction)' if opposite else 'opposite signs')
                          + f' in {len(item["flipped"])} of {item["of"]} rows, both apart from {nulls} ({shown})')
             means.append(f'the direction depends on {choice}')
         if item['one_sided']:
             def pair(a, ta, b, tb, apart):      # the text of the side not apart names what does not set it apart
-                off = lambda t, null: '' if re.search(r'holds 0|not under|overlap|within the least', t or '') else \
+                off = lambda t, null: '' if re.search(r'holds -?[\d.]|not under|overlap|within the least', t or '') else \
                     ('; ' if t else '') + f'not apart from {null}'
                 x, y = ((f', apart from {null_a}', off(tb, null_b)) if apart else
                         (off(ta, null_a), f', apart from {null_b}'))
                 return f'{g(a)} ({ta}{x}) against {g(b)} ({tb}{y})'.replace('(; ', '(').replace('()', '')
-            shown = '; '.join(f'{label[k]} {pair(*rest)}' for k, *rest in item['one_sided'])
+            shown = _listed(f'{label[k]} {pair(*rest)}' for k, *rest in item['one_sided'])
             n = len(item['one_sided'])
             texts.append(f'a change apart from {nulls} under one of them only in {n} of {item["of"]} rows ({shown})')
             means.append(f'a claim of a change there holds under one of the two choices only ({choice}); not apart is '
                          'not evidence of no change')
+        sides = {'base': base_name, 'fork': name}
         if item['unsettled']:
-            shown = '; '.join(f'{label[k]} {both(*rest)}' for k, *rest in item['unsettled'])
+            shown = _listed(f'{label[k]} {both(*rest)}' for k, *rest in item['unsettled'])
             n = len(item['unsettled'])
             texts.append(f'signs that differ in {n} of {item["of"]} rows where this call gives no spread for '
-                         f'{" and ".join(item["unknown"]) or "one of them"} (no interval, no values per unit), so it '
+                         f'{" and ".join(sides[x] for x in item["unknown"]) or "one of them"} (no interval, no values '
+                         'per unit), so it '
                          f'cannot tell whether either sign is beyond noise ({shown})')
             means.append(f'whether the direction depends on {choice} is not known from this call')
         cuts = [x for x in (main, item) if x.get('found')]
@@ -2692,7 +2915,7 @@ def flipped_problems(record, items):
                 fa = g(a) + (f' ({ta})' if ta else '') if num(a) is not None else _missing(main['file'])
                 fb = g(b) + (f' ({tb})' if tb else '') if num(b) is not None else _missing(item['file'])
                 return f'{fa} against {fb}'
-            shown = '; '.join(f'{label[k]} {found(*rest)}' for k, *rest in item['presence'])
+            shown = _listed(f'{label[k]} {found(*rest)}' for k, *rest in item['presence'])
             rule = (f' (found: {", ".join(dict.fromkeys(x["found"][0] for x in cuts))} at least {cut_name}'
                     + (f'; {cut_source}' if cut_source else '')
                     + (f'; {", ".join(f"{q}=" for q in params)} changes it' if params else '') + ')') if cuts else ''
@@ -2710,6 +2933,13 @@ def flipped_problems(record, items):
                          'measured; the cut is the measure\'s own'
                          + (f' ({", ".join(f"{q}=" for q in params)} changes it)' if params else '')
                          + ', so the evidence values are the reading')
+        onsets = _onsets(item, series) if (item['presence'] or item['cut']) else {}
+        if onsets:
+            at = lambda x: f'{series["time"]} {g(x[0])} ({x[1]})' if x else 'none'
+            texts.append(f'first found along {series["time"]} in each {series["by"]} where the two differ: '
+                         + '; '.join(f'{series["by"]} {b}: {main["column"]} at {at(x)}, {name} at {at(y)}'
+                                     for b, (x, y) in onsets.items()))
+            means.append(f'the first {series["time"]} at which it is found depends on {choice}: report both')
         ranked = item['rank_flipped'] + item['rank_one_sided']
         if ranked:
             def orders(p, oa, apart_a, ta, va, ob, apart_b, tb, vb):
@@ -2752,7 +2982,7 @@ def flipped_problems(record, items):
                  ('signs differ, no spread', len(item['unsettled']), item['of'], 'rows')]
         fork = {'base': base_name, 'reading': name, 'kinds': kinds}
         evidence = item['flipped'] or item['one_sided'] or item['presence'] or item['cut'] or ranked
-        with_spread = [x for x in (main['column'], name) if x not in item['unknown']]
+        with_spread = [x for side, x in (('base', base_name), ('fork', name)) if side not in item['unknown']]
         out.append(problem(
             'depends on choice', item.get('name') or (item['column'] + (f' {_where_text(item["where"], item["rows"])}'
                                                                         if item['where'] else '')),

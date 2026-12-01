@@ -99,3 +99,76 @@ def difference_interval(x, y, names=None, dx=None, dy=None):
     if found is None:
         return None
     return found[0], found[1], len(set(held(x)) | set(held(y)))
+
+
+def mean_interval(values):
+    """(low, high, n blocks) of the mean of one value per block ({block: value}) over the block draws: the blocks
+    drawn with replacement as many as there are, each drawn block entering with its multiplicity. None with fewer
+    than FEWEST blocks. For values paired within one map (a chromosome's change between two maps), the interval is how
+    the change varies along the genome, not between samples."""
+    names = sorted(b for b, v in values.items() if v is not None)
+    if len(names) < FEWEST:
+        return None
+    v = [values[b] for b in names]
+    n = len(names)
+    lo, hi = _interval([sum(wi * x for wi, x in zip(w, v)) / n for w in weights(n)])
+    return lo, hi, n
+
+
+def jackknife_interval(full, left):
+    """(low, high, n blocks) of a statistic by the delete-one-block jackknife (Efron & Tibshirani 1993 §11): `full` is
+    the statistic on every block, `left` = {block: the statistic with that block left out}; the standard error is
+    sqrt((n - 1) / n * sum((left_i - mean)^2)) and the interval full +- t(0.975, n - 1) * se. For items that share
+    blocks two at a time (a chromosome pair holds two chromosomes), leaving a block out drops every item it is in.
+    None with fewer than FEWEST blocks or no full statistic."""
+    vals = [v for v in left.values() if v is not None]
+    if full is None or len(vals) < FEWEST:
+        return None
+    n = len(vals)
+    m = sum(vals) / n
+    se = ((n - 1) / n * sum((v - m) ** 2 for v in vals)) ** 0.5
+    half = t_quantile(1 - TAIL, n - 1) * se
+    return full - half, full + half, n
+
+
+def t_quantile(p, df):
+    """The p quantile of Student's t with df degrees of freedom (p > 0.5), by bisection on its distribution function
+    (the regularized incomplete beta, continued fraction of Numerical Recipes §6.4)."""
+    lo, hi = 0.0, 1e3
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if 1 - 0.5 * _betainc(df / 2, 0.5, df / (df + mid * mid)) < p:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def _betainc(a, b, x):
+    import math
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1 - x))
+    if x < (a + 1) / (a + b + 2):
+        return front * _betacf(a, b, x) / a
+    return 1 - front * _betacf(b, a, 1 - x) / b
+
+
+def _betacf(a, b, x):
+    tiny = 1e-300
+    c, d = 1.0, 1 - (a + b) * x / (a + 1)
+    d = 1 / (d if abs(d) > tiny else tiny)
+    h = d
+    for m in range(1, 300):
+        for num in (m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)),
+                    -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))):
+            d = 1 + num * d
+            d = 1 / (d if abs(d) > tiny else tiny)
+            c = 1 + num / c
+            c = c if abs(c) > tiny else tiny
+            h *= d * c
+        if abs(d * c - 1) < 1e-15:
+            break
+    return h

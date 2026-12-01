@@ -1,10 +1,10 @@
 ---
 title: "资产集怎样设计量"
 status: current
-source: "assets/MEASURE-DESIGN.md (git blob df6d2a79cfcd)"
+source: "assets/MEASURE-DESIGN.md (git blob 64f476656e5c)"
 ---
 
-> 中文镜像，以英文原文 `assets/MEASURE-DESIGN.md` 为准（git blob df6d2a79cfcd，2026-11-30 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/MEASURE-DESIGN.md` 为准（git blob 64f476656e5c，2026-12-01 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 资产集怎样设计量
 
@@ -134,7 +134,7 @@ TADCompare 的并行配方和直接运行 TADCompare 1.20.0 的结果比对过�
 
 **服务的目标。** 按领域标准是对的，也通用：任何人都能用标准工具把参考重跑一遍。
 
-**怎么保证。** 只保证了一部分。75 个量里有 46 个在 `reference:` 里写明了对照过的工具。参考运行由维护者放在资产集之外。hicrun 不读 `reference:`，也没有任何东西在每次改动时自动重跑它们。`checks/run.sh` 在登记镜像里跑的是配方逻辑的小型夹具检查，那不是和参考结果的比对。
+**怎么保证。** 只保证了一部分。81 个量里有 50 个在 `reference:` 里写明了对照过的工具。参考运行由维护者放在资产集之外。hicrun 不读 `reference:`，也没有任何东西在每次改动时自动重跑它们。`checks/run.sh` 在登记镜像里跑的是配方逻辑的小型夹具检查，那不是和参考结果的比对。
 
 ### 3.5 一种分析，几种工具
 
@@ -198,21 +198,21 @@ depth_sensitive:
   source: '... Yardimci et al. 2019 Genome Biol 20:57 (match depth before comparing maps); Forcato et al. 2017 Nat Methods 14:679 (TAD-call reproducibility grows with reads for every caller)'
 ```
 
-被比较的图深度不同时，hicrun 会把所有图抽样到 cis 接触数最少的那张图的深度，重跑这个量，并在每个汇总列旁边加一列 `<column>_equal_depth`。这个量的 `robust` 一行点出它的 held-out 检查：
+被比较的图深度不同时，hicrun 会把所有图抽样到 cis 接触数最少的那张图的深度，重跑这个量，并在每个汇总列旁边加一列 `<column>_equal_depth`，主读数变成等深度的值。这个量的 held-out 检查以前写在它的 `robust` 一行里，现在是一对并排读数：
 
 ```yaml
-robust: 'the held-out check (only_*_heldout_minus_*_vs_matched, heldout.tsv): a one-type call read on a replicate that did not select it, so a call one map makes by noise reads no deeper there; and the other condition''s insulation depth at one condition''s boundaries ... does not depend on the other condition''s cutoff; the counts do.'
+- {column: only_A_heldout_minus_B_vs_matched, table: pairs, answers: 'held-out check: an A-only call read on an A replicate that did not select it, against matched calls; a call one map makes by noise reads no deeper there (heldout.tsv per replicate)'}
 ```
 
 **服务的目标。** 正确和可复现。agent 不用记着去对齐深度或留出数据，每次运行拿到的都是同一个稳健性读数。
 
-**怎么保证，以及要说实话的地方。** 10 个量声明了 `depth_sensitive`，抽样由运行时完成。44 行 `robust` 是逐个量写的，大部分写于重写量的结果卡开头几行的时候。它们背后的证据强弱不一，也没有任何审计：
+**怎么保证，以及要说实话的地方。** 14 个量声明了 `depth_sensitive`，抽样由运行时完成。`robust` 一行是逐个量写的，大部分写于重写量的结果卡开头几行的时候；现在只剩四个（不做比较的量：`hic_to_cool`、`contact_map`、`contact_correlation_map`、`compartment_profiles`），其余都改用 `readings:` 来说。这类主张背后的证据强弱不一，也没有任何审计：
 
 - **按构造成立。** held-out 读数不可能复用当初选出这些位置的噪声。这包括 held-out 的 `boundary_insulation_change`、`compartment_split_half` 和 held-out 的 loop 强度。这类选择偏差是教科书结论（Kriegeskorte et al. 2009，量里引用了）。
 - **有数字支撑。** 例如，在每个条件只有一张图的稀疏数据上，运行记录发现，用这张图自己的特征向量读出的 saddle 强度明显高于 held-out 强度（在最稀疏的图上约为两倍）。`compartment_split_half` 正是因此而建。
 - **说得通，但没测过。** `decay_slope` 的 "it barely moves with depth" 讲得通，但资产集里没有记录过这项测量。
 
-请把 `robust` 一行当作作者的主张来读。有数字时，把数字补上。量也可以用结构化的 `readings:` 块（3.15）说同样的话，运行时会带上这次调用的数值把它印出来；各类分析改过之后，量用 `readings:` 取代 `robust`；`robust` 只留到这个量所在的那类分析改完。
+请把 `robust` 一行当作作者的主张来读。有数字时，把数字补上。量也可以用结构化的 `readings:` 块（3.15）说同样的话，运行时会带上这次调用的数值把它印出来；量用 `readings:` 取代 `robust`，每个比较样本的量都已改完。
 
 ### 3.9 设计事实要打印出来，不靠假定
 
@@ -227,6 +227,8 @@ p_counts:
 ```
 
 卡片打印这一行，并补一句："A p over bins, genes, regions or shifts is not a p over biological units"。每个读接触图的量都有一行 `Depth`，写明每个样本的总接触数和 cis 接触数、它的图分辨率，以及深度比。`compare` 会先把同一个登记单位（比如同一个供体）的各个文库取平均，再做检验。它会用分层和登记的配对，标出主结果行，并给每个 p 附上这个设计所允许的最小 p。登记里声明了时间序列时，卡片会说明怎样在序列内部比较各个时间点。
+
+对各对取平均的相似度，写明比较两侧各有几对跨了登记的分层（批次、酶、队列），并把同一分层内的对单独给出：两侧这个份额不同时，差可能来自分层。每个分层每个条件只有一张图时，`compare` 把参照条件在各层之间的差当作变化的尺子，写明几层的变化大过它；用 `pair_by=` 时它在每张图内按染色体配对变化，并写明这个区间只在一张图之内。
 
 **服务的目标。** 正确，具体说是避免伪重复。基因层面的证据和单位层面的证据，在页面上就分开了。
 
@@ -350,6 +352,41 @@ not_for: 'How a boundary changed (shift, merge, split, strength): tadcompare_bou
 
 **怎么保证。** 运行时拒收格式不对的 `across:`（它的表、它的 `by` 列、`param:` 和 `at:` 二选一）；`checks/check_decision_fields.py` 检查这些字段指向已声明的列。compare 在每个取值上跑它的设计（最多十二个），点出对比在哪些取值上翻转。agent 用不用这几行，在真跑里量。
 
+### 3.17 每类分析读什么、为什么
+
+上面的规则用到每一类分析上，定下了几个值得一次说清的读数。每一个都写在量自己的定义里、带出处；这一节说资产集为什么这样读。
+
+**各类共通。**
+
+- 分支是输入的分叉（几个位点集、几个边界集、几类 loop），在一次调用里读、每个分支都有名字，Result 要求每个分支都给答案：这是 across 读数在输入这一侧的形式。`site_pair_contacts` 用 `site_sets_combine: each` 把每个位点集单独读（`by_site_set` 表，第一行 Result 并排列出各集）；`genes_near_boundaries` 用 `boundary_sets` 以同样的基因和种子读几个检验集。一次调用里检验几个集合的量一起校正：`genes_near_boundaries` 在每个距离上把每个 p 跨集合校正（Holm），所以多读几个集合换不来更小的 p。
+- 随设计变严的规则，在两个样本和十四个样本上回答的是不同的问题：只在每个样本都同意时才计的类，样本多时只剩很少的 bin，所以那里份额小不等于没有变化。这样的读数是它自己问题的 `also` 读数；主读数是不随样本数缩小的那个（每个条件均值的符号），旁边带一个和样本自身变异比的判据。
+- 用同一条件两张图之间的差做的参照线（尺子），要和它评判的变化同一口径：一张图对一张图，在同样长度的游程或窗口上，而不是对全基因组扫一遍得到的最大值。
+- 读数用的像素在被比较的图之间不同时（一张图遮掉、另一张图读的 bin），读数在每张图自己的像素上和每张图都有的像素上（`common_mask`，作为 `mask=` 传入）各给一次、并排：变化该在哪套像素上读，数据定不下来。`common_mask` 对已经归一化存储的图用 `weight=NONE`，这时一行没有接触的 bin 被遮掉。
+
+**边界和结构域。**
+
+- 固定边界处的绝缘，对分数的染色体均值读（主深度），也对边界自己在一个窗口内的两侧读（局部谷，cooltools 读边界强度的方式）；深度等于局部谷减去侧翼水平，侧翼水平和普通 bin 上的局部谷（它的底）一起印出。结构域周围的接触增减时，两者会分开。
+- 恢复按固定位置逐个边界读，不按调用：每个边界的谷从基线条件起的增益，占参照条件增益的份额（没有基线时用终点比值），在 1/3 和 2/3 切开、旁边加 1/2 这一刀，每个份额带染色体块区间，并和参照条件一张图对它其他图给出的数比。没有发表的阈值能定这一刀，所以三档切分本身就是读数。谷对两侧读（两侧都高过边界：它是否又把两个结构域隔开），旁边对一侧上升的侧翼读（ΔIS 形式：那里是否回来了一个绝缘台阶），各在轨道窗口和 `window_beside` 上读；两者可能把一个边界放进不同的档，Result 写明它们在哪里分开。条件是否还能调出这个边界是另一个问题（`boundary_consensus_retention`），它给 B 缺少的 A 的边界份额，带上界（附近没有 B 的共识边界）、下界（B 完全没有调出）和逐重复的份额。
+- 全基因组平衡和逐染色体平衡让 cis 值稍有变化，并决定 trans 读数，所以 `map_weights` 的范围是一个决策：被比较的图用同一种平衡读，trans 读数要全基因组权重。
+
+**区室。**
+
+- 换区按条件均值 E1 读，每个 bin 都算，按起始类分开：参照上是 A（B）的 bin 里，保留的份额和换走的份额，两类分开给，因为它们大小不同。下面是判据：每个样本对参照样本（自己和自己的单位除外），在设计上检验，旁边是参照样本彼此之间。有五个或更多单位、在两个条件下都有样本时，单位内交换条件标签是旁边的第二个检验（`label_exchange.tsv`）。每个样本都显示的换区是上面那种变严的规则，是 `also` 读数。
+- 条件之间的轨道相关和一把尺子比：同一单位（一个供体或细胞系）的文库之间只差文库或方法、不差条件，这一行写明几对条件间的对比超过了每一对这样的文库（是、否，或 K 里的 k），作为主句的一个从句。
+- 变化落在区室的哪里，在段上读：同一类的游程、两头都碰到另一类（`compartment_segments`），每段切成等份，中间的是中心、外侧的是边缘。`compartment_segment_change` 在每个样本 reads 的一个随机半份上合并划段，用另一半在段上读每个样本（再反过来），所以没有哪段是在读它的数据上选出来的；别的切法和段长在同一次调用里 across 读，整类的变化排在最前。
+
+**Loop 和位点对。**
+
+- 变化在 loop 的哪个窗口（调出的像素，还是它周围的窗口）由数据读：中心像素对它周围一圈的比值，说明堆叠的峰是否在调出的像素上，印成 `On these data`。位点对按间距分类读，在对数尺度上等分、近的在前，放在合并读数旁边，结构域内和跨结构域的对也放在旁边：近的和远的对可能变得不一样。这些是尺度和子集，不是选法（`ranks: false`）。
+- 「变弱的对象」有三种定义，数据定不下选哪个：任何下降、至少 `min_fold` 的下降、或计数检验在 FDR 下调出的下降（`object_change`）；三种一起印。单个 loop 的恢复（`loop_recovery`）同样按三种数（回来一点、至少一半、全回），用两种分母（动了的 loop、这一组的全部 loop），各带染色体块区间：最松的那种把单个 loop 读数的噪声也算进去了。
+- 从轨道做出的位点集（`track_peaks`，MACS3）在一组倍数阈值的每一个上都读，放在主阈值旁边；在位点上读的计数随集合变，每个阈值的集合都是别的量能读的文件。
+
+**核内组织。**
+
+- 两条染色体之间的期望接触，是在 trans 边际上拟合的拟独立（这张表没有对角线）；总数的直接乘积印在旁边。哪些染色体互相偏好，先按组读（每条染色体和最紧的那一块的平均 O/E），再逐对读，各带图内区间。
+- 像素大量被遮的方框（四分之一或更多，库定的线）在它占全部接触的份额旁边读，那个份额保留每个存储的像素。
+- 找加入一组锚点的区域的扫描（`anchor_set_partners`），把每段增益窗口的游程和两个参照比：窗口分块打乱给出的最好游程（块长取增益沿染色体的积分相关长度，挖掉最高的几段），以及同一条件两张图在同样长度的游程上相差多少的尺子（取游程本身上的差和这个长度所有放置位置上的第 95 百分位数中较大的一个；这些放置位置上的最大值放在旁边作严格线）。窗口宽度的一半和两倍在同一次调用里读，两套像素下都读，并写出游程在其中几种下过线。
+
 ## 4. 从头到尾拆一个量：`expression_by_compartment`
 
 这个量篇幅不大，却用到了大部分规则。它问的是：A compartment 里的基因，表达量（或任何每基因的值）是否高于 B compartment 里的基因。
@@ -367,14 +404,18 @@ not_for: 'Expression change where bins switch: expression_change_by_compartment_
 
 **它算什么。** `says` 一段定义了这个量、它的单位和方向。基因按 TSS 所在的 bin 定位。量给出每类的 n、均值和中位数，A − B 的差，双侧 Mann-Whitney U，以及 auc = P(A > B) + P(tie)/2。旁边是置换 p 和分块区间。
 
-**read-first 注意事项。** `read_first` 有两条。第一条先写常用检验和它唯一的假设，再写保持位置的读数，最后写两者不一致时报告哪个、为什么。第二条讲数据本身的性质："Many zero values (ties) raise auc; read the medians with it."。接着是方法说明那一行和 robust 一行：
+**read-first 注意事项。** `read_first` 有两条。第一条先写常用检验和它唯一的假设，再写保持位置的读数，最后写两者不一致时报告哪个、为什么。第二条讲数据本身的性质："Many zero values (ties) raise auc; read the medians with it."。接着是方法说明那一行和读数：
 
 ```yaml
-robust: 'auc and median_difference with their block intervals; p beside p_perm.'
+readings:
+  change: true
+  main: {column: median_difference, answers: 'per gene: median value of the class''s genes minus the other class''s (auc beside it, with md_block_low/high and p beside p_perm)'}
+  beside:
+    - {column: bin_median_difference, answers: 'per bin: ...', differs_by: 'the unit: one gene, or one bin ...'}
 methods: [genomic_objects_not_independent]
 ```
 
-这一行 robust 属于「按构造成立」那一类：带分块区间的效应不随相邻基因之间的相关而变，假设独立的 p 则会变。
+主读数带着分块区间，它不随相邻基因之间的相关而变；假设独立的 p 会变，所以把它印在置换 p 旁边。
 
 **输入和镜像。** `track` 是这个样本来自 `compartment_eigenvector` 的 E1 表，或任何分类表。`genes` 是 GTF/GFF 或基因表。`values` 可选。配方 `gene_classes.py` 在 `custardpy-3.6.1` 里运行。量要读染色体臂表（`references: [arms]`），因为分块用的就是染色体臂。
 
@@ -399,7 +440,7 @@ n_blocks: 'arms (or chromosomes) holding genes of the two classes'
 
 **成本。** `cost: {cores: 1, minutes_per_sample_100kb: 0.3}`。实际一次调用含 1,000 次抽样，用 5–7 秒。
 
-按这个顺序读（`question`、`says`、`read_first` 和 `robust`、question 级参数、输出），这份定义能告诉作者：做了哪些决定，谁做的，为什么。它也告诉 agent 以哪个读数为主。
+按这个顺序读（`question`、`says`、`read_first` 和 `readings`、question 级参数、输出），这份定义能告诉作者：做了哪些决定，谁做的，为什么。它也告诉 agent 以哪个读数为主。
 
 ## 5. 换来了什么，以及证据的局限
 
@@ -457,7 +498,7 @@ n_blocks: 'arms (or chromosomes) holding genes of the two classes'
 
 **经过验证的步骤太慢，会把 agent 推离验证路径。** 当某个经过验证的步骤很慢（比如在稀疏数据上，对抽样或拆半后的图做内存内的平衡），agent 会把配方抄进自己的脚本里提速。这时它的数字来自那份拷贝。科学上没变，但结果已经不是验证过的那一个了。在这个窄的意义上，速度也是正确性问题。
 
-**`robust` 一行是强弱不一的主张**（见 3.8）。没有审计说明哪些带着数字。
+**「哪个读数不随什么而变」是强弱不一的主张**（见 3.8）。没有审计说明哪些主张带着数字。
 
 **参考运行不会自动重跑。** 量改动时，由作者自己重跑。
 

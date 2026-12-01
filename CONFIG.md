@@ -1,8 +1,8 @@
 # Runtime configuration
 
 hicrun (`src/hicrun/config.py`) takes its settings from environment variables, then from one optional YAML file
-(`HICRUN_CONFIG`; start with [config.example.yaml](config.example.yaml)), then from defaults. An environment
-variable wins over the file.
+(`HICRUN_CONFIG`, else `/etc/hicrun/config.yaml` when it exists; start with
+[config.example.yaml](config.example.yaml)), then from defaults. An environment variable wins over the file.
 
 | YAML key | Environment variable | Default or purpose |
 | --- | --- | --- |
@@ -13,6 +13,9 @@ variable wins over the file.
 | work | HICRUN_WORK | Where job folders, cards, reports and the ledger go. Default `./hic` under the current folder. |
 | cores | HICRUN_CORES | Cores this session may use. Default: the CPU count. |
 | gpu | HICRUN_GPU | A CUDA device (an index such as `0`, or a GPU UUID) for measures whose `cost` asks for one. Default: none. Read on each call. |
+| cache | (file only) | A read-only folder of finished heavy job folders (`<measure>/<label>-<key>/`, for example kept from earlier runs). A heavy job that misses in the work folder is copied in from it when its folder is there, then reused as usual. Default: none. |
+| heavy_store | HICRUN_HEAVY_STORE | A read-only folder of finished heavy job folders shared across work folders (`<measure>/<label>-<key>/`). A heavy job (`.hic` conversion, loop calls, site-pair pile-ups) that misses in the work folder and the cache is answered in place from the store folder of its key, under any label: only the same input files, parameters, references, image digest and heavy-step version hit. Nothing is written there; a miss computes in the work folder as usual. A hit is recorded in the ledger (`heavy_store: {folder, key}`) and in the measure's `jobs.tsv`. Default: none. |
+| plan_only | HICRUN_PLAN_ONLY | `true` (or `1`) runs no new job: a call is checked and keyed as usual, a finished job is reused, and a call that would have to run a job is recorded instead (`<work>/PLAN-CALLS.jsonl` and its run log line), prints a short page saying so and ends the process (exit 0). On when any source sets it (the environment, the config file in use, `/etc/hicrun/config.yaml`). Default: off. |
 
 `bin/hic` runs `python3 -m hicrun` with `src/` on `PYTHONPATH`. It uses `/usr/bin/python3` unless `HICRUN_PYTHON`
 names another interpreter; that interpreter needs PyYAML. Each job runs in its image with Apptainer, which must be on

@@ -219,3 +219,79 @@ def test_the_definition_accepts_the_fields_that_set_readings_against_each_other(
     record['readings']['beside'][0]['ranked'] = 'set'          # a misspelt key is still refused
     with pytest.raises(rs.AssetError, match='unknown keys'):
         rs.check_record(record)
+
+
+def test_compare_reads_the_main_reading_at_equal_depth_as_the_measure_does_with_full_depth_beside(tmp_path, monkeypatch):
+    import csv as _csv
+    from test_result_file import _fake_compare_job, _registry
+    ds = _registry(tmp_path, n=3)
+    monkeypatch.setattr(config, 'work', lambda: tmp_path / 'work')
+    calls = _fake_compare_job(tmp_path, monkeypatch, ci={'n_equal_depth': (-30, -10), 'n': (5, 15)})
+
+    def result(methods, label):
+        record = {'name': 'counts', 'per': 'sample', 'methods': methods, 'summary': {'table': 'summary', 'columns': []},
+                  'readings': {'main': {'column': 'n', 'answers': 'calls'},
+                               'beside': [{'column': 'm', 'answers': 'per Mb', 'differs_by': 'the span'}]}}
+        folder = tmp_path / label
+        folder.mkdir()
+        with (folder / 'values.tsv').open('w', newline='') as h:     # ko calls more at full depth, fewer when drawn
+            w = _csv.writer(h, delimiter='\t')
+            w.writerow(['sample', 'condition', 'n', 'm', 'n_equal_depth', 'm_equal_depth'])
+            for s in ds.samples():
+                ko = s.condition == 'ko'
+                w.writerow([s.name, s.condition, 110 if ko else 100, 2, 80 if ko else 100, 1 if ko else 2])
+        return api.MeasureResult('counts', record, {}, {}, {}, folder, ds)
+
+    out = api.compare(result([rs.DEPTH_NOTE], 'drawn'), ds, reference='wt')
+    assert out.design['value'] == 'n_equal_depth' and calls == ['n_equal_depth', 'm_equal_depth', 'n']
+    assert set(out.beside) == {'m at equal depth', 'n at full depth'}
+    assert "value = 'n_equal_depth' (the main reading of counts, on the maps drawn to equal depth" in out.text
+    # the flip by depth is the beside line's fact, not a problem (the measure's own depth fork is carried)
+    assert not [p for p in out.problems if p['kind'] == 'depends on choice']
+    assert ('beside n at full depth (differs by depth: full-depth maps or maps drawn to equal depth (depth_draws)): '
+            'effect 10' in out.text and 'opposite sign' in out.text.split('beside n at full depth')[1].splitlines()[0])
+    del calls[:]
+    full = api.compare(result([rs.DEPTH_NOTE], 'full'), ds, value='n', reference='wt', label='full')
+    assert calls == ['n', 'm', 'n_equal_depth'] and set(full.beside) == {'m', 'n at equal depth'}
+    del calls[:]
+    ratio = api.compare(result([], 'ratio'), ds, reference='wt', label='ratio')    # no depth note: full depth main
+    assert ratio.design['value'] == 'n' and 'n at equal depth' in ratio.beside
+
+
+def test_a_beside_line_sets_no_sign_against_a_contrast_with_no_effect(tmp_path, monkeypatch):
+    import csv as _csv
+    from test_result_file import _fake_compare_job, _registry
+    ds = _registry(tmp_path, n=3)
+    monkeypatch.setattr(config, 'work', lambda: tmp_path / 'work')
+    _fake_compare_job(tmp_path, monkeypatch)
+    record = {'name': 'counts', 'per': 'sample', 'methods': [rs.DEPTH_NOTE], 'summary': {'table': 'summary', 'columns': []},
+              'readings': {'main': {'column': 'n', 'answers': 'calls'}}}
+    folder = tmp_path / 'r'
+    folder.mkdir()
+    with (folder / 'values.tsv').open('w', newline='') as h:        # the drawn ko maps called nothing usable
+        w = _csv.writer(h, delimiter='\t')
+        w.writerow(['sample', 'condition', 'n', 'n_equal_depth'])
+        for s in ds.samples():
+            w.writerow([s.name, s.condition, 110 if s.condition == 'ko' else 100, '' if s.condition == 'ko' else 90])
+    monkeypatch.setattr(api, 'run_job', _no_effect_job(tmp_path))
+    out = api.compare(api.MeasureResult('counts', record, {}, {}, {}, folder, ds), ds, reference='wt')
+    line = next(l for l in out.text.splitlines() if l.startswith('  beside n at full depth'))
+    assert 'sign' not in line, line
+
+
+def _no_effect_job(tmp_path):
+    from hicrun.run import JobResult
+    n = []
+
+    def job(measure, label, recipe, inputs, params, refs, cores=1, context=None):
+        rows = [r for r in inputs['rows'] if r['value'] == r['value']]
+        effect = '' if {r['condition'] for r in rows} != {'wt', 'ko'} else 10
+        n.append(1)
+        folder = tmp_path / 'cmp-none' / str(len(n))
+        folder.mkdir(parents=True)
+        (folder / 'comparison.tsv').write_text('contrast\ttest\tprimary\teffect\tp\tp_floor\tq_bh\n'
+                                               f'ko vs wt\trank_sum\tTrue\t{effect}\t\t\t\n')
+        (folder / 'units.tsv').write_text('unit\tvalue\n')
+        return JobResult(label, folder, {'comparison': str(folder / 'comparison.tsv'),
+                                         'units': str(folder / 'units.tsv')}, {}, {}, [], 0, False)
+    return job

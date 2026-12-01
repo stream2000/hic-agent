@@ -4,7 +4,9 @@ image sets it, else `<python> -u`.
 
 The job folder is named by the content of the job (recipe source, image, inputs' path/size/mtime, params,
 references): the same job asked twice in one work folder is answered from the folder (`reused: true` in the ledger),
-a changed input or parameter is a new folder. Nothing is shared between work folders.
+a changed input or parameter is a new folder. Across work folders, a heavy job may be answered from a read-only
+cache (config `cache:`, copied in) or the shared heavy-job store (config `heavy_store:`, read in place, ledger
+`heavy_store: {folder, key}`); nothing is written to either.
 
 GPU: when HICRUN_GPU (or `gpu:` in the config file) names a CUDA device (an index such as 0, or a GPU UUID) and a measure's `cost: {gpu: ...}` asks
 for one (`optional`, or `{when: <clause or list of clauses>}`, a clause {<param>: <value or list>, without: [<input>]}
@@ -122,8 +124,13 @@ def _helpers(recipe):
 # default call on two 5 kb maps): version 1 = site_pairs.py of assets 066a433c..ae6364eb (sha256 c5dc70c2...); it
 # covers site_pairs.py, _sites.py, _motifs.py and the _loops pileup primitives it imports. Version 2 (assets 4f0c88d8):
 # its outputs gained scaled_contacts, the centre pixels' share of the whole map beside center_oe; a version-1 folder
-# lacks that column.
-HEAVY = {'hic_to_cool.py': 1, 'loop_calls.py': 1, 'site_pairs.py': 2}
+# lacks that column. Version 3: by_distance.tsv (the readings per distance class of the pairs, read across) and the
+# on_these_data criterion in the facts. Version 4: site_sets, by_relation.tsv, by_rank.tsv, chromosome-block intervals
+# in the group tables, pairs.tsv rank, domain_relation none, the plain-mean columns dropped. Version 5 (assets 959967e6):
+# with neighbour_ranks the distance-class sentence leaves on_these_data, and the rank sentence names track_peaks.
+# Version 6 (loops round 4): site_sets_combine each reads every set on its own (by_site_set.tsv, by_site_set_rank.tsv,
+# sets/<name>/), its first on_these_data line sets the sets side by side, and the rank sentence names that mode.
+HEAVY = {'hic_to_cool.py': 1, 'loop_calls.py': 1, 'site_pairs.py': 6}
 
 
 def gpu_device(measure, params, inputs=None):
@@ -276,6 +283,35 @@ def _from_cache(measure, recipe, folder):
     return True
 
 
+def _from_store(measure, recipe, key):
+    """The finished folder of this heavy job in the shared store (config.heavy_store()), or None: <store>/<measure>/
+    <label>-<key>/ with its result.json, under any label. The key holds the input files' identities (path, size,
+    mtime_ns), the parameters, the references, the image digest and heavy_version, so the same key is the same job. The
+    folder is read in place; nothing is written to the store."""
+    store = config.heavy_store()
+    if store is None or recipe.name not in HEAVY:
+        return None
+    found = sorted(p.parent for p in (store / measure).glob(f'*-{key}/result.json'))
+    return found[0] if found else None
+
+
+def _stored_result(folder):
+    """result.json of a store folder, its paths moved from the folder the job ran in (job.json out_dir's parent) to
+    where the store holds it."""
+    result = json.loads((folder / 'result.json').read_text())
+    ran = str(Path(json.loads((folder / 'job.json').read_text())['out_dir']).parent)
+
+    def moved(value):
+        if isinstance(value, str) and (value == ran or value.startswith(ran + '/')):
+            return str(folder) + value[len(ran):]
+        if isinstance(value, dict):
+            return {k: moved(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [moved(v) for v in value]
+        return value
+    return moved(result)
+
+
 class PlanOnly(SystemExit):
     """Raised in a plan-only session (config.plan_only()) where a job would have to run: `jobs` lists each such job
     (measure, label, key, the folder it would have, its parameters and inputs). It is a SystemExit with code 0, so no
@@ -308,13 +344,15 @@ def _short(value):
 
 
 def _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name):
-    """None when the job would be reused (finished in the work folder, in the cache, or an earlier heavy folder), else
+    """None when the job would be reused (finished in the work folder, in the cache, an earlier heavy folder or the
+    shared store), else
     the record of a job that would have to run. Reads only; nothing is written."""
     cache = config.cache()
     if (folder / 'result.json').exists() or (
             cache is not None and recipe.name in HEAVY and (cache / measure / folder.name / 'result.json').is_file()):
         return None
-    if _earlier_heavy(measure, recipe, identity, inputs, params, references, image_name):
+    if _earlier_heavy(measure, recipe, identity, inputs, params, references, image_name) or \
+            _from_store(measure, recipe, key):
         return None
     return {'measure': measure, 'label': label, 'key': key, 'folder': str(folder), 'recipe': recipe.name,
             'image': image_name, 'params': _short(params), 'inputs': _short(inputs)}
@@ -354,14 +392,16 @@ def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, param
         _from_cache(measure, recipe, folder)
     earlier = None if result_path.exists() else _earlier_heavy(measure, recipe, identity, inputs, params, references,
                                                                image_name)
-    if result_path.exists() or earlier:
-        source = earlier or folder
-        result = json.loads((source / 'result.json').read_text())
+    stored = None if result_path.exists() or earlier else _from_store(measure, recipe, key)
+    if result_path.exists() or earlier or stored:
+        source = earlier or stored or folder
+        result = _stored_result(stored) if stored else json.loads((source / 'result.json').read_text())
         entry = ledger.append(kind='job', measure=measure, label=label, key=key, folder=str(source), reused=True,
                               **({'reused_earlier_folder': True} if earlier else {}),
+                              **({'heavy_store': {'folder': str(stored), 'key': key}} if stored else {}),
                               params=params, inputs=inputs, context=context or {})
         return JobResult(label, source, result['tables'], result.get('files', {}), result['facts'], result['notes'],
-                         0.0, True, ledger_id=entry['id'])
+                         0.0, True, ledger_id=entry['id'], extra={'heavy_store': str(stored)} if stored else {})
     tmp = folder / 'tmp'
     tmp.mkdir(parents=True, exist_ok=True)
     job = {'format': 1, 'measure': measure, 'label': label, 'inputs': inputs, 'params': params,

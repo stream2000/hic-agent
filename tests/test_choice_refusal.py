@@ -1,7 +1,7 @@
 """A value outside a parameter's choices is refused with the default and each value's when-to-use text."""
 import pytest
 
-from hicrun import api
+from hicrun import api, result as rs
 
 
 def test_refusal_names_each_value():
@@ -22,3 +22,32 @@ def test_query_refuses_before_any_step(monkeypatch):
     monkeypatch.setattr(api.catalog, 'query_code', lambda rec: (_ for _ in ()).throw(AssertionError('query ran')))
     with pytest.raises(api.MeasureError, match="split_half='some' is not one of"):
         api.query('q', object(), split_half='some')
+
+
+def test_a_map_given_by_keyword_is_refused_saying_maps_come_from_the_samples(monkeypatch):
+    # a map-reading measure called with map={label: cooler}: the refusal named only the parameters
+    record = {'name': 'm', 'recipe': 'm', 'inputs': {'map': 'cooler URI'},
+              'parameters': {'regions': {'default': [], 'level': 'question', 'source': 'the question'}}}
+    monkeypatch.setattr(api.catalog, 'get', lambda name: ('measure', record))
+    with pytest.raises(api.MeasureError) as e:
+        api.measure('m', None, map={'a': 'a.cool'}, regions=['chr1:0-10'])
+    text = str(e.value)
+    assert 'map is not given by keyword' in text and 'samples=[...]' in text and "'files': {'cool'" in text
+    assert 'unknown parameter' not in text
+
+
+def test_a_combination_the_recipe_cannot_read_is_refused_at_the_call(monkeypatch):
+    # open_chromatin_index distal_scope=cis with no local_distance_bp failed in every job; refuse: says it at the call
+    record = {'name': 'm', 'recipe': 'm', 'inputs': {'map': 'cooler URI'},
+              'parameters': {'scope': {'default': 'genome', 'level': 'convention', 'source': 's'},
+                             'local_bp': {'default': None, 'type': 'int', 'level': 'question', 'source': 's'}},
+              'refuse': [{'when': 'scope == cis and local_bp == None', 'say': 'scope=cis needs local_bp: pass  local_bp=20000000'}]}
+    rs.check_record(record)
+    monkeypatch.setattr(api.catalog, 'get', lambda name: ('measure', record))
+    monkeypatch.setattr(api, '_inputs_at', lambda *a: (_ for _ in ()).throw(AssertionError('went past the call')))
+    with pytest.raises(api.MeasureError, match=r'^m: scope=cis needs local_bp: pass local_bp=20000000$'):
+        api.measure('m', None, scope='cis')
+    assert rs.refused(record, {'scope': 'cis', 'local_bp': 5}) is None
+    assert rs.refused(record, {'scope': 'genome', 'local_bp': None}) is None
+    with pytest.raises(rs.AssetError, match=r'refuse\[0\]\.when'):
+        rs.check_record({**record, 'refuse': [{'when': 'nothing == cis', 'say': 'x'}]})

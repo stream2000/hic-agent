@@ -9,6 +9,7 @@ Parameters: the measure's YAML default unless the caller sets one; an unknown na
 refused with the list of what is allowed. Every value and whether it was a default goes into the ledger and the card."""
 import csv
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -141,6 +142,28 @@ def _named_inputs(record):
     """Inputs whose description starts with 'named files': a dict {name: file} given to every job as it is (not one
     file per sample)."""
     return {k for k, v in (record.get('inputs') or {}).items() if str(v).lower().startswith('named files')}
+
+
+def _content_inputs(record):
+    """Inputs whose description says 'by content': the file is bound as a copy named by its content (see `_by_content`),
+    so a job's key follows what the file holds, not the folder of the call that wrote it. A mask made by one job over a
+    call's maps (common_mask) is read by each map's own job this way: that job is reused while the mask is the same,
+    whatever other maps made it."""
+    return {k for k, v in (record.get('inputs') or {}).items() if 'by content' in str(v).lower()}
+
+
+def _by_content(path):
+    """The file at `path` copied once to <work>/content/<sha256[:16]><suffix> (written once, never rewritten, so its
+    size and time stay as the job key read them); that path."""
+    src = Path(str(path))
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()[:16]
+    dest = config.work() / 'content' / f'{digest}{src.suffix}'
+    if not dest.is_file():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f'{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+        tmp.write_bytes(src.read_bytes())
+        os.replace(tmp, dest)
+    return str(dest)
 
 
 def _bind_named(name, value):
@@ -461,17 +484,31 @@ def _depth_line(depth, resolution, samples_order):
             + finer_text)
 
 
+def _bare_chrom(name):
+    """A chromosome name without 'chr' (any case), with M and MT as MT: '1' and 'chr1' are one chromosome."""
+    name = str(name)
+    name = name[3:] if name.lower().startswith('chr') else name
+    return 'MT' if name.lower() in ('m', 'mt') else name
+
+
 def _targets(depth, names):
-    """{chrom: lowest cis contacts among `names`} over the chromosomes every map has (map_depth chroms tables)."""
+    """{chrom: lowest cis contacts among `names`} over the chromosomes every map has (map_depth chroms tables). A
+    chromosome is matched with or without 'chr' (an archived map named '1' beside reprocessed ones named 'chr1'), and
+    its target is given under every map's own spelling, so each map's draw finds its own names."""
     per = {}
     for n in names:
         path = depth[n].get('chroms_table')
         if not path:
             raise MeasureError(f'equal depth: no per-chromosome contacts for {n} (map_depth failed)')
         with open(path) as handle:
-            per[n] = {r['chrom']: float(r['cis_contacts']) for r in csv.DictReader(handle, delimiter='\t')}
+            per[n] = {_bare_chrom(r['chrom']): (r['chrom'], float(r['cis_contacts']))
+                      for r in csv.DictReader(handle, delimiter='\t')}
     common = set.intersection(*[set(v) for v in per.values()])
-    return {c: int(min(per[n][c] for n in names)) for c in sorted(common)}
+    out = {}
+    for c in common:
+        low = int(min(per[n][c][1] for n in names))
+        out.update({per[n][c][0]: low for n in names})
+    return dict(sorted(out.items()))
 
 
 def _redo_inputs(value, draw):
@@ -502,35 +539,77 @@ def _inputs_at(record, params, inputs_given, given):
     {input_param: {param: own_param, grid: <input_param that sets the step>}} to round to the input's bin grid): a
     given result made at another setting is made again at the measure's own, as the same job of the same measure (so
     reused when it was run before and shared with other callers). Updates inputs_given and given (so the equal-depth
-    branch redoes the remade input); returns the card lines."""
+    branch redoes the remade input); returns the card lines. An entry with `beside: <own_param>` also makes the input
+    at that parameter's value (on the grid), handed to the recipe as `<input>_beside` and read beside the main one;
+    the parameter at 0, or at the main value, makes none; an `<input>_beside` given (by the caller, or redone on the
+    drawn maps of an equal-depth branch) is kept."""
     lines = []
     for key, spec in (record.get('inputs_at') or {}).items():
         value = inputs_given.get(key)
         if not isinstance(value, MeasureResult) or not value.call:
             continue          # tables given as paths: the recipe checks them
-        want, said = {}, []
-        for theirs, own in spec.items():
-            own_name, grid = (own, None) if isinstance(own, str) else (own['param'], own.get('grid'))
-            target = params[own_name]
-            if grid and value.params.get(grid) not in (None, ''):
-                target = _on_grid(target, value.params[grid])
-            if str(value.params.get(theirs)) != str(target):
-                want[theirs] = target
-                grid_text = (f', {own_name}={params[own_name]} on the {_size(value.params[grid])} grid'
-                             if grid and int(target) != int(params[own_name]) else '')
-                said.append((theirs, own_name, target, value.params.get(theirs), grid_text))
-        if not want:
+        lines += _remade(key, spec, value, params, inputs_given, given)
+        lines += _beside_at(key, spec, params, inputs_given, given)
+    return lines
+
+
+def _remade(key, spec, value, params, inputs_given, given):
+    """The input made again at the measure's own settings (see _inputs_at)."""
+    lines = []
+    want, said = {}, []
+    for theirs, own in spec.items():
+        own_name, grid = (own, None) if isinstance(own, str) else (own['param'], own.get('grid'))
+        target = params[own_name]
+        if grid and value.params.get(grid) not in (None, ''):
+            target = _on_grid(target, value.params[grid])
+        if str(value.params.get(theirs)) != str(target):
+            want[theirs] = target
+            grid_text = (f', {own_name}={params[own_name]} on the {_size(value.params[grid])} grid'
+                         if grid and int(target) != int(params[own_name]) else '')
+            said.append((theirs, own_name, target, value.params.get(theirs), grid_text))
+    if not want:
+        return lines
+    c = value.call
+    remade = measure(value.name, value.dataset, samples=c.get('samples'), cores_per_job=c.get('cores_per_job'),
+                     label=c.get('label'), units=c.get('units', 'registry'), depth_draws=0,
+                     **{**c.get('given', {}), **want})
+    inputs_given[key] = given[key] = remade
+    for theirs, own_name, target, old, grid_text in said:
+        unit = _size if 'window' in theirs or theirs.endswith('_bp') else str
+        lines.append(f'{key} ({value.name}) made again at {theirs}={unit(target)}{grid_text} (given: {unit(old)}); '
+                     f'pass {own_name}={old!r} to compare at the given {theirs}'
+                     + (f'; {len(remade.errors)} of its jobs failed' if remade.errors else ''))
+    return lines
+
+
+def _beside_at(key, spec, params, inputs_given, given):
+    """The input made at a second setting (`beside:` in an inputs_at entry), as `<key>_beside` (see _inputs_at)."""
+    lines, side_key = [], f'{key}_beside'
+    value = inputs_given.get(key)
+    if side_key in inputs_given or not isinstance(value, MeasureResult) or not value.call:
+        return lines
+    for theirs, own in spec.items():
+        if not isinstance(own, dict) or not own.get('beside'):
+            continue
+        alt = params.get(own['beside'])
+        if alt in (None, '', 0, '0'):
+            continue
+        grid = own.get('grid')
+        if grid and value.params.get(grid) not in (None, ''):
+            alt = _on_grid(alt, value.params[grid])
+        main_value = value.params.get(theirs)
+        if str(alt) == str(main_value):
             continue
         c = value.call
-        remade = measure(value.name, value.dataset, samples=c.get('samples'), cores_per_job=c.get('cores_per_job'),
-                         label=c.get('label'), units=c.get('units', 'registry'), depth_draws=0,
-                         **{**c.get('given', {}), **want})
-        inputs_given[key] = given[key] = remade
-        for theirs, own_name, target, old, grid_text in said:
-            unit = _size if 'window' in theirs or theirs.endswith('_bp') else str
-            lines.append(f'{key} ({value.name}) made again at {theirs}={unit(target)}{grid_text} (given: {unit(old)}); '
-                         f'pass {own_name}={old!r} to compare at the given {theirs}'
-                         + (f'; {len(remade.errors)} of its jobs failed' if remade.errors else ''))
+        side = measure(value.name, value.dataset, samples=c.get('samples'), cores_per_job=c.get('cores_per_job'),
+                       label=c.get('label'), units=c.get('units', 'registry'), depth_draws=0,
+                       **{**c.get('given', {}), theirs: alt})
+        inputs_given[side_key] = given[side_key] = side
+        unit = _size if 'window' in theirs or theirs.endswith('_bp') else str
+        lines.append(f'{side_key} ({value.name}) made at {theirs}={unit(alt)} beside the {unit(main_value)} input and '
+                     f'read beside it; pass {own["beside"]}=0 to skip it'
+                     + (f'; {len(side.errors)} of its jobs failed' if side.errors else ''))
+        break
     return lines
 
 
@@ -631,7 +710,18 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
     if record.get('maps_with') and record['maps_with'] not in inputs_given:
         # an optional maps input read only beside another input (object_change reads maps with objects=)
         input_names -= {'maps'}
+    if 'map' in given and input_names & {'map', 'maps'}:
+        # the map is no keyword: hicrun binds each sample's registered map (converted, drawn) to its job
+        raise MeasureError(
+            f'{name}: map is not given by keyword: each job reads the contact map of a sample, so give the maps as '
+            'samples=[...] (each sample\'s registered mcool, cool or .hic at resolution=; hicrun converts a .hic and '
+            'draws equal-depth maps itself). A map file that is not registered is read as the map of a sample whose '
+            "files name it: dataclasses.replace(s, record={**s.record, 'files': {'cool': {'path': <file>}}}) with "
+            'resolution= its bin size')
     params, changed = _resolve_params(record, given)
+    said = rs.refused(record, params)
+    if said:
+        raise MeasureError(f'{name}: {said}')
     remade = _inputs_at(record, params, inputs_given, call['given'])
     cores = cores_per_job or int((record.get('cost') or {}).get('cores', 1))
     recipe = record['recipe']
@@ -760,6 +850,8 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
                     job_inputs[key], bound_desc[key] = _bind_named(key, value)
                 else:
                     job_inputs[key], bound_desc[key] = _bind(key, value, s.name)
+                if key in _content_inputs(record):
+                    job_inputs[key] = _by_content(job_inputs[key])
             missing = sorted(input_names - set(job_inputs) - _optional_inputs(record))
             if missing:
                 raise MeasureError(f'{name}: inputs {missing} are not given; {record.get("inputs")}')
@@ -802,6 +894,8 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
                 bound_desc[key] = f'{len(value)} given tables'
             else:
                 job_inputs[key], bound_desc[key] = _bind(key, value, None)
+            if key in _content_inputs(record) and isinstance(job_inputs[key], str):
+                job_inputs[key] = _by_content(job_inputs[key])
         missing = sorted(input_names - set(job_inputs) - _optional_inputs(record))
         if missing:
             raise MeasureError(f'{name}: inputs {missing} are not given; {record.get("inputs")}')
@@ -923,8 +1017,10 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
     card['p'] = _p_line(record, (record.get('summary') or {}).get('columns') or [])
     result.card_lines = [card.get(k, '') for k in ('units', 'weights', 'depth', 'equal', 'beside', 'p')]
     _write_tsv(result.values_path, rows)
+    stored = any(r.extra.get('heavy_store') for r in results)
     _write_tsv(folder / 'jobs.tsv', [{'label': r.label, 'folder': str(r.folder), 'seconds': r.seconds,
                                       'reused': r.reused, 'error': r.error.splitlines()[0] if r.error else '',
+                                      **({'heavy_store': r.extra.get('heavy_store', '')} if stored else {}),
                                       **{f'table:{k}': v for k, v in r.tables.items()}} for r in results])
     _findings(result, rows, problems, run_choices, why, card, inputs_given, unit_samples or sample_objs,
               read_resolution, order, spec, draws, units, drawn=_draw is not None)
@@ -1123,7 +1219,7 @@ def _findings(result, rows, problems, run_choices, why, card, inputs_given, unit
             plain = not item['where'] and item['file'] == 'values.tsv'
             item['file'] = (f'values.tsv, {item["column"]}{EQUAL}' if plain else
                             f'{item["file"]} of the equal-depth result {branch.result_path}')
-    problems += rs.flipped_problems(record, result.readings)
+    problems += rs.flipped_problems(record, result.readings, series=rs.series_of(unit_samples))
     problems += rs.across_problems(record, result.readings)
     problems += rs.sex_problems(record, result.readings)
     units_choice, units_problems = rs.unit_kind(record, result.readings, name)
@@ -1276,6 +1372,30 @@ def _design_problems(record, name, samples, units):
         n=max(len(v) for v in per.values()), of=None, measure=name)]
 
 
+def _on_these_data(result):
+    """'On these data: ...' lines under the main reading: a criterion the job computed on its own data (facts
+    on_these_data, a sentence or a list), such as which of two readings fits this data or whether they agree. One line
+    per distinct sentence; sentences that differ only in their numbers (one per map, each with its own share) are one,
+    each number as its range over the jobs (rs.same_text_merged); a sentence the jobs do not all write is prefixed
+    with the labels of those that do."""
+    said = {}
+    for job in result.jobs.values():
+        if job.error:
+            continue
+        got = (job.facts or {}).get('on_these_data') or []
+        for text in [got] if isinstance(got, str) else got:
+            text = ' '.join(str(text).split())
+            if text:
+                said.setdefault(rs.NUMBER.sub('#', text), []).append((job.label, text))
+    n = sum(1 for j in result.jobs.values() if not j.error)
+    out = []
+    for members in said.values():
+        labels = list(dict.fromkeys(label for label, _ in members))
+        text = rs.same_text_merged([t for _, t in members])[0]
+        out.append(f'On these data: {text}' if len(labels) == n else f'On these data ({", ".join(labels)}): {text}')
+    return out
+
+
 def _measure_text(result, rows, resolution, label, beside_items=()):
     """The call's result file (RESULT.md): heading with the status, problems, choices, result, files."""
     record = result.record
@@ -1297,6 +1417,8 @@ def _measure_text(result, rows, resolution, label, beside_items=()):
                 continue          # no value in this call: nothing to read beside the main reading (equal depth: below)
             lines.append(('Main: ' if item['role'] == 'main' else 'Beside: ')
                          + rs.reading_line(item, failed=bool(result.errors)))
+            if item['role'] == 'main' and not item.get('also'):     # once, under the main reading (not an also line)
+                lines += _on_these_data(result)
     elif rows:
         cols = [c for c in (record.get('summary') or {}).get('columns') or []
                 if any(_is_number(r.get(c)) for r in rows)]
@@ -1481,8 +1603,8 @@ def _carried_weight(name, record, params):
 
 
 def _ice_conversion_done(ds, sample, resolution):
-    """True when the ICE conversion of this .hic at this resolution is already in the work folder (it carries the
-    Juicer columns too), so a reading of a carried vector reuses it instead of converting again."""
+    """True when the ICE conversion of this .hic at this resolution is already in the work folder or the shared heavy-job
+    store (it carries the Juicer columns too), so a reading of a carried vector reuses it instead of converting again."""
     from hicrun import run as run_mod
     _, record = catalog.get('hic_to_cool')
     params, _ = _resolve_params(record, {'resolution': int(resolution), 'normalization': 'ICE'})
@@ -1491,7 +1613,9 @@ def _ice_conversion_done(ds, sample, resolution):
     key, _ = run_mod.job_key(config.assets() / 'recipes' / record['recipe'], record.get('image', 'custardpy-3.6.1'),
                              {'hic': rec['path']}, params, {}, nuclear_chromosomes=nuclear,
                              map_normalization=sample.map_normalization() or None)
-    return (config.work() / 'jobs' / 'hic_to_cool' / f'{sample.name}-{key}' / 'result.json').is_file()
+    recipe = config.assets() / 'recipes' / record['recipe']
+    return ((config.work() / 'jobs' / 'hic_to_cool' / f'{sample.name}-{key}' / 'result.json').is_file()
+            or run_mod._from_store('hic_to_cool', recipe, key) is not None)
 
 
 def _map_uris(ds, samples, resolution, draw=None, carried=False):
@@ -1537,10 +1661,14 @@ def _map_uris(ds, samples, resolution, draw=None, carried=False):
             # the conversion's own facts (cis-only fallback, retries, unconverged chromosomes) reach every card that reads it
             notes += [f'{s.name} (conversion): {n}' for n in job.notes]
         if done:
+            stored = [s.name for s in hic if s.name in done and conv.jobs[s.name].extra.get('heavy_store')]
             notes.append(f'{len(done)} samples read from their .hic converted at {resolution} bp (hictk convert, '
                          + ('ICE balanced into weight; ' if mode == 'ICE' else
                             'no ICE: this measure reads a carried Juicer vector; ')
-                         + f'Juicer vectors as juicer_*_mult columns): card {conv.folder}/CARD.md')
+                         + f'Juicer vectors as juicer_*_mult columns): card {conv.folder}/CARD.md'
+                         + (f'; {len(stored)} of them reused from the shared heavy-job store {config.heavy_store()} '
+                            '(the same .hic file, parameters, image and conversion version; nothing recomputed)'
+                            if stored else ''))
     if draw is not None and uris:
         _, record = catalog.get('map_draw')
         params, _ = _resolve_params(record, {'targets': draw['targets'], 'seed': draw['seed'],
@@ -1739,6 +1867,8 @@ class CompareResult:
     by_units: dict = field(default_factory=dict)     # {fork: {contrast: (side, side, fork)}}: no spread, unit places
     across: dict = field(default_factory=dict)       # {'<column> across <choice>': the design at each value (_compare_across)}
     least: tuple = None                              # (least difference, its name) the compared reading declares
+    yardstick: dict = field(default_factory=dict)    # {contrast: the strata at the reference and the change in each}
+    paired: dict = field(default_factory=dict)       # {contrast: the change paired by key (pair_by), its summary}
     text: str = ''                                   # the call's result file (RESULT.md)
 
     @property
@@ -1761,7 +1891,57 @@ class CompareResult:
                 + (f'; run log line {self.entry}' if self.entry else '') + ')')
 
 
-def _values_from(values, column):
+def _pair_columns(pair_by):
+    """The key columns of pair_by: ('chrom',) or ('chrom1', 'chrom2') for a table with one row per chromosome pair."""
+    cols = tuple(pair_by) if isinstance(pair_by, (list, tuple)) else (pair_by,)
+    if not 1 <= len(cols) <= 2 or not all(isinstance(c, str) and c for c in cols):
+        raise MeasureError(f'compare: pair_by={pair_by!r}: one column (chrom) or two (chrom1, chrom2)')
+    return cols
+
+
+def _pair_name(pair_by):
+    return '_'.join(_pair_columns(pair_by))
+
+
+def _values_from(values, column, pair_by=None, weight=None):
+    """({sample: value}, column) of the compared table; with `pair_by` (a column such as chrom, or two such as chrom1,
+    chrom2), ({sample: the mean of its rows, each key with equal weight or weighted by the column `weight`}, column,
+    {sample: {key: value}}, {sample: {key: weight}}); a key of two columns is the tuple of both."""
+    if weight is not None and pair_by is None:
+        raise MeasureError('compare: weight= weighs the rows of a table read with pair_by=; give pair_by too')
+    if pair_by is not None:
+        cols = _pair_columns(pair_by)
+        if isinstance(values, (MeasureResult, dict)):
+            raise MeasureError(f'compare: pair_by={pair_by!r} reads a table with one row per sample and '
+                               f'{" and ".join(cols)} (a TSV path, your own table or a per-chromosome table of a '
+                               'measure), not a MeasureResult or a dict')
+        with open(values) as handle:
+            rows = list(csv.DictReader(handle, delimiter='\t'))
+        if not rows:
+            raise MeasureError('compare: no values (an empty table)')
+        need = ['sample', *cols, *([weight] if weight else [])]
+        if any(c not in rows[0] for c in need):
+            raise MeasureError(f'compare: pair_by={pair_by!r}' + (f', weight={weight!r}' if weight else '')
+                               + f' needs the columns {", ".join(need)}; the table has {list(rows[0])}')
+        if column is None:
+            skip = {'sample', *cols, weight, 'condition', 'unit', 'replicate', 'cohort', 'batch', 'series'}
+            numeric = [k for k in rows[0] if k not in skip and _is_number(rows[0][k])]
+            if len(numeric) != 1:
+                raise MeasureError(f'compare: name the value column (value=...); numeric columns: {numeric}')
+            column = numeric[0]
+        keyed, weighed = {}, {}
+        for r in rows:
+            key = r[cols[0]] if len(cols) == 1 else tuple(r[c] for c in cols)
+            v = float(r[column]) if _is_number(r[column]) else float('nan')
+            if key in keyed.setdefault(r['sample'], {}):
+                raise MeasureError(f'compare: two rows of sample {r["sample"]} at {" ".join(cols)} {key}: give one row '
+                                   f'per sample and {" and ".join(cols)} (filter the table to the band or class '
+                                   'compared first)')
+            keyed[r['sample']][key] = v
+            w = float(r[weight]) if weight and _is_number(r[weight]) else (float('nan') if weight else 1.0)
+            weighed.setdefault(r['sample'], {})[key] = w
+        means = {s: _weighted_mean(k, weighed[s]) for s, k in keyed.items()}
+        return means, column, keyed, weighed
     if isinstance(values, MeasureResult):
         rows = values.values()
     elif isinstance(values, dict):
@@ -1783,6 +1963,19 @@ def _values_from(values, column):
     return {r['sample']: float(r[column]) if _is_number(r[column]) else float('nan') for r in rows}, column
 
 
+def _weighted_mean(values, weights, leave=None):
+    """The mean of {key: value} weighted by {key: weight} over the keys with a value and a positive weight; with
+    `leave` (a chromosome), over the keys that do not hold it. nan when none."""
+    num = den = 0.0
+    for k, v in values.items():
+        w = weights.get(k, 1.0)
+        if v != v or w != w or w <= 0 or (leave is not None and leave in (k if isinstance(k, tuple) else (k,))):
+            continue
+        num += w * v
+        den += w
+    return num / den if den else float('nan')
+
+
 def _is_number(x):
     try:
         float(x)
@@ -1792,17 +1985,19 @@ def _is_number(x):
 
 
 def compare(values, ds, value=None, reference=None, conditions=None, strata='auto', effect_kind='difference',
-            samples=None, label=None, units='registry', within=None, level=None, factors=None):
+            samples=None, label=None, units='registry', within=None, level=None, factors=None, pair_by=None,
+            weight=None):
     with runlog.call() as top:
         try:
             result = _compare(values, ds, value, reference, conditions, strata, effect_kind, samples, label, units,
-                              within, level, factors)
+                              within, level, factors, pair_by=pair_by, weight=weight)
         except PlanOnly as stop:
             if top:
                 runlog.planned('compare', value or 'value', stop, label=label, call={
                     'values': str(getattr(values, 'name', None) or values)[:300], 'dataset': getattr(ds, 'name', ds),
                     'value': value, 'reference': reference, 'conditions': conditions, 'strata': strata,
-                    'effect_kind': effect_kind, 'units': units, 'within': within, 'level': level, 'factors': factors})
+                    'effect_kind': effect_kind, 'units': units, 'within': within, 'level': level, 'factors': factors,
+                    'pair_by': pair_by, 'weight': weight})
             raise
         except Exception as exc:
             if top:
@@ -1825,8 +2020,25 @@ def _main_reading(values):
     return None
 
 
+def _depth_base(column):
+    """(column,) or (column, the full-depth column) of an equal-depth twin <column>_equal_depth."""
+    return (column, column[:-len(EQUAL)]) if str(column).endswith(EQUAL) else (column,)
+
+
+def _main_at_equal_depth(values):
+    """`<main>_equal_depth` when the measure reads its main reading at equal depth (it names the depth note) and this
+    call has that column (the compared maps differ in depth): the column the measure's Result gives as its main
+    reading, so compare's default reads the same; else None."""
+    main = _main_reading(values)
+    if main is None or rs.DEPTH_NOTE not in (values.record.get('methods') or []):
+        return None
+    twin = main + EQUAL
+    return twin if any(_is_number(r.get(twin)) for r in values.values()) else None
+
+
 def _compare(values, ds, value=None, reference=None, conditions=None, strata='auto', effect_kind='difference',
-             samples=None, label=None, units='registry', within=None, level=None, factors=None, _side=False):
+             samples=None, label=None, units='registry', within=None, level=None, factors=None, _side=False,
+             pair_by=None, weight=None):
     """Compare one value between conditions with the registry's design: units, strata, registered pairs.
     `values`: a MeasureResult (its values.tsv), a TSV path with a `sample` column (your own table too), or
     {sample: value}. `reference`: the reference condition; `conditions`: the ones compared with it (default: all
@@ -1841,11 +2053,27 @@ def _compare(values, ds, value=None, reference=None, conditions=None, strata='au
     condition names carry the batch: level='minutes_after_release', within='batch'; reference and conditions are then
     values of that field, or condition names, which are read as their samples' value). `factors`: two factors for a
     2 x 2 design and their interaction: {factor: [conditions in which it is altered]} or two registry field names
-    (a sample is altered where the field differs from the reference condition's value)."""
+    (a sample is altered where the field differs from the reference condition's value). `pair_by`: a column of the
+    table (chrom) whose keys are paired between the two sides of each contrast: the sample value is the mean over its
+    keys, and each contrast adds the paired change per key (inside each stratum first) with its median, its signs and
+    an interval over draws of the keys (within-map: the keys of one map are not replicates). Two columns (chrom1,
+    chrom2: one row per chromosome pair, as trans contacts) pair the rows by chromosome pair, and the interval is the
+    delete-one-chromosome jackknife of the change (a chromosome and every pair it is in left out at a time, both maps).
+    `weight`: a column weighing the rows in a sample's mean (pixels, contacts); each row with equal weight by default.
+    Where each stratum holds one unit a side, each contrast also gives the difference between strata at the reference
+    beside the change in each stratum (the batch difference as a yardstick); a contrast whose change is larger than it
+    in no stratum is a problem (validity). The yardstick and the paired summary are columns of comparison.tsv."""
     if isinstance(ds, str):
         ds = load_dataset(ds)
-    defaulted = value is None and _main_reading(values) is not None
-    by_sample, column = _values_from(values, value or _main_reading(values))
+    default = (_main_at_equal_depth(values) or _main_reading(values)) if value is None else None
+    defaulted = default is not None
+    keyed = weighed = None
+    if pair_by is not None:
+        by_sample, column, keyed, weighed = _values_from(values, value or default, pair_by, weight)
+    else:
+        if weight is not None:
+            raise MeasureError('compare: weight= weighs the rows of a table read with pair_by=; give pair_by too')
+        by_sample, column = _values_from(values, value or default)
     chosen = [ds.sample(s) for s in by_sample if s in {x.name for x in ds.samples()}]
     if samples:
         keep = {s if isinstance(s, str) else s.name for s in samples}
@@ -1903,7 +2131,9 @@ def _compare(values, ds, value=None, reference=None, conditions=None, strata='au
         params['within'] = True
     if factor_sets:
         params['factors'] = factor_sets
-    key = hashlib.sha256(json.dumps([rows, params], sort_keys=True).encode()).hexdigest()[:10]
+    key = hashlib.sha256(json.dumps([rows, params] + ([_pair_name(pair_by), weight, sorted(
+        (s, str(k), v, weighed[s][k]) for s, d in keyed.items() for k, v in d.items())] if keyed is not None else []),
+        sort_keys=True, default=str).encode()).hexdigest()[:10]
     job = run_job('compare', label or column, 'compare.py', {'rows': rows}, params, {}, cores=1,
                   context={'dataset': ds.name, 'strata': field_name})
     if job.error:
@@ -1921,8 +2151,19 @@ def _compare(values, ds, value=None, reference=None, conditions=None, strata='au
               'units': {c: sorted({_unit_of(s, units) for s in compared if cond_of(s) == c}) for c in [reference, *conditions]},
               'unit_source': units, 'unit_line': _unit_line(compared, units),
               'pairs': [(s.name, s.pair_with) for s in compared if s.pair_with and cond_of(s) in conditions],
-              'not_in_registry': unknown, 'own_unit': own_unit}
+              'not_in_registry': unknown, 'own_unit': own_unit,
+              'pair_by': None if pair_by is None else _pair_name(pair_by), 'weight': weight}
     out = CompareResult(folder, table, design)
+    out.yardstick = _yardsticks(rows, reference, conditions, effect_kind, field_name)
+    if keyed is not None:
+        cols = _pair_columns(pair_by)
+        out.paired = (_paired_keys(rows, keyed, reference, conditions, effect_kind, field_name, cols[0])
+                      if len(cols) == 1 else
+                      _paired_pairs(rows, keyed, weighed, reference, conditions, effect_kind, field_name, cols))
+        _write_paired(folder / f'paired_{_pair_name(pair_by)}.tsv', out.paired, cols)
+    if out.yardstick or out.paired:
+        out.rows = _with_columns(table, out.yardstick, out.paired)
+        _write_rows(folder / 'comparison.tsv', out.rows)
     args = dict(reference=reference, conditions=list(conditions), strata=strata, effect_kind=effect_kind,
                 samples=samples, units=units, within=within, level=level, factors=factors)
     _compare_findings(out, values, ds, column, args, strata, field_name, defaulted, label, _side)
@@ -1950,6 +2191,20 @@ def _compare_findings(out, values, ds, column, args, strata, field_name, default
             'design', 'units field', f'Without the field {design["unit_source"]}, each is its own unit: '
             + ', '.join(design['own_unit']) + '.', 'these samples count as separate units', "give units= another "
             "field, or units='pooled'; say which unit each p counts", n=len(design['own_unit']), items=design['own_unit'], measure='compare'))
+    within_yardstick = [c for c, y in out.yardstick.items() if not y['larger']]
+    if within_yardstick:
+        field = next(iter(out.yardstick.values()))['field']
+        problems.append(rs.problem(
+            'validity', f'difference between {field}',
+            f'In {", ".join(within_yardstick)}, the change is larger than the difference between {field} at '
+            f'{design["reference"]} in no {field}: '
+            + '; '.join(f'{c}: {", ".join(f"{s} {rs.g(v)}" for s, v in out.yardstick[c]["effects"].items())} '
+                        f'against {rs.g(out.yardstick[c]["spread"])}' for c in within_yardstick) + '.',
+            f'on these maps the change is no larger than the {field} difference: a change of this size is seen '
+            f'between {field} at the reference alone',
+            f'say that the change is within the {field} difference (comparison.tsv strata_larger); more maps per '
+            f'{field} would give a test', n=len(within_yardstick), of=len(out.yardstick), unit='contrasts',
+            items=within_yardstick, measure='compare'))
     if design.get('not_in_registry'):
         problems.append(rs.problem(
             'left out', 'values', f'{len(design["not_in_registry"])} rows name samples the registry does not have: '
@@ -1960,8 +2215,11 @@ def _compare_findings(out, values, ds, column, args, strata, field_name, default
         problems += rs.carried(values.problems, f'input values ({values.name})', values.result_path, values.entry)
     given = {k: v for k, v in args.items() if v not in (None, 'registry', 'difference', 'auto')}
     if defaulted:
+        full = column[:-len(EQUAL)] if column.endswith(EQUAL) else None
         choices.append({'param': 'value', 'value': column, 'how': 'default', 'default': None,
-                        'text': f'value = {column!r} (the main reading of {values.name})'})
+                        'text': f'value = {column!r} (the main reading of {values.name}' + (
+                            f', on the maps drawn to equal depth, as the maps differ in depth; {full} at full depth is '
+                            f'compared beside it' if full else '') + ')'})
     if args['units'] != 'registry':
         counts = (design.get('unit_line') or '').split('so n counts: ', 1)
         choices.append({'param': 'units', 'value': args['units'], 'how': 'changed', 'default': 'registry',
@@ -1980,13 +2238,18 @@ def _compare_findings(out, values, ds, column, args, strata, field_name, default
     if isinstance(values, MeasureResult) and values.record.get('readings') and args['effect_kind'] == 'difference':
         # the compared reading's least difference: an effect under it has no direction (said on its row)
         spec, summary = values.record['readings'], (values.record.get('summary') or {}).get('table')
-        current = next((r for r in [spec['main'], *(spec.get('beside') or [])] if r['column'] == column
+        current = next((r for r in [spec['main'], *(spec.get('beside') or [])] if r['column'] in _depth_base(column)
                         and not r.get('where') and r.get('table') in (None, summary)), None)
         if current is not None and current.get('least_difference') is not None:
             least = rs.least_of(current, None, values.values())
             out.least = least if least[0] is not None else None
     if not side and isinstance(values, MeasureResult) and values.record.get('readings'):
         problems += _compare_forks(out, values, ds, column, args, label)
+    if out.across:
+        # an across reading compare ran at every value reads the effect there with its interval: the measure's order of
+        # conditions with no spread along the same choice is that reading without its evidence, and is left behind
+        problems = [p for p in problems if not (p['kind'] == 'depends on choice' and p['object'] in out.across
+                                                and _order_without_spread(p))]
     out.problems = rs.merge(problems)
     out.choices = choices
 
@@ -2003,7 +2266,16 @@ def _compare_forks(out, values, ds, column, args, label):
     summary = (record.get('summary') or {}).get('table')
     listed = [spec['main'], *(spec.get('beside') or [])]
     plain = lambda r: not r.get('where') and r.get('table') in (None, summary)
+    rows = values.values()
     current = next((r for r in listed if r['column'] == column and plain(r)), None)
+    # at equal depth: `column` is the twin of a declared reading (<reading>_equal_depth, itself undeclared), and its
+    # forks are read at equal depth too (the measure's Result reads them all on the drawn maps), with the reading at
+    # full depth beside
+    base = _depth_base(column)[-1]
+    at_equal = current is None and base != column and any(r['column'] == base and plain(r) for r in listed)
+    if at_equal:
+        current = next(r for r in listed if r['column'] == base and plain(r))
+        listed = [r for r in listed if not r['column'].endswith(EQUAL)]
     if current is None:
         return []
     parent = {id(r): rs.fork_base(spec, r) for r in listed if r is not spec['main']}
@@ -2025,29 +2297,57 @@ def _compare_forks(out, values, ds, column, args, label):
     # the readings of the same question: every reading joined to the compared one by forks (its base, the base's
     # other forks, its own forks and theirs)
     group = [r for r in listed if r is not current and up(r)[-1] is up(current)[-1]]
-    rows = values.values()
     mains = {r.get('contrast'): r for r in rs.primary_rows(out.rows)}
     problems = []
+    branch = (values.equal_depth or [None])[0]
     for a in spec.get('across') or []:
         if rs.across_of(spec, a) is current:
-            problems += _compare_across(out, values, ds, current, args, label or column, a)
-    for i, r in enumerate(group):
+            problems += _compare_across(out, branch if at_equal and branch is not None else values, ds, current, args,
+                                        label or column, a)
+    has = lambda col: bool(rows) and any(_is_number(x.get(col)) for x in rows)
+    forks = []          # (name, reading, differs_by, values or None, value column, why not compared)
+    for r in group:
         name = r['column'] + (f' rows {rs._where_text(r["where"])}' if r.get('where') else '')
-        differs = choices_to(r)
-        if plain(r):
-            if not rows or r['column'] not in rows[0] or not any(_is_number(x.get(r['column'])) for x in rows):
+        if at_equal:
+            name += ' at equal depth'
+            if plain(r) and has(r['column'] + EQUAL):
+                forks.append((name, r, choices_to(r), values, r['column'] + EQUAL, ''))
+            elif branch is not None:
+                forks.append((name, r, choices_to(r), branch, r['column'], ''))
+            else:
+                forks.append((name, r, '', None, '', 'no equal-depth value in this call'))
+        else:
+            forks.append((name, r, choices_to(r), values, r['column'], ''))
+    # the compared reading at the other depth (the measure's Result sets the same two against each other), unless a
+    # declared reading of the same question already reads it: a beside line in the Result, whose sign is the fact
+    # (a fork's flip is a line of fact, not a problem; the measure's own depth fork is carried)
+    if at_equal:
+        forks.append((f'{base} at full depth', {**current, 'answers': 'the same reading on the full-depth maps'},
+                      rs.EQUAL_DEPTH_CHOICE, values, base, ''))
+    elif has(column + EQUAL) and not any(r['column'] == column + EQUAL for r in group):
+        forks.append((f'{column} at equal depth', {**current, 'answers': 'the same reading on maps drawn to equal depth'},
+                      rs.EQUAL_DEPTH_CHOICE, values, column + EQUAL, ''))
+    for i, (name, r, differs, source, col, why) in enumerate(forks):
+        if source is None:
+            out.not_compared[name] = why
+            continue
+        if plain(r) or col != r['column']:
+            src_rows = rows if source is values else source.values()
+            if not src_rows or not any(_is_number(x.get(col)) for x in src_rows):
                 out.not_compared[name] = 'no value in this call'
                 continue
-            source, side_label = values, f'{label or column}-beside'
+            side_label = f'{label or column}-beside' + ('' if source is values else f'{i}')
         else:
-            source, why = _reading_by_sample(values, r)
+            source, why = _reading_by_sample(source, r)
             if source is None:
                 out.not_compared[name] = why
                 continue
             side_label = f'{label or column}-beside{i}'
-        sub = _compare(source, ds, value=r['column'], label=side_label, _side=True, **args)
+        sub = _compare(source, ds, value=col, label=side_label, _side=True, **args)
         out.beside[name] = sub
         out.differs_by[name] = differs
+        if differs == rs.EQUAL_DEPTH_CHOICE:
+            continue
         flips, one_sided, unknown = [], [], []
         kinds = {'opposite signs': 0, 'units on opposite sides': 0, 'signs differ, no spread': 0}
         # a fork whose sign reads the other way (`sense: opposite`) is read with its sign turned; a difference under
@@ -2128,6 +2428,12 @@ def _compare_forks(out, values, ds, column, args, label):
                                 ('apart under one only', len(one_sided), len(mains), 'contrasts'),
                                 ('signs differ, no spread', kinds['signs differ, no spread'], len(mains), 'contrasts')]}))
     return problems
+
+
+def _order_without_spread(p):
+    """Whether a carried 'depends on choice' of an across reading says only orders that turn with no spread."""
+    kinds = [k for k in ((p.get('fork') or {}).get('kinds') or []) if k[1]]
+    return bool(kinds) and all(k[0] == 'order turns, no spread' for k in kinds)
 
 
 def _compare_across(out, values, ds, current, args, label, a):
@@ -2286,26 +2592,40 @@ def _compare_text(out, column, label):
             lines.append(f'  no direction: the effect is within the least difference {out.least[1]} of {column}')
         if rs.reference_range_text(r, design['reference']):
             lines.append(f'  {rs.reference_range_text(r, design["reference"])}')
+        if r.get('contrast') in out.yardstick:
+            lines.append(f'  {_yardstick_text(out.yardstick[r["contrast"]], design["reference"])}')
+        if r.get('contrast') in out.paired:
+            lines.append(f'  {_paired_text(out.paired[r["contrast"]], out.yardstick.get(r["contrast"]), design["reference"])}')
         for col, by in beside_rows.items():
             b = by.get(r.get('contrast'))
             if b:
-                same = rs.sign(b.get('effect')) == rs.sign(r.get('effect'))
+                signs = rs.sign(b.get('effect')), rs.sign(r.get('effect'))
+                same = signs[0] == signs[1]
                 differs = out.differs_by.get(col)
                 units = out.by_units.get(col, {}).get(r.get('contrast'))
                 lines.append(f'  beside {col}' + (f' (differs by {differs})' if differs else '')
                              + f': effect {rs.g(b.get("effect"))}'
                              + (f', p {rs.g(b.get("p"))}' if rs.num(b.get('p')) is not None else ', no p')
-                             + ('; same sign' if same else '; opposite sign')
+                             # an effect missing (or 0) on one side has no sign to set against the other
+                             + ('' if None in signs else '; same sign' if same else '; opposite sign')
                              + (_units_text(units, column, col) if units and not same else ''))
         for name, x in out.across.items():
             effects = [(v, {q.get('contrast'): q for q in rs.result_rows(sub.rows)}.get(r.get('contrast')))
                        for v, sub in x['subs'].items()]
             turned = [v for v, t in x['turns'].items() if any(c == r.get('contrast') for c, _, _ in t)]
+            # a value whose effect has the other sign yet is no fork (neither effect set apart from 0 by this call's
+            # spread, rs.admit 'sign') is said as such: "same sign" there would be false
+            at_ref = rs.sign((dict(effects).get(x['ref']) or {}).get('effect'))
+            other = [v for v, e in effects if v != x['ref'] and v not in turned and at_ref is not None
+                     and rs.sign((e or {}).get('effect')) not in (None, at_ref)]
             lines.append(f'  across {x["choice"]} ({x["file"]}): '
                          + '; '.join(f'{v}{" (main)" if v == x["ref"] else ""} effect {rs.g((e or {}).get("effect"))}'
                                      for v, e in effects)
-                         + ('; differs at ' + ', '.join(turned) + ' (Problems)' if turned else
-                            f'; same sign as at {x["ref"]} at every value' if len(effects) > 1 else ''))
+                         + ('; differs at ' + ', '.join(turned) + ' (Problems)' if turned else '')
+                         + (f'; the other sign at {", ".join(other)}, not in Problems: neither effect is set apart '
+                            'from 0 by this call\'s spread' if other else '')
+                         + (f'; same sign as at {x["ref"]} at every value'
+                            if len(effects) > 1 and not turned and not other else ''))
     for name, x in out.across.items():
         if x['largest']:
             who = list(dict.fromkeys(x['largest'].values()))
@@ -2319,11 +2639,234 @@ def _compare_text(out, column, label):
     files = [('comparison.tsv', 'one row per test: contrast, scope, design, test, primary, n, p_counts, effect, p, '
                                 'p_floor, q_bh'),
              ('units.tsv', 'one value per unit'),
+             *([(f'paired_{design["pair_by"]}.tsv', f'the change at each {design["pair_by"]} of each contrast')]
+               if out.paired else []),
              *[(f'beside {col}', f'{sub.path} (the same design on that reading)') for col, sub in out.beside.items()],
              *[(f'across {x["choice"]}', '; '.join(f'{v} {sub.path}' for v, sub in x['subs'].items())
                 + ' (the same design at each value)') for x in out.across.values()],
              ('CARD.md', 'the design and every row, for people')]
     return rs.render(heading, line2, out.problems, out.choices, lines, files)
+
+def _change(c, r, kind):
+    """condition minus reference, or log2(condition / reference) for a log2 ratio; None where it is not defined."""
+    if c is None or r is None or c != c or r != r:
+        return None
+    if kind == 'log2_ratio':
+        import math
+        return math.log2(c / r) if c > 0 and r > 0 else None
+    return c - r
+
+
+def _mean(xs):
+    xs = [x for x in xs if x is not None and x == x]
+    return sum(xs) / len(xs) if xs else None
+
+
+def _yardsticks(rows, reference, conditions, kind, field_name):
+    """{contrast: the reference value in each stratum, the difference between strata there, the change in each
+    stratum, and in how many the change is larger than that difference} where every stratum holds one unit a side
+    (one map a condition in each batch): the batch difference as the yardstick of the change. {} otherwise."""
+    if not field_name:
+        return {}
+    out = {}
+    for cond in conditions:
+        cells = {}
+        for r in rows:
+            if r['condition'] in (reference, cond) and r['stratum']:
+                cell = cells.setdefault(r['stratum'], {reference: {}, cond: {}})
+                cell[r['condition']].setdefault(r['unit'], []).append(r['value'])
+        both = {s: c for s, c in cells.items() if c[reference] and c[cond]}
+        if len(both) < 2 or any(len(c[reference]) != 1 or len(c[cond]) != 1 for c in both.values()):
+            continue
+        ref = {s: _mean(next(iter(c[reference].values()))) for s, c in sorted(both.items())}
+        eff = {s: _change(_mean(next(iter(c[cond].values()))), ref[s], kind) for s, c in sorted(both.items())}
+        vals = [v for v in ref.values() if v is not None]
+        if len(vals) < 2 or None in eff.values():
+            continue
+        spread = _change(max(vals), min(vals), kind)
+        if spread is None:
+            continue
+        out[f'{cond} vs {reference}'] = {'field': field_name, 'reference': ref, 'effects': eff, 'spread': spread,
+                                         'larger': sum(abs(e) > spread for e in eff.values()), 'of': len(eff)}
+    return out
+
+
+def _yardstick_text(y, reference):
+    """The change set against the difference between strata at the reference: the answer first (larger in k of K),
+    then the numbers. The same words as the strata_* columns of comparison.tsv."""
+    return (f'larger than the difference between {y["field"]} at {reference} ({rs.g(y["spread"])}): '
+            + ('yes' if y['larger'] == y['of'] else 'no' if not y['larger'] else 'in part')
+            + f' in {y["larger"]} of {y["of"]} (the change by {y["field"]}: '
+            + ', '.join(f'{s} {rs.g(v)}' for s, v in y['effects'].items())
+            + f'; {reference} by {y["field"]}: ' + ', '.join(f'{s} {rs.g(v)}' for s, v in y['reference'].items()) + ')')
+
+
+def _with_columns(table, yardstick, paired):
+    """The rows of comparison.tsv with the yardstick and the paired summary of their contrast as columns (the same on
+    every row of a contrast; empty on a contrast without them), so a script that reads the table has them."""
+    out = []
+    for r in table:
+        r = dict(r)
+        y, x = yardstick.get(r.get('contrast')), paired.get(r.get('contrast'))
+        if yardstick:
+            r['strata_difference_at_reference'] = rs.g(y['spread']) if y else ''
+            r['strata_larger'] = f'{y["larger"]} of {y["of"]}' if y else ''
+        if paired:
+            iv = (x or {}).get('interval')
+            r.update({'paired_by': x['pair_by'] if x else '', 'paired_n': x['n'] if x else '',
+                      'paired_change': rs.g(x['change']) if x else '',
+                      'paired_median': rs.g(x['median']) if x else '',
+                      'paired_low': rs.g(iv[0]) if iv else '', 'paired_high': rs.g(iv[1]) if iv else '',
+                      'paired_interval': x['interval_kind'] if x else '',
+                      'paired_higher': x['higher'] if x else '', 'paired_lower': x['lower'] if x else ''})
+        out.append(r)
+    return out
+
+
+def _write_rows(path, rows):
+    buf = io.StringIO()
+    names = list(dict.fromkeys(k for r in rows for k in r))
+    w = csv.DictWriter(buf, fieldnames=names, delimiter='\t', lineterminator='\n', restval='')
+    w.writeheader()
+    w.writerows(rows)
+    _atomic_text(path, buf.getvalue())
+
+
+def _paired_keys(rows, keyed, reference, conditions, kind, field_name, pair_by):
+    """{contrast: the change at each key of pair_by (chrom) between the condition and the reference: inside each
+    stratum first (the samples of a side averaged), then averaged over the strata; its median, mean, signs and the
+    interval of the mean over key draws (blocks.mean_interval); and per stratum}. Keys held by every compared sample."""
+    from hicrun import blocks as bl
+    out = {}
+    for cond in conditions:
+        part = [r for r in rows if r['condition'] in (reference, cond)]
+        strata = sorted({r['stratum'] for r in part})
+        per_stratum = {}
+        for s in strata:
+            ref_s = [r['sample'] for r in part if r['stratum'] == s and r['condition'] == reference]
+            cond_s = [r['sample'] for r in part if r['stratum'] == s and r['condition'] == cond]
+            if not ref_s or not cond_s:
+                continue
+            keys = set.intersection(*[set(keyed.get(x, {})) for x in ref_s + cond_s])
+            per_stratum[s] = {k: _change(_mean([keyed[x][k] for x in cond_s]), _mean([keyed[x][k] for x in ref_s]), kind)
+                              for k in keys}
+        if not per_stratum:
+            continue
+        keys = sorted(set.intersection(*[set(k for k, v in d.items() if v is not None) for d in per_stratum.values()]),
+                      key=_key_order)
+        change = {k: _mean([d[k] for d in per_stratum.values()]) for k in keys}
+
+        def summary(d):
+            v = sorted(x for x in d.values() if x is not None)
+            med = (v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2) if v else None
+            return {'n': len(v), 'median': med, 'mean': _mean(v), 'higher': sum(x > 0 for x in v),
+                    'lower': sum(x < 0 for x in v)}
+        out[f'{cond} vs {reference}'] = {
+            **summary(change), 'change': _mean(list(change.values())), 'interval': bl.mean_interval(change),
+            'interval_kind': f'{pair_by} draws', 'pair_by': pair_by, 'field': field_name,
+            'keys': change, 'strata': {s: {**summary({k: d.get(k) for k in keys}), 'keys': d}
+                                       for s, d in per_stratum.items()} if len(per_stratum) > 1 else {}}
+    return out
+
+
+def _paired_pairs(rows, keyed, weighed, reference, conditions, kind, field_name, cols):
+    """{contrast: for a table with one row per chromosome pair (cols = chrom1, chrom2): the change of the sample values
+    (the weighted mean over the pairs both sides hold; inside each stratum first, then averaged over the strata), the
+    change at each pair, and the delete-one-chromosome jackknife of the change: each chromosome and every pair it is in
+    left out of both maps in turn (a chromosome's pairs share it, so the pairs are not drawn one by one); its 95 %
+    interval (blocks.jackknife_interval) and the range of the change with one chromosome left out}."""
+    from hicrun import blocks as bl
+    out = {}
+    for cond in conditions:
+        part = [r for r in rows if r['condition'] in (reference, cond)]
+        sides = {}
+        for s in sorted({r['stratum'] for r in part}):
+            ref_s = [r['sample'] for r in part if r['stratum'] == s and r['condition'] == reference]
+            cond_s = [r['sample'] for r in part if r['stratum'] == s and r['condition'] == cond]
+            if ref_s and cond_s:
+                sides[s] = (ref_s, cond_s)
+        if not sides:
+            continue
+        samples = [x for a, b in sides.values() for x in a + b]
+        pairs = sorted(set.intersection(*[{k for k, v in keyed.get(x, {}).items() if v == v} for x in samples]),
+                       key=lambda k: (_key_order(k[0]), _key_order(k[1])))
+        if not pairs:
+            continue
+        chroms = sorted({c for k in pairs for c in k}, key=_key_order)
+
+        def effect(leave=None):
+            per = []
+            for ref_s, cond_s in sides.values():
+                m = lambda xs: _mean([_weighted_mean({k: keyed[x][k] for k in pairs}, weighed[x], leave) for x in xs])
+                per.append(_change(m(cond_s), m(ref_s), kind))
+            return None if None in per else _mean(per)
+
+        full = effect()
+        left = {c: effect(c) for c in chroms}
+        change = {k: _mean([_change(_mean([keyed[x][k] for x in b]), _mean([keyed[x][k] for x in a]), kind)
+                            for a, b in sides.values()]) for k in pairs}
+        v = sorted(x for x in change.values() if x is not None)
+        med = (v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2) if v else None
+        kept = [x for x in left.values() if x is not None]
+        out[f'{cond} vs {reference}'] = {
+            'n': len(pairs), 'chromosomes': len(chroms), 'change': full, 'median': med, 'mean': _mean(v),
+            'higher': sum(x > 0 for x in v), 'lower': sum(x < 0 for x in v),
+            'interval': bl.jackknife_interval(full, left), 'interval_kind': 'delete-one-chromosome jackknife',
+            'left_out': (min(kept), max(kept)) if kept else None, 'left': left,
+            'pair_by': ', '.join(cols), 'field': field_name, 'keys': change,
+            'strata': {} if len(sides) == 1 else {s: {} for s in sides}}
+    return out
+
+
+def _key_order(k):
+    """chr2 before chr10: the number in a key, then the key."""
+    m = re.search(r'(\d+)', str(k))
+    return (int(m.group(1)) if m else float('inf'), str(k))
+
+
+def _against_yardstick(y, reference):
+    """The yardstick's answer in the paired line, next to the paired interval, so the interval is not quoted without
+    it: the paired interval is within one map and does not hold the difference between strata."""
+    if not y:
+        return ''
+    verdict = 'yes' if y['larger'] == y['of'] else 'no' if not y['larger'] else 'in part'
+    return (f'; larger than the difference between {y["field"]} at {reference} ({rs.g(y["spread"])}): {verdict}, in '
+            f'{y["larger"]} of {y["of"]} (this interval is within one map and does not hold that difference)')
+
+
+def _paired_text(x, y=None, reference=None):
+    """The paired summary of one contrast; with its yardstick `y`, the yardstick's answer right after the interval."""
+    against = _against_yardstick(y, reference)
+    if x.get('chromosomes') is not None:
+        iv, lo = x['interval'], x['left_out']
+        return (f'paired by chromosome pair ({x["n"]} pairs of {x["chromosomes"]} chromosomes'
+                + (f', the change inside each {x["field"]} first, then averaged' if x['strata'] else '') + '): '
+                f'change {rs.g(x["change"])} '
+                + (f'(95% delete-one-chromosome jackknife {rs.g(iv[0])} to {rs.g(iv[1])}'
+                   if iv else f'(no interval: fewer than {3} chromosomes')
+                + (f'; with one chromosome left out {rs.g(lo[0])} to {rs.g(lo[1])})' if lo else ')') + against
+                + f'; {x["higher"]} pairs higher, {x["lower"]} lower; within-map: the chromosomes of one map, '
+                'not biological replicates')
+    pb, iv = x['pair_by'], x['interval']
+    head = (f'paired by {pb} ({x["n"]} {pb} values'
+            + (f', the change inside each {x["field"]} first, then averaged' if x['strata'] else '') + '): '
+            f'median change {rs.g(x["median"])}, mean {rs.g(x["mean"])} '
+            + (f'(95% over {pb} draws {rs.g(iv[0])} to {rs.g(iv[1])})' if iv else f'(no interval: fewer than 3 {pb} values)')
+            + against + f'; {x["higher"]} higher, {x["lower"]} lower')
+    each = '; '.join(f'{s} median {rs.g(d["median"])} ({d["higher"]} higher, {d["lower"]} lower)'
+                     for s, d in x['strata'].items())
+    within = rs.WITHIN_MAP if pb == 'chrom' else f'within-map: the {pb} values of one map paired, not biological replicates'
+    return head + (f'; in each {x["field"]}: {each}' if each else '') + f'; {within}'
+
+
+def _write_paired(path, paired, cols):
+    lines = ['\t'.join(['contrast', *cols, 'change', 'stratum_changes'])]
+    for contrast, x in paired.items():
+        for k, v in x['keys'].items():
+            per = {s: d['keys'].get(k) for s, d in x['strata'].items() if 'keys' in d}
+            lines.append('\t'.join([contrast, *(k if isinstance(k, tuple) else (str(k),)), rs.g(v),
+                                    json.dumps(per) if per else '']))
+    _atomic_text(path, '\n'.join(lines) + '\n')
 
 
 def _units_text(units, column, col):
@@ -2378,7 +2921,11 @@ def _compare_card(folder, column, design, table, out=None):
     call's problems and choices (as in its result), then every row."""
     lines = [f'# Comparison of {column}' + (f': {out.status}' if out is not None else ''), '',
              'Primary test (the test over the design):',
-             *[f'- {rs.test_row_text(r)}' for r in rs.result_rows(table)], '',
+             *[f'- {rs.test_row_text(r)}' for r in rs.result_rows(table)],
+             *([f'- {c}: {_yardstick_text(y, design["reference"])}' for c, y in out.yardstick.items()]
+               if out is not None else []),
+             *([f'- {c}: {_paired_text(x, out.yardstick.get(c), design["reference"])}' for c, x in out.paired.items()]
+               if out is not None else []), '',
              f'Reference: {design["reference"]}; compared: {", ".join(design["conditions"])}; strata: '
              f'{design["strata_field"] or "none"}; units per condition: '
              + '; '.join(f'{c} {len(u)}' for c, u in design['units'].items()),

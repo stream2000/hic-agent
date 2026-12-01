@@ -11,6 +11,11 @@ variables; nothing else is configured.
   cache:       config file only, default none: a read-only folder of finished heavy job folders (<measure>/<label>-<key>/,
                e.g. harvested from earlier runs); a heavy job that misses in the work folder is copied from it when its
                folder is there, then reused as usual
+  heavy_store: default none (`heavy_store:` in the config file, or HICRUN_HEAVY_STORE): a read-only folder of finished
+               heavy job folders shared across work folders (<measure>/<label>-<key>/, harvested from earlier runs). A
+               heavy job that misses in the work folder, the cache and its earlier folders is answered in place from the
+               store folder of its key (any label): the same input files, parameters, references, image digest and
+               heavy_version. Nothing is written there; a miss computes in the work folder as usual
   plan_only:   default off (`plan_only: true`, or HICRUN_PLAN_ONLY=1): a plan-only session runs no new job. A call is
                checked and keyed as usual; a job already finished (in the work folder or the cache) is reused; when a
                job would have to run, the call is recorded instead (<work>/PLAN-CALLS.jsonl and its run log line), it
@@ -151,6 +156,13 @@ def registry_roots():
 def cache():
     """The read-only heavy-job cache folder (`cache:` in the config file), or None."""
     value = config().get('cache') or ''
+    return Path(value) if value else None
+
+
+def heavy_store():
+    """The read-only heavy-job store shared across work folders (HICRUN_HEAVY_STORE, else `heavy_store:` in the config
+    file), or None."""
+    value = os.environ.get('HICRUN_HEAVY_STORE') or config().get('heavy_store') or ''
     return Path(value) if value else None
 
 

@@ -161,3 +161,18 @@ def test_a_reading_with_no_value_says_why_from_its_row():
     assert rs.reading_line(items[1]).startswith(
         'share (values.tsv): no value: y is not a count: give share_column=<a count column of y>')
     assert rs.flipped_problems(record, items) == []       # an empty reading with its reason is not "none found"
+
+
+def test_a_reason_set_on_some_rows_only_is_not_a_name_of_the_rows():
+    # a why_empty column holds text on the rows without a value and is empty on the others: it told the rows apart
+    # before the sample did and stood in their labels on every reading of the call ('condition=30min deriv_why=no
+    # maximum below 1 Mb #1' where the sample name belonged)
+    record = _record({'column': 'peak'}, also=[{'column': 'shoulder', 'why_empty': 'deriv_why'}])
+    rows = [('b1', 't30', 's1', ''), ('b1', 't30', 's2', ''), ('b2', 't30', 's3', 1.2e5), ('b2', 't60', 's4', 1.1e5)]
+    values = [{'batch': b, 'condition': c, 'sample': n, 'peak': 5e6, 'shoulder': v,
+               'deriv_why': '' if v else 'no maximum below 1 Mb'} for b, c, n, v in rows]
+    main, also = rs.readings(record, values, _jobs())
+    for item in (main, also):
+        line = rs.reading_line(item)
+        assert 'deriv_why' not in line and 'no maximum' not in line and '#1' not in line, line
+        assert 'batch=b1 condition=t30 s1' in line, line
