@@ -1,10 +1,10 @@
 ---
 title: "写一个量（measure）"
 status: current
-source: "assets/AUTHORING.md (git blob 5bf22df305f3)"
+source: "assets/AUTHORING.md (git blob 8933e8340e42)"
 ---
 
-> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob 5bf22df305f3，2026-12-01 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob 8933e8340e42，2026-12-02 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 写一个量（measure）
 
@@ -26,7 +26,7 @@ write_result(job, tables={'<output name>': out / 'x.tsv'}, files={'plot': out / 
   - 分组（group）的量得到 `maps` 或 `tracks`，形式为 `[{label, path, group}]`（group = 该样本的条件），以及按原样给出的字典 `{name: path}`。
   - 描述以 `named files` 开头的输入（例如每个样本都用的信号轨道或 BED 注释），在每个作业里都得到按原样给出的字典 `{name: path}`；在描述里写明这些文件怎么合（各读各的、合并、取共有）。给每样本的量的任何其他字典，是每个样本标签一个文件。描述里写了 `optional` 的输入可以省略。
   - 描述里写了 `by content` 的输入，按内容命名的一份拷贝绑定（`<work>/content/<sha256>`），所以读别的作业写出的文件的作业（一次调用里各图的共用遮盖，交给每张图自己的作业），只要文件内容相同，键就不变，不管是哪次调用写的。
-  - 分组量的结果交给另一个量当输入时，是它第一个声明的输出表；每样本量的结果是每个样本一张表。要把几个同形的输出交给别的量（每个阈值一个位点集）的量，把它们写成这次调用的文件（`write_result(files=...)`，例如 `sites_at/fold<c>.tsv`），并在参数说明里写明该传哪个。
+  - 分组量的结果交给另一个量当输入时，是它第一个声明的输出表；每样本量的结果是每个样本一张表。读给定结果另一张输出表的量，用 `input_tables: {<输入>: <输出表>}` 点名它（e1_concordance 把 compartment_split_half 结果的 `halves` 表当 `halves=` 读）；只有那个文件绑进作业，给定的结果没有这张表时，调用直接拒绝。要把几个同形的输出交给别的量（每个阈值一个位点集）的量，把它们写成这次调用的文件（`write_result(files=...)`，例如 `sites_at/fold<c>.tsv`），并在参数说明里写明该传哪个。
   - 基因组输入可以是 UCSC `.2bit`，或带 `.fai` 的 FASTA；作业原地读这个文件。
 - `facts`：读者要信任这些数字必须知道的事，例如被丢弃的区域、权重、坐标轴的选择或工具版本。`notes`：同样这些事实的短句。它们出现在这次调用的运行日志条目的 “Facts” 下（只有数字和样本名不同时，跨样本合并），也出现在量的结果卡（card）的 “Facts to read” 下。
 - `facts.on_these_data`（一句话或一个列表）：作业在自己的数据上算出的判据，说明哪种读法适合这份数据、或两个读数是否一致（在这里定下一个决策点的事实：一个诊断量、一个份额、一个大小）。调用结果把它印成主读数那一行正下方的 `On these data: ...`。每个作业写成同一种形式，这样各张图只差数字的句子会合成一行，每个数写成它的范围。
@@ -64,7 +64,8 @@ recipe: <file>.py
 image: custardpy-3.6.1            # images.yaml 的一个键
 inputs: {map: ..., <other>: ...}
 references: [gc, arms]            # 配方读取的基因组装配（assembly）表（可选）
-outputs: {<table>: {file: ..., columns: {...}}}
+outputs: {<table>: {file: ..., columns: {...}, id_columns: [...]}}   # id_columns 可选：给一行起名的列（其他文本列是这一行的事实）
+input_tables: {<input>: <output table>}   # 可选：一个输入读给定结果的哪张表（默认第一张）
 summary: {table: <table>, columns: [...]}   # 合并进 values.tsv 的每样本数值（或 null）
 pools: <summary column>           # 可选：每个值平均了多少个窗口（loop、位点）的那一列（见下文「读数」）
 cost: {cores: N, minutes_per_sample_100kb: M}
@@ -138,6 +139,7 @@ methods: [<method note>]          # 可选：这个量所采用的跨量决定�
 - **定不下的**：两种都站得住、正负号可能不同的读数并排给出，配方能写两种时出自同一个作业。`readings:` 点出主读数（领域通常的读法，带出处）和其余的读数，每个写它回答什么问题。是同一件事另一种读法的并排读数叫分叉：写出它差在哪个选择（`differs_by`）；它是某个并排读数而不是主读数的分叉时，再写那个读数的列（`of: <column>`，例如合并的外部计数的近端和远端分段）。没有 `differs_by` 的并排读数测的是别的东西，从不比正负号。读数可以是一张表里部分行的一列（`where: {reading: vs_flanks}`，`'vs *'` 匹配前缀）；分叉和它的基准是同一张表同一列、只是 `where` 不同，或 `change: true` 时，运行时比较正负号；`compare` 对被比较读数的分叉用同一设计各比一次。它取代 `robust` 一行。查询按它结果回答块的段声明（`readings_by_section: {<section>: {main, beside}}`，段名就是回答块里的 `**<section>**` 标签；每个读数用 `step:` 点出存这张表的结果，`values` 是它的逐样本表，成对的列用 `also:`）；它的结果回答块先写主读数、后写并排的。`readings:` 本身是量的形状，运行时打印并校验它。
 - **这次调用自己的计数上的条件**：`problems:`，`when` 写在汇总列上，加上对象 `object`、意味着什么 `means` 和可以怎么办 `action`；`action` 只能指向登记过的参数值、列或调用。除了汇总列，`when` 还能取 `units_per_condition`（这次调用里该行所属条件的单位数），以及拿某个参数和它接受的一个值比（`grouping == own and units_per_condition <= 1`）。`when` 里的阈值要有出处；没有出处就给计数（`> 0`）或不设条件，并在读数的 `answers` 里说明。种类 `kind` 是 `validity`、`left out`、`design` 或 `depends on choice`；最后一种点出数据让一个没有定论的选择变得要紧的地方（量保留文献的默认值），带上让 agent 自己判断的计数，`action` 指向其他取值。声明的 `depends on choice` 要拿两个读数的数字来比：`when` 只取决于某个参数的值（`band == None`）的，是没设的决策，运行时把它写在那个参数的 Choices 一行，不放在 Problems 下；分叉要声明成 `beside` 或 `across` 读数。判断一个问题要看的事实（领先多少、漏掉多少）写进它的 `facts: [<汇总列>]`，和问题一起、带这次调用在问题成立的行上的值打印出来；它们不是读数，不放进 `readings:`，放进去会被当成答案、当成分叉。
 - **查询自己的问题**：只有查询看得到的（把各步的结果互相比，例如一张图的两半），写成 `hic.problem(kind, object, text, means, action, n=, of=, unit=, items=, measure=)`，放进 `hic.QueryResult(..., problems=[...])`，不写成回答里的一句话；它和各步的问题一起印在 Problems 下，在回答之前。
+- **以记录给出的查询**（决策页）：查询不写回答块，而是返回 `hic.QueryResult(..., gates=[...], readings=[...], forks=[...], design=, subject=, columns=, more=, detail=, compared=(reference, condition))`，运行时据此写出 RESULT.md、REPORT.md 和 steps.tsv（核心库的 `docs/interaction-design.md`）。`hic.gate(kind, object, text, means, action, facts=, table=, reads=)` 是硬类别的问题；`reads=[(kind, object, measure)]` 点名它让之变得无关的步骤 `depends on choice` 问题（每个条件样本都失去模式时的轴选择），这些问题不再自开分岔。`hic.reading(label, value, against=, section=, key=, note=, table=)` 是一段表格里的一行。`hic.fork(by, changes, branches, facts=, choose_by=, status=, section=, key=, reads=, chosen=, why=)` 是一个读数按两种以上读法读出：每一支 `(name, value, conclusion)`，结论是方向、符号或先后；各支结论不同时 `status='open'`；结论不同但这次调用的数据选定一支时 `'settled'`（`chosen` 是支名，`why` 是理由和数字）；各支结论相同时 `'agree'`（各支写了不同结论的 agree 分岔被拒绝）。分岔的 `reads` 把它两边都读了的步骤问题从 Problems 里拿走。`compared` 点名问题比较的两个条件：步骤里沿某个选择、没有离散度的先后翻转，只在这两个条件之间、并且不是打平（差不到值的 2 %）时才开分岔；其余翻转是报告里的事实。文字里用 `{F:<key>}` 点名另一个分岔。决策页的段名是 `SECTIONS = (...)`，查询比较的逐样本列是 `METRICS = (...)`，写在查询代码或它加载的共用文件 `queries/_<family>.py` 里（`check_decision_fields.py` 检查 `readings_by_section` 时两处都读）。
 
 `checks/check_decision_fields.py` 检查这些字段指向的列、输入和值都已声明。字段里不写数据集名、题号或已发表的结论。
 

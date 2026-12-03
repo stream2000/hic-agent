@@ -60,7 +60,7 @@ def test_a_table_that_turns_at_one_value_raises_one_fork_with_every_value(tmp_pa
     assert p['means'].startswith('the direction depends on flank')
     assert 'give the value of flank the question asks for' in p['action']
     assert p['fork']['reading'] == 'change across flank' and ('opposite signs', 1, 2, 'values') in p['fork']['kinds']
-    assert 'differs at 200000 (Problems)' in rs.across_line(item)
+    assert 'differs at 200000 (a fork below)' in rs.across_line(item)
 
 
 def test_the_call_value_of_the_parameter_picks_the_reference_rows(tmp_path):
@@ -109,21 +109,20 @@ def _per_sample(tmp_path, by_sample, conditions):
 
 
 def test_a_level_per_sample_is_set_against_by_the_order_of_its_conditions_within_each_group(tmp_path):
-    # trans: KO below WT with the mask each, above with the mask common; cis keeps its order
-    item, (p,) = _per_sample(tmp_path, {
+    # trans: KO below WT with the mask each, above with the mask common; cis keeps its order. Neither side has a spread
+    # (one sample a condition): the turn is a fact of the Result line with both numbers, no problem
+    item, problems = _per_sample(tmp_path, {
         'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0, ('cis', 'each'): 1.05, ('cis', 'common'): 1.06},
         'k': {('trans', 'each'): 9.5, ('trans', 'common'): 10.4, ('cis', 'each'): 0.95, ('cis', 'common'): 0.96}},
         {'w': 'WT', 'k': 'KO'})
-    assert not item['signed'] and item['rank_by'] == 'condition'
+    assert not item['signed'] and item['rank_by'] == 'condition' and problems == []
     line = rs.across_line(item)
     assert 'Order of condition within each group as at mask each: common in 1 of 2 pairs' in line
-    assert 'differs at common (Problems)' in line and 'No value differs' not in line
-    assert ('order turns, no spread', 1, 1, 'values') in p['fork']['kinds']
-    assert 'the order of condition within a group turned where this call gives no spread on either side' in p['text']
-    assert ('The pairs that turn: class=trans: condition=KO below condition=WT at each (main) (9.5, 9.9), '
-            'above at common (10.4, 10)') in p['text']
-    assert 'cis' not in p['text'].split('The pairs that turn:')[1]
-    assert 'the order of condition depends on mask where this call gives no spread' in p['means']
+    assert '(a fork below)' not in line and 'No value differs' not in line
+    assert ('turns at common of 1 values against mask each where this call gives no spread on either side: the order '
+            'of condition: class=trans: condition=KO below condition=WT at each (main) (9.5, 9.9), above at common '
+            '(10.4, 10)') in line, line
+    assert 'cis' not in line.split('the order of condition:')[1]
 
 
 def test_a_level_per_sample_whose_order_holds_says_presence_or_order(tmp_path):
@@ -261,7 +260,8 @@ def test_compare_runs_the_design_at_every_value_and_says_a_turn(tmp_path, monkey
     (line,) = [x for x in values.text.splitlines() if x.startswith('Across: ')]
     # the measure orders the conditions within each value (no spread); compare reads the effect with its interval
     assert 'Order of condition within each group as at corner_fraction 0.2: 0.1 in 1 of 1 pairs; 0.4 in 0 of 1 pairs' in line
-    assert 'differs at 0.4 (Problems)' in line
+    assert ('turns at 0.4 of 2 values against corner_fraction 0.2 where this call gives no spread on either side'
+            in line) and '(a fork below)' not in line, line
     _fake_compare_job(tmp_path, monkeypatch, ci={'A': (0.5, 1.5)})
     out = api.compare(values, ds, reference='wt')
     (p,) = [x for x in out.problems if x['kind'] == 'depends on choice']
@@ -293,7 +293,7 @@ def test_compare_across_other_sign_without_a_fork_is_not_called_the_same_sign(tm
     out = api.compare(values, ds, reference='wt')
     assert not [x for x in out.problems if x['kind'] == 'depends on choice']
     (line,) = [x for x in out.text.splitlines() if x.startswith('  across corner_fraction')]
-    assert line.endswith('0.4 effect -1; the other sign at 0.4, not in Problems: neither effect is set apart from 0 '
+    assert line.endswith('0.4 effect -1; the other sign at 0.4, no fork: neither effect is set apart from 0 '
                          "by this call's spread")
     assert 'same sign' not in line
 
@@ -366,25 +366,26 @@ def test_a_cell_its_row_says_cannot_be_read_is_no_fork_and_the_line_counts_rows_
 
 def test_two_samples_a_condition_turn_by_their_means(tmp_path):
     level = lambda t_each, t_common: {('trans', 'each'): t_each, ('trans', 'common'): t_common}
-    _, (p,) = _per_sample(tmp_path, {'w1': level(9.9, 10.0), 'w2': level(9.7, 10.0),
-                                     'k1': level(9.5, 10.4), 'k2': level(9.3, 10.2)},
-                          {'w1': 'WT', 'w2': 'WT', 'k1': 'KO', 'k2': 'KO'})
-    assert 'condition=KO below condition=WT at each (main) (9.4, 9.8), above at common (10.3, 10)' in p['text']
-    assert '(a condition of several samples: their mean)' in p['text']
+    item, problems = _per_sample(tmp_path, {'w1': level(9.9, 10.0), 'w2': level(9.7, 10.0),
+                                            'k1': level(9.5, 10.4), 'k2': level(9.3, 10.2)},
+                                 {'w1': 'WT', 'w2': 'WT', 'k1': 'KO', 'k2': 'KO'})
+    line = rs.across_line(item)
+    assert not problems and 'condition=KO below condition=WT at each (main) (9.4, 9.8), above at common (10.3, 10)' in line
+    assert '(a condition of several samples: their mean)' in line
 
 
 def test_one_sample_against_two_turns_by_the_mean(tmp_path):
     level = lambda t_each, t_common: {('trans', 'each'): t_each, ('trans', 'common'): t_common}
-    _, (p,) = _per_sample(tmp_path, {'w': level(9.9, 10.0), 'k1': level(9.5, 10.4), 'k2': level(9.3, 10.2)},
-                          {'w': 'WT', 'k1': 'KO', 'k2': 'KO'})
-    assert 'condition=KO below condition=WT at each (main) (9.4, 9.9)' in p['text']
+    item, problems = _per_sample(tmp_path, {'w': level(9.9, 10.0), 'k1': level(9.5, 10.4), 'k2': level(9.3, 10.2)},
+                                 {'w': 'WT', 'k1': 'KO', 'k2': 'KO'})
+    assert not problems and 'condition=KO below condition=WT at each (main) (9.4, 9.9)' in rs.across_line(item)
 
 
 def test_ranks_false_declares_the_values_scales_and_sets_no_order_against(tmp_path):
     item, problems = _per_sample(tmp_path, {
         'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0},
         'k': {('trans', 'each'): 9.5, ('trans', 'common'): 10.4}}, {'w': 'WT', 'k': 'KO'})
-    assert problems                                    # the default: the turned order is a choice to report both ways
+    assert not problems and 'turns at common' in rs.across_line(item)   # the default: the turned order, said both ways
     record_rows = {'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0},
                    'k': {('trans', 'each'): 9.5, ('trans', 'common'): 10.4}}
     record = {'name': 'm', 'per': 'sample', 'summary': {'table': 'summary', 'columns': ['oe']},
@@ -401,3 +402,18 @@ def test_ranks_false_declares_the_values_scales_and_sets_no_order_against(tmp_pa
     item = next(i for i in items if i['role'] == 'across')
     assert not rs.across_problems(record, items) and not item['ranked']
     assert 'no order of conditions was set against (the values are other scales, not choices)' in rs.across_line(item)
+
+
+def test_a_query_gives_a_steps_turns_without_spread_as_one_fact_line(tmp_path):
+    # a step reading whose order turns only where neither side has a spread is no problem of the step, so the query
+    # that runs it says it in its Result: one line per measure and reading, the first step's numbers, the others named
+    item, problems = _per_sample(tmp_path, {
+        'w': {('trans', 'each'): 9.9, ('trans', 'common'): 10.0},
+        'k': {('trans', 'each'): 9.5, ('trans', 'common'): 10.4}}, {'w': 'WT', 'k': 'KO'})
+    assert not problems
+    lines = rs.turn_lines([('own', 'm', [item]), ('pooled', 'm', [item]), ('other', 'n', [])])
+    assert lines[0].startswith('**turns without spread**') and len(lines) == 2, lines
+    assert lines[1].startswith(f'- {item["name"]} (m, step own; step pooled turns too; {item["file"]}): turns at '
+                               'common of 1 values against mask each'), lines
+    assert 'condition=KO below condition=WT at each (main) (9.5, 9.9), above at common (10.4, 10)' in lines[1]
+    assert rs.turn_lines([('own', 'm', [])]) == []

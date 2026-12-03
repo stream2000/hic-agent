@@ -1,7 +1,7 @@
 ---
 title: Interaction design
 status: current
-source: "src/hicrun (USAGE.md, result.py, runlog.py, api.py, describe.py, cli.py); the runs counted in section 8"
+source: "src/hicrun (USAGE.md, page.py, result.py, runlog.py, api.py, describe.py, cli.py); the runs counted in section 8"
 ---
 
 # Interaction design
@@ -68,7 +68,9 @@ own discussion; the Chinese name of each is in the Chinese mirror, [zh/interacti
 | Before a call | `hic describe <name> --detail`, for a query, a measure or a method note: the definition page without the brief entry | asset definition page |
 | After a call | `RESULT.md` in the call's folder, printed whole when the agent's call ends | call result |
 | After a call | `<work>/RUNLOG.md`, one line per call the agent made | run log |
-| Inside a query's call result | The query's readings per section, in the Result section (headed "For your answer" in REPORT.md) | result answer block |
+| Inside a call result | Gates, readings and forks as records: Problems holds the gates, Result a table per section with its forks (5.5) | decision page |
+| Inside a call result | A reading read two or more ways, each branch with its numbers and conclusion: open (F1..Fk), settled or agree | fork |
+| Inside a query's call result | The query's readings per section as Markdown, in the Result section (headed "For your answer" in REPORT.md), for a query not given as records | result answer block |
 | Taking numbers | `values.tsv`, one row per sample | per-sample values table |
 | Taking numbers | `comparison.tsv`, one row per test | comparison table |
 | Record for people | A measure's `CARD.md` | measure card |
@@ -205,16 +207,19 @@ Each part below gives its responsibility, what it holds, what it leaves to other
   used and how its numbers are read, and where the answer is.
 - **Where:** `RESULT.md` in the call's folder, written for every call. The agent's own call prints it whole on
   stdout when it ends (Python calls too). The run log, `<work>/RUNLOG.md`, gets one line per call under a file lock:
-  `<n>. <HH:MM:SS> <kind> <name>[ (label <label>)]: <status>[ (<problems>)] — <its RESULT.md>`. After `<k> problems`
-  the line names each problem as `<kind>: <object> <n>/<of> <unit>`, one carried from an input marked `from call <n>`
+  `<n>. <HH:MM:SS> <kind> <name>[ (label <label>)]: <status>[ (<problems>; <open forks>)] — <its RESULT.md>`. After
+  the counts the line names each problem as `<kind>: <object> <n>/<of> <unit>`, one carried from an input marked `from call <n>`
   (the run log line of the call whose result holds it in full) or `from input <name>`, in the order RESULT.md lists
-  them, cut at about 240 characters with `+N more` (the cut keeps the problems RESULT.md puts first). `runlog.entries()` gives `status` and `problems` apart; an older line without the list still parses.
+  them, cut at about 240 characters with `+N more` (the cut keeps the problems RESULT.md puts first), then the open
+  forks as `open forks: F1 <by>, F2 <by>` (cut at 160 characters). `runlog.entries()` gives `status` and `problems`
+  apart; an older line without the list still parses.
   Why: the agents of the first decision-point runs chained calls in Python scripts, sent stdout to logs and read the
   results with `tail` and the run log (one run read the run log 79 times and opened 5 of 98 result files, another 95
   times and 1 of 52); a line that said only "1 problem" told them nothing, and `tail` cut off the Problems at
   the top of every result but the last.
 - **Form**, the same for the three kinds, usually 15–40 lines:
-  1. **heading** `# <kind> <name>[ (label <label>)]: <status>`, the status being `ok`, `<k> problem(s)` or
+  1. **heading** `# <kind> <name>[ (label <label>)]: <status>`, the status being `ok`, `<g> problem(s), <f> open
+     fork(s)` (both counts whenever either is not 0, so a call with an open fork and no problem never reads `ok`) or
      `failed`; a second line with the samples, the read layer and the folder;
   2. **Problems**, left out when there are none: one item each, as
      `<Kind> (<object>, <n> of <of> <unit>: <first items>). <what happened> <what it means>`, then `-> <what to do>`,
@@ -223,8 +228,8 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      <name>: the same problem, written in full there (run log line <n>, <its RESULT.md>)`: the full text stays in the
      result of the call that found it (one run printed the same 900-character axis problem in 22 results). It is
      written in full when this call also found it or its counts changed here. A query writes its steps' problems in
-     full, as before. The kinds, in order: failed jobs, left out, balance, resolution, depth, validity, depends on
-     choice, design;
+     full, as before. Problems hold the hard kinds only (the gates), in order: failed jobs, left out, balance,
+     resolution, depth, validity, design. A `depends on choice` is an open fork under the Result (5.5);
   3. **Choices**: each key decision with its value and how it was made: the agent's change (with the default), a
      default hicrun resolved, what an `auto` rule picked (in how many of how many), a parameter marked `decision:`
      at its default (a measure's or a query's), whether a measure that follows depth was redone at equal depth (a measure not marked as
@@ -265,12 +270,15 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      within each group of rows: the line says `Order of condition within each group as at <choice> <value>: <value>
      in <k> of <K> pairs`, and an order that turns where neither side has a spread is a kind of its own, `order turns,
      no spread`, in one `depends on choice` that lists the turned pairs compactly (eight at most, each with its two
-     values; the mean where a condition has several samples). An across reading that declares `ranks: false` (its
+     values; the mean where a condition has several samples). A turn of sign or order only where the call gives no
+     spread on either side is no `depends on choice`: the Across line says it with every turned row's numbers (`turns
+     at <value> ... where this call gives no spread on either side`), a fact, not a fork; in a query given as records
+     it is a fork only between the compared conditions and beyond a tie (5.5). An across reading that declares `ranks: false` (its
      values are other scales or subsets, such as distance ranges, not choices) sets no order of conditions against;
      its line says so, and compare sets the effect at each value against the main one. In a comparison each contrast
      gets one line of its effect at each value (`across <choice> (<file>): <value> effect <e>; ...`), which ends with
-     the values that turn the contrast (`differs at ...`, in Problems), then the values whose effect has the other
-     sign while neither effect is set apart from 0 by the call's spread (`the other sign at ..., not in Problems`), and
+     the values that turn the contrast (`differs at ... (a fork below)`), then the values whose effect has the other
+     sign while neither effect is set apart from 0 by the call's spread (`the other sign at ..., no fork`), and
      says `same sign as at <value> at every value` only when neither list has a value; with two or more contrasts
      one line names the contrast of largest |effect| at each value (a fact: compare has no test of one contrast
      against another).
@@ -288,7 +296,8 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      of `comparison.tsv` (`strata_difference_at_reference`, `strata_larger`, `paired_*`), since scripts read that
      table and not the printed result. Where samples carry registered batches, rows of a reading that ranks are ordered
      within a batch only, and the main reading's Result line says how many pairs in no common batch were not
-     ordered. A query gives its result answer block (5.5);
+     ordered. Then the forks (5.5): the open ones numbered F1..Fk with the fork action once, a settled section and
+     an agree section. A query gives its decision page or its result answer block (5.5);
   5. **Files**: one line per file, what it holds.
 - **Problems are structure where they are found.** hicrun makes each one where it learns of it (a failed job, a
   conversion that left a map out, balancing recovered or not converged, a read layer finer than a map's resolution,
@@ -380,9 +389,9 @@ Each part below gives its responsibility, what it holds, what it leaves to other
   call read. A result object carries its run log line; a path is matched to the job or result folder of a measure in
   the run log. An input made inside this call or a query has no line.
 - **Counts set against each other need the same least evidence.** A query's counts of one thing under two choices
-  have a direction only where its own test sets them apart from equal: compartment_comparison counts the switches
-  A->B against B->A under each axis with a two-sided exact binomial test at 0.05 (no parameter of the query sets an
-  alpha). Two axes with no direction raise no flip; one with a direction beside one without is written as such
+  have a direction only where its own test sets them apart from equal: the compartment queries give a switch
+  direction only where chromosome draws of the switched bins set A->B and B->A apart from equal (the exact binomial
+  of the two counts is a description; no parameter of the query sets an alpha). Two axes with no direction raise no flip; one with a direction beside one without is written as such
   (one run carried "depends on the axis" from 1/0 against 0/1 into the answer). This replaces the special case of
   0/0.
 - **A validity problem's `->` names the number to report.** A method note's `flag_report:` names the columns that
@@ -403,7 +412,58 @@ Each part below gives its responsibility, what it holds, what it leaves to other
   needs is kept on the result object (`result.problems`, `.choices`, `.readings`), never in the job parameters, so
   no job key changes.
 
-### 5.5 Result answer block
+### 5.5 Decision page: gates, readings and forks
+
+- **Responsibility:** what a call found, as keyed records, so that each qualifier stands on the line of the number it
+  qualifies, a choice that moves the conclusion is apart from a problem that stops the reading, and one fact is
+  written once.
+- **The records** (`hicrun.page`, `hic.gate`, `hic.reading`, `hic.fork`):
+  - **gate**: a problem of a hard kind (failed jobs, left out, balance, resolution, depth, validity, design): whether
+    a reading can be used as it is or the call is to be run again. Problems hold gates only, two lines each,
+    self-contained. `reads=[(kind, object, measure)]` names step `depends on choice` problems the gate makes moot
+    (the A/B axis choice where every condition sample lost the pattern): the report gives them under the gate, and
+    they open no fork;
+  - **reading**: one row of a section's table: a label of about eight words, its value with the numbers it rests on,
+    and the test against the samples' own variation where the call has one;
+  - **fork**: a reading read two or more ways, each branch with its numbers and its conclusion (a direction, a sign,
+    an order). `open` when the branches reach other conclusions: numbered F1..Fk in page order, under the readings it
+    splits. `settled` when they do but this call's data choose one: `chosen` names the branch and `why` the reason
+    with its numbers (the other A/B axis sets orthogonal vectors against each other in every map), one line of the
+    settled section with the other branch's numbers kept. `agree` when every branch reaches the same conclusion: one
+    line of the agree section; an agree fork whose branches name different conclusions is refused when it is built.
+    A fork's `reads` takes the step problems it reads both ways (`depends on choice` or `design` only) out of
+    Problems; a validity problem or a fact of the maps always reaches Problems.
+- **One model for measures, comparisons and queries.** A measure's or a comparison's Problems hold its gates only;
+  each `depends on choice` it finds (a beside or across reading set against the main one, a declared fork) is an open
+  fork under its Result lines; a beside reading with the same sign on every paired row is one agree line; a fork
+  carried from an input is one line pointing to the call that wrote it in full. A query given as records
+  (`QueryResult(gates=, readings=, forks=, design=, subject=, columns=, more=, detail=, compared=)`) gets the
+  decision page: each step problem goes to the fork or gate that reads it, a `depends on choice` nothing reads becomes
+  a fork of its own, every other step problem a gate. A query given as an answer block keeps it (below), with its
+  steps' `depends on choice` problems as open forks under the block.
+- **A turn with no spread.** A step reading read along the values of a choice whose sign or order turns only where
+  the call gives no spread on either side is a fork only between the two conditions the question compares
+  (`compared=(reference, condition)`) and only beyond a tie: the two values on each side differ by 2 % or more of the
+  larger (`TIE_SHARE`; split halves of one map differ by several percent). The other turns (a tie, a condition the
+  question does not compare) are facts in REPORT.md, "Turns along a choice with no spread (facts, not forks)".
+- **Three renderings of the same records**, with no other text, so they never disagree:
+  - L0, `RESULT.md`, printed whole: the heading with both counts (`(F1-Fk in Result)`), Problems (gates), Choices in
+    one line, Result (the design line, a table per section with its open forks under it, the fork action once, the
+    settled and agree sections) and one line of More;
+  - L1, `REPORT.md`: every record in full (notes, the step problems each fork or gate reads, each gate's steps), the
+    steps and their result files, then the query's own detail (every listed value, every table);
+  - L2, `values.tsv`, the steps' tables and `steps.tsv` (one row per step: measure, status, problems, result file).
+- **The run's view.** The run log line counts both and names the open forks after the problems (5.4).
+  `PROBLEMS.md` gives the run's problems in its four sections and then "Open forks of this run": each open fork once
+  per call name, with every call's branches and numbers.
+- **Scripts** read the records: `.gates`, `.readings`, `.forks` (dicts; a fork's `id` is F1..Fk, or `settled`,
+  `agree`). A record's text names a fork as `{F:<key>}`, and the page writes its number.
+- **Why:** a `depends on choice` listed among the Problems read as a defect to fix, and a choice that moves the
+  conclusion stood far from the number it moves. With the gates apart and each fork under the readings it splits,
+  the two counts of the status line say whether the call can be used and how many choices are still the agent's.
+  Writing the page from records keeps the three renderings and the run log in step.
+
+**The result answer block** (queries not given as records: `boundary_comparison`, `subcompartment_profile`):
 
 - **Responsibility:** for a query, the reading of each part it ran, with what qualifies it, so that the
   qualifiers sit beside the numbers they qualify.
@@ -419,8 +479,8 @@ Each part below gives its responsibility, what it holds, what it leaves to other
   diffHic guide).
 - **It states readings; it does not give instructions.** Telling the agent what to write was tried and withdrawn
   (decision 6 in section 7).
-- **Written by** the query code (`boundary_comparison`, `compartment_comparison` and `subcompartment_profile` so
-  far). It is the Result section of the query's call result, and the top of its query report.
+- **Written by** the query code (`boundary_comparison` and `subcompartment_profile`; the compartment queries give a
+  decision page). It is the Result section of the query's call result, and the top of its query report.
 - **Why:** in one run the agent read the caveat "the ranking depends on the caller" about ten lines below the counts
   it qualifies, and dropped it from the answer. In another the compartment part named no reading, so the agent chose
   its own framing. With the qualifier on the line of its number, the next run of the first question carried the DI-HMM ranking reversal and the
@@ -583,8 +643,9 @@ What holds:
 - **The entry never reaches a job key.** `runlog.write` runs after the ledger record, and its inputs are on
   the result object, not on the parameters.
 - **The answer blocks apply registered readings.** `boundary_comparison` checks sign only, and its one cut is
-  `object_change`'s registered `fdr`. `compartment_comparison` leads with the per-chromosome E1 correlation, which the
-  query already showed, and follows `e1_concordance`'s `robust:` field for switching.
+  `object_change`'s registered `fdr`. The compartment queries' decision pages lead with the readings their measures
+  register (`readings_by_section`): the retention of each starting class for switching, the saddle strength for
+  segregation.
 - **Retired words.**
   - Removed from the usage guide, the CLI help, `MEASURE-DESIGN.md` and the `data.py` docstring.
   - Left in a few recipe notes (`decay_curve.py`, `site_pairs.py`, `gene_classes.py`), since editing a recipe changes
@@ -637,8 +698,8 @@ result meets.
 
 | Output | What it holds | Where the agent meets it |
 |---|---|---|
-| call result (`RESULT.md`) | heading with the status; Problems; Choices; Result (main and beside readings, a comparison's primary rows, a query's answer block); Files | on stdout when its own call ends; in the call's folder |
-| run log line | number, time, kind, name, label, status with each problem's kind and object (carried ones marked `from call <n>`), the path of the call result | `<work>/RUNLOG.md`, one line per call: the list of the calls that ended |
+| call result (`RESULT.md`) | heading with the status (problems and open forks counted apart); Problems (gates); Choices; Result (main and beside readings, a comparison's primary rows, a query's decision page or answer block; the open forks F1..Fk, settled and agree lines); Files | on stdout when its own call ends; in the call's folder |
+| run log line | number, time, kind, name, label, status with each problem's kind and object (carried ones marked `from call <n>`) and the open forks (`open forks: F1 <by>, ...`), the path of the call result | `<work>/RUNLOG.md`, one line per call: the list of the calls that ended |
 | tables | the numbers | read by the agent's own scripts |
 | query report, measure card | everything, for people | not needed for any step |
 
@@ -706,7 +767,7 @@ what it means and `->` the action (rule 4); a call blocks until it ends (rule 5)
 |---|---|---|
 | what an asset answers, how to set it, how to read it, its biases | the asset definition page: the measure's or query's YAML (`says`, `read_first`, `readings`, `parameters` with `decision:` and `auto:`, `limits`), or a method note | the call result, the card, the task prompt |
 | something this call found about its own data | the call result: a problem made where it is found (`hicrun.result.problem`), a `problems:` check in the measure's YAML, or a rule's choice the recipe reports (`facts.choices`) | the definition page |
-| the main reading of a part a query runs, with its qualifiers | the query's result answer block, taken from registered readings | the measure's YAML (measures stay general) |
+| the main reading of a part a query runs, with its qualifiers | the query's decision page (or result answer block), taken from registered readings | the measure's YAML (measures stay general) |
 | a number | a column of the per-sample values table or the comparison table | text |
 | how to work with the library as a whole | the hicrun usage guide (the prompt follows it) | the task prompt by hand |
 

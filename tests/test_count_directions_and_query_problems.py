@@ -122,7 +122,7 @@ def test_a_query_gives_its_own_problem_before_its_answer(tmp_path, monkeypatch):
                  "                      items=['ko vs wt'], measure='q')\n"
                  "    return hic.QueryResult('q', folder, {'e1': e1}, answer='Part one.', problems=[own])\n")
     (p,) = [x for x in out.problems if x['object'] == 'switching on one map a side']
-    assert p['from'] == [] and out.status == '1 problem'
+    assert p['from'] == [] and out.status == '1 problem, 0 open forks'
     problems = out.text.split('## Problems\n', 1)[1].split('## ', 1)[0]
     assert '1. Validity (switching on one map a side, 1 of 1 contrasts: ko vs wt). Halves disagree on 30% of bins.' \
         in problems and '   -> read noise_floor' in problems and 'From step' not in problems

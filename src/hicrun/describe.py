@@ -78,8 +78,11 @@ def output_lines(record):
         out.append(f'  {table} ({spec.get("file", table)})')
         for col, text in (spec.get('columns') or {}).items():
             out.append(_para(f'{col}: {text}', '      '))
+        if spec.get('id_columns'):
+            out.append(_para(f'rows named by: {", ".join(spec["id_columns"])} (other text columns are facts of a row)',
+                             '      '))
         for k, v in spec.items():
-            if k not in ('file', 'columns'):
+            if k not in ('file', 'columns', 'id_columns'):
                 out.append(_para(f'{k}: {v}', '      '))
     return out
 

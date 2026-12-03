@@ -40,8 +40,8 @@ def test_a_carried_problem_is_one_line_pointing_to_the_input_and_the_run_log_nam
         f'full there (run log line 1, {e1.result_path}).']
     assert 'axis=gc' not in s.text and 'axis=gc' in e1.text          # the full text stays in the input's file
     lines = runlog.entries()
-    assert lines[0]['status'] == '1 problem' and lines[0]['problems'] == 'left out: arms 4/4 samples'
-    assert lines[1]['status'] == '1 problem' and lines[1]['problems'] == 'left out: arms 4/4 samples, from call 1'
+    assert lines[0]['status'] == '1 problem, 0 open forks' and lines[0]['problems'] == 'left out: arms 4/4 samples'
+    assert lines[1]['status'] == '1 problem, 0 open forks' and lines[1]['problems'] == 'left out: arms 4/4 samples, from call 1'
     assert lines[1]['result'] == str(s.result_path)
     # a call on that call's result points to the same file, where the problem is in full
     t = hicrun.measure('down', ds, track=s, label='again')

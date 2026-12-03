@@ -84,8 +84,8 @@ def test_depth_not_redone_is_a_problem_with_its_action(tmp_path, monkeypatch, ca
     ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 50})
     result = api.measure('calls', ds, samples=['a', 'b'], depth_draws=0)
     depth = [p for p in result.problems if p['kind'] == 'depth']
-    assert len(depth) == 1 and 'depth_draws=1' in depth[0]['action'] and result.status == '1 problem'
-    assert runlog.entries()[0]['status'] == '1 problem'
+    assert len(depth) == 1 and 'depth_draws=1' in depth[0]['action'] and result.status == '1 problem, 0 open forks'
+    assert runlog.entries()[0]['status'] == '1 problem, 0 open forks'
 
 
 def test_a_method_flag_is_a_validity_problem(tmp_path):

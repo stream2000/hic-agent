@@ -1,10 +1,10 @@
 ---
 title: "交互设计"
 status: current
-source: "docs/interaction-design.md (git blob 60ff41e227a5)"
+source: "docs/interaction-design.md (git blob 7c8073368fa1)"
 ---
 
-> 中文镜像，以英文原文 `docs/interaction-design.md` 为准（git blob 60ff41e227a5，2026-12-01 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/interaction-design.md` 为准（git blob 7c8073368fa1，2026-12-02 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 交互设计
 
@@ -56,7 +56,9 @@ source: "docs/interaction-design.md (git blob 60ff41e227a5)"
 | 调用之前 | `hic describe <name> --detail`，对查询、量或方法说明：定义页去掉简表那部分 | asset definition page | 资产定义页 |
 | 调用之后 | 调用文件夹里的 `RESULT.md`，agent 自己的调用结束时整份打印 | call result | 调用结果 |
 | 调用之后 | `<work>/RUNLOG.md`，agent 发出的每次调用一行 | run log | 运行日志 |
-| 查询的调用结果里 | 查询每一段的读数，在 Result 一节里（REPORT.md 里标题为 “For your answer”） | result answer block | 结果回答块 |
+| 调用结果里 | 以记录给出的门槛、读数和分岔：Problems 放门槛，Result 每段一张表、分岔挂在表下（5.5） | decision page | 决策页 |
+| 调用结果里 | 一个读数按两种以上读法读出，每一支带数字和结论：open（F1..Fk）、settled 或 agree | fork | 分岔 |
+| 查询的调用结果里 | 没有以记录给出的查询，每一段的读数写成 Markdown，在 Result 一节里（REPORT.md 里标题为 “For your answer”） | result answer block | 结果回答块 |
 | 取数字 | `values.tsv`，每个样本一行 | per-sample values table | 逐样本数值表 |
 | 取数字 | `comparison.tsv`，每个检验一行 | comparison table | 比较检验表 |
 | 给人的记录 | 一个量的 `CARD.md` | measure card | 量结果卡 |
@@ -147,12 +149,12 @@ source: "docs/interaction-design.md (git blob 60ff41e227a5)"
 ### 5.4 调用结果和运行日志
 
 - **职责：**对 agent 发出的每次调用，给出这次调用发现的、决定它的结果能不能用以及它的数字怎么读的东西，以及答案在哪里。
-- **在哪里：**调用文件夹里的 `RESULT.md`，每次调用都写。agent 自己的调用结束时把它整份打到 stdout（Python 调用也一样）。运行日志 `<work>/RUNLOG.md` 在文件锁下每次调用记一行：`<n>. <HH:MM:SS> <kind> <name>[ (label <label>)]: <status>[ (<problems>)] — <它的 RESULT.md>`。`<k> problems` 后面逐条写问题的类别和对象，形如 `<kind>: <object> <n>/<of> <unit>`；从输入带来的标 `from call <n>`（全文所在那次调用在运行日志里的行号）或 `from input <名字>`；顺序和 RESULT.md 里一样，超过约 240 个字符截断，写 `+N more`（截断时留下 RESULT.md 排在前面的问题）。`runlog.entries()` 把 `status` 和 `problems` 分开给；没有问题清单的旧行照样能解析。为什么：第一轮决策点真跑的 agent 用 Python 脚本串调用，stdout 写进日志，靠 `tail` 和运行日志看结果（一次运行读运行日志 79 次、98 份结果只打开 5 份；另一次 95 次、52 份打开 1 份）；只写 “1 problem” 的一行什么也没告诉它，`tail` 又把每份结果最前面的 Problems 截掉了，只剩最后一份。
+- **在哪里：**调用文件夹里的 `RESULT.md`，每次调用都写。agent 自己的调用结束时把它整份打到 stdout（Python 调用也一样）。运行日志 `<work>/RUNLOG.md` 在文件锁下每次调用记一行：`<n>. <HH:MM:SS> <kind> <name>[ (label <label>)]: <status>[ (<problems>; <open forks>)] — <它的 RESULT.md>`。两个计数后面逐条写问题的类别和对象，形如 `<kind>: <object> <n>/<of> <unit>`；从输入带来的标 `from call <n>`（全文所在那次调用在运行日志里的行号）或 `from input <名字>`；顺序和 RESULT.md 里一样，超过约 240 个字符截断，写 `+N more`（截断时留下 RESULT.md 排在前面的问题），然后写未决分岔 `open forks: F1 <by>, F2 <by>`（超过 160 个字符截断）。`runlog.entries()` 把 `status` 和 `problems` 分开给；没有问题清单的旧行照样能解析。为什么：第一轮决策点真跑的 agent 用 Python 脚本串调用，stdout 写进日志，靠 `tail` 和运行日志看结果（一次运行读运行日志 79 次、98 份结果只打开 5 份；另一次 95 次、52 份打开 1 份）；只写 “1 problem” 的一行什么也没告诉它，`tail` 又把每份结果最前面的 Problems 截掉了，只剩最后一份。
 - **格式**，三类调用相同，一般 15–40 行：
-  1. **标题行** `# <kind> <name>[ (label <label>)]: <status>`，状态是 `ok`、`<k> problem(s)` 或 `failed`；第二行写样本、读取的层和文件夹；
-  2. **Problems（问题）**，没有就不出：每条一项，形如 `<类别> (<对象>, <n> of <of> <单位>: <前几个>). <发生了什么> <意味着什么>`，然后是 `-> <可以怎么办>`，只能指向登记过的参数值、列或调用；从上游带来的再加 `From <步骤或输入>`。从输入结果带来的问题只写一行：`<类别> (<对象>, <数量>: <前几个>). From input <名字>: the same problem, written in full there (run log line <n>, <它的 RESULT.md>)`，全文只留在发现它的那次调用的结果里（有一次运行同一条约 900 字的轴问题印了 22 份）。这次调用自己也发现了、或者这里的数量变了，才照写全文。查询把各步的问题合起来时照旧写全文。类别按顺序：failed jobs、left out、balance、resolution、depth、validity、depends on choice、design；
+  1. **标题行** `# <kind> <name>[ (label <label>)]: <status>`，状态是 `ok`、`<g> problem(s), <f> open fork(s)`（只要有一个数不是 0 就两个都写，所以没有问题但有未决分岔的调用不会显示 `ok`）或 `failed`；第二行写样本、读取的层和文件夹；
+  2. **Problems（问题）**，没有就不出：每条一项，形如 `<类别> (<对象>, <n> of <of> <单位>: <前几个>). <发生了什么> <意味着什么>`，然后是 `-> <可以怎么办>`，只能指向登记过的参数值、列或调用；从上游带来的再加 `From <步骤或输入>`。从输入结果带来的问题只写一行：`<类别> (<对象>, <数量>: <前几个>). From input <名字>: the same problem, written in full there (run log line <n>, <它的 RESULT.md>)`，全文只留在发现它的那次调用的结果里（有一次运行同一条约 900 字的轴问题印了 22 份）。这次调用自己也发现了、或者这里的数量变了，才照写全文。查询把各步的问题合起来时照旧写全文。Problems 只放硬类别（门槛），按顺序：failed jobs、left out、balance、resolution、depth、validity、design。`depends on choice` 是 Result 下的未决分岔（5.5）；
   3. **Choices（选择）**：每个关键决定写值和怎么来的：agent 的改动（连同默认值）、hicrun 解析出的默认值、`auto` 规则选了什么（几个里有几个）、标了 `decision:` 的参数取默认值（量的或查询的）、跟着深度变的量是否在等深度下重做（没标跟着深度变的量不提深度：库里已经定了）。量的 `depth_sensitive` 写了 `draws: 0` 和 `why_off` 时，库已经定了深度不改它的期望值：图的深度不同只给一行选择 `depth_draws = 0 (default): not redone at equal depth although the maps differ in depth (<比值>), because <why_off>; depth_draws=1 redoes it`，不报深度问题（loop_strength 的深度问题以前一边说期望值不随深度变，一边说差别可能来自深度）。没设的决策（声明的 `depends on choice`，条件只取决于某个参数的值，例如没设的距离段）写在那个参数的一行，不放在 Problems 下：它是一个要选的值，不是两个读法不同的读数。作业用不上的参数（它要读的列不在输入里）在它那一行末尾写 `; not read: <原因>`；
-  4. **Result（结果）**：主读数和每个并排读数，带这次的数字，以及并排读数和主读数是否同号。紧接在 Main 一行下面，`On these data: ...` 给出作业在自己的数据上算出的：哪种读法适合这些数据，或两个读数是否一致（配方的 `on_these_data` 事实）；各张图之间只差数字的句子合成一行，每个数写成它的范围，别处也不同的句子写出它的图。它只印一次，印在主读数下，不在 also 读数下再印。声明了它的区间要和哪个值分开的读数（观测/期望比写 `neutral: 1`）按 `apart from 1` 计数，两个这样的读数之间的分叉按各自落在 1 的哪一侧来读。这次没有值的并排读数不印（三次运行印过空的读数：`class_a=A-to-B ,`、`no value in this call`）；主读数照印，没有值时写明原因（`the jobs failed`、它的表里没有哪一行有它，或者对只在部分调用下才算的读数，印它声明的 `absent` 文字而不印它的 answers：什么时候算、要给什么）。用模式给出的行（`vs *`）写成实际匹配到的值（`rows reading=vs activity_matched`）。比较给出设计一行和每个对比的主检验行（检验、n 及其数的是什么、效应、p、这个设计能给的最小 p、q），和被比较读数由分叉连在一起的每个读数（`differs_by`、`of`：它的基准、基准的其他分叉、它自己的分叉和分叉的分叉）用同一设计各比一次，每个写出一路上差在哪几个选择、效应是否同号。没有 `differs_by` 的并排读数测的是别的东西，不比较（有一次运行把区域的外部接触放在内部接触旁边比，给出了四条 “depends on choice”，其实是另一个问题）；结果里也不再列它们的名字（十次运行里，列名的那一行从没让 agent 去比一个它本来没打算比的读数）。没有检验的行（某一侧两个或更少的单位）后面跟一行 `values:`：参照单位的值和范围，以及每个比较条件的值在范围之内、之上还是之下，不设阈值、不下判定词（有一次运行把落在参照范围内的值写成了小幅增加）。沿一个选择的各个取值读的读数（`readings.across`）在它所变动的读数下加一行：`Across: <列> across <选择> (<文件>, <列>; the main reading uses <选择> <取值>): <取值> <数>; ...; same sign as at <选择> <取值> in every row at <k> of <n> values`；让读数翻转的取值是一条 `depends on choice` 问题，`<列> across <选择>`，列出翻转的那几行在每个取值上的数。每样本读、没有方向的水平读数（每类一个 O/E，每个条件一张图），沿选择按每组行内条件的先后来比：这一行写 `Order of condition within each group as at <选择> <取值>: <取值> in <k> of <K> pairs`；两边都没有离散度时先后翻转，是单独的一类 `order turns, no spread`，放进一条 `depends on choice`，紧凑地列出翻转的对（最多八对，每对带两个取值上的值；一个条件有几个样本时取均值）。声明了 `ranks: false` 的 across 读数（取值是别的尺度或子集，如距离段，不是选法）不比条件先后；它那一行这样写明，compare 拿每个取值上的效应和主取值上的比。比较里每个对比在每个取值上的效应各一行（`across <选择> (<文件>): <取值> effect <e>; ...`），末尾先写让对比翻转的取值（`differs at ...`，在 Problems 里），再写效应异号、但这次的离散度没把哪边和 0 分开的取值（`the other sign at ..., not in Problems`），两张单子都空时才写 `same sign as at <取值> at every value`；有两个或更多对比时，再用一行写出每个取值上 |效应| 最大的对比（只是事实：compare 不检验一个对比对另一个对比）。样本带登记批次时，带 `ranks` 的读数只在一个批次里排先后，主读数的 Result 一行写出没有共同批次、没排先后的有几对。查询给出它的结果回答块（5.5）；
+  4. **Result（结果）**：主读数和每个并排读数，带这次的数字，以及并排读数和主读数是否同号。紧接在 Main 一行下面，`On these data: ...` 给出作业在自己的数据上算出的：哪种读法适合这些数据，或两个读数是否一致（配方的 `on_these_data` 事实）；各张图之间只差数字的句子合成一行，每个数写成它的范围，别处也不同的句子写出它的图。它只印一次，印在主读数下，不在 also 读数下再印。声明了它的区间要和哪个值分开的读数（观测/期望比写 `neutral: 1`）按 `apart from 1` 计数，两个这样的读数之间的分叉按各自落在 1 的哪一侧来读。这次没有值的并排读数不印（三次运行印过空的读数：`class_a=A-to-B ,`、`no value in this call`）；主读数照印，没有值时写明原因（`the jobs failed`、它的表里没有哪一行有它，或者对只在部分调用下才算的读数，印它声明的 `absent` 文字而不印它的 answers：什么时候算、要给什么）。用模式给出的行（`vs *`）写成实际匹配到的值（`rows reading=vs activity_matched`）。比较给出设计一行和每个对比的主检验行（检验、n 及其数的是什么、效应、p、这个设计能给的最小 p、q），和被比较读数由分叉连在一起的每个读数（`differs_by`、`of`：它的基准、基准的其他分叉、它自己的分叉和分叉的分叉）用同一设计各比一次，每个写出一路上差在哪几个选择、效应是否同号。没有 `differs_by` 的并排读数测的是别的东西，不比较（有一次运行把区域的外部接触放在内部接触旁边比，给出了四条 “depends on choice”，其实是另一个问题）；结果里也不再列它们的名字（十次运行里，列名的那一行从没让 agent 去比一个它本来没打算比的读数）。没有检验的行（某一侧两个或更少的单位）后面跟一行 `values:`：参照单位的值和范围，以及每个比较条件的值在范围之内、之上还是之下，不设阈值、不下判定词（有一次运行把落在参照范围内的值写成了小幅增加）。沿一个选择的各个取值读的读数（`readings.across`）在它所变动的读数下加一行：`Across: <列> across <选择> (<文件>, <列>; the main reading uses <选择> <取值>): <取值> <数>; ...; same sign as at <选择> <取值> in every row at <k> of <n> values`；让读数翻转的取值是一条 `depends on choice` 问题，`<列> across <选择>`，列出翻转的那几行在每个取值上的数。每样本读、没有方向的水平读数（每类一个 O/E，每个条件一张图），沿选择按每组行内条件的先后来比：这一行写 `Order of condition within each group as at <选择> <取值>: <取值> in <k> of <K> pairs`；两边都没有离散度时先后翻转，是单独的一类 `order turns, no spread`，放进一条 `depends on choice`，紧凑地列出翻转的对（最多八对，每对带两个取值上的值；一个条件有几个样本时取均值）。符号或先后只在这次调用两边都没有离散度的地方翻转时，不算 `depends on choice`：Across 一行连同每个翻转行的数字写出它（`turns at <取值> ... where this call gives no spread on either side`），是事实不是分岔；在以记录给出的查询里，它只在被比较的两个条件之间、并且不是打平时才是分岔（5.5）。声明了 `ranks: false` 的 across 读数（取值是别的尺度或子集，如距离段，不是选法）不比条件先后；它那一行这样写明，compare 拿每个取值上的效应和主取值上的比。比较里每个对比在每个取值上的效应各一行（`across <选择> (<文件>): <取值> effect <e>; ...`），末尾先写让对比翻转的取值（`differs at ... (a fork below)`），再写效应异号、但这次的离散度没把哪边和 0 分开的取值（`the other sign at ..., no fork`），两张单子都空时才写 `same sign as at <取值> at every value`；有两个或更多对比时，再用一行写出每个取值上 |效应| 最大的对比（只是事实：compare 不检验一个对比对另一个对比）。样本带登记批次时，带 `ranks` 的读数只在一个批次里排先后，主读数的 Result 一行写出没有共同批次、没排先后的有几对。然后是分岔（5.5）：未决的编号 F1..Fk、分岔的处理办法只写一次，再是 settled 一节和 agree 一节。查询给出它的决策页或结果回答块（5.5）；
 
      对比的检验行下面还可能有两行缩进。每个登记分层（批次、酶）每侧只有一张图时，参照条件在各层之间的差就是变化的尺子：`larger than the difference between <field> at <reference> (<差>): yes|no|in part in <k> of <K> (the change by <field>: ...; <reference> by <field>: ...)`；没有一层的变化大过它，是一条 validity 问题。用了 `pair_by=` 时，变化在每张图内按染色体（或染色体对）配对：`paired by chrom (<n> chrom values): median change <m>, mean <x> (95% over chrom draws <lo> to <hi>)`，有尺子时紧接着写尺子的结论（`; larger than the difference between ...: in part, in 1 of 2 (this interval is within one map and does not hold that difference)`），再写几条升几条降，各层同样写一遍；染色体对的表给的是每次去掉一条染色体的刀切区间。尺子的结论放在配对一行上，是因为 agent 会把配对区间抄进回答，却不带上一行。两样也都是 `comparison.tsv` 的列（`strata_difference_at_reference`、`strata_larger`、`paired_*`），因为脚本读那张表、不读印出来的结果。
   5. **Files（文件）**：每个文件一行，写它装什么。
@@ -171,13 +173,30 @@ source: "docs/interaction-design.md (git blob 60ff41e227a5)"
   分叉的句子逐一写出前 12 行，其余的计数（`+N more`）；每一行都留在它点名的表里（之前一个染色体对的读数在 10 kB 里列了 253 对里的 83 对）。
   字段写在读数上，所以规则是通用的；什么都不声明的量照旧。分叉的 Result 一行写明它所对的读数（`of:` 另一个读数的分叉写 `Same sign as bcv_abundance_pooled`，而不是主读数）；声明了 `ranks` 的分叉也印出自己的先后；先后一行把没列出的对数按分得开、分不开计数，免得藏起来的一对被读成先后。定义页列出按方向和基准比的分叉及比法（正负号、哪个计数更大、反过来读的号），而不是 `change: true` 的量的每个读数（differential_contacts 的计数不是变化）。
 - **Choices 写出输入来自哪次调用。**域集合、类集合或一组对象，是库在这次运行里更早定下的选择，理由落在输入上，不落在参数上：Choices 一行 `<输入> from call <n> (<量>, label <标签>; <改过的参数>)` 说明这次读的是谁的域或类。结果对象带着它的运行日志行号；路径按运行日志里各个量的作业或结果文件夹对上。这次调用或查询内部做出的输入不另写一行。
-- **计数之间判方向，也要同样的最小量。**查询里同一件事在两种选择下的计数，只在它自己的检验把两者和「一样多」分开时才有方向：compartment_comparison 对每个轴下 A->B 对 B->A 的换区数做两侧精确二项检验，取 0.05（这个查询没有参数定 alpha）。两个轴都没有方向时不报翻号；一个轴有方向、另一个没有时照实写（有一次运行凭 1/0 对 0/1 写了「depends on the axis」，agent 照写进了回答）。这一条换掉了 0/0 的特例。
+- **计数之间判方向，也要同样的最小量。**查询里同一件事在两种选择下的计数，只在它自己的检验把两者和「一样多」分开时才有方向：区室查询只在对换区的 bin 做染色体抽样、把 A->B 和 B->A 和「一样多」分开时才给换区方向（两个计数的精确二项检验只作描述；查询没有参数定 alpha）。两个轴都没有方向时不报翻号；一个轴有方向、另一个没有时照实写（有一次运行凭 1/0 对 0/1 写了「depends on the axis」，agent 照写进了回答）。这一条换掉了 0/0 的特例。
 - **Validity 问题的 `->` 指出要报的数。**方法说明的 `flag_report:` 写明哪几列有这个数（零分布偏离中心时是 `perm_z_mean`、`z`、`p_perm`）和它们说什么；这次调用的值里有这些列时，问题的 `->` 写 `report <columns> of these rows (values.tsv): <它们说什么>`，否则指向说明页（`->` 指向 `hic describe genomic_objects_not_independent` 时，有一道题的运行三轮都没报平移；另一道只要写一句，次次照做）。
 - **哪些调用写一行并打印：**agent 自己的量、比较和查询调用，无论来自命令行还是 Python。嵌在另一个调用里的调用不打印、不写行：查询里的量（它的记账调用者是那个查询）、等深度分支、转换过的输入、并排运行的读数。它的结果文件照样写，外层调用的结果带上它的问题。抛出异常的调用也以一行结束，写出错误，所以后台调用不会悄无声息地结束。`hic samples --depth` 不写。
 - **为什么整份打印又留作文件：**agent 读的是调用打印的东西。在脚本里或后台跑的调用打印进脚本的输出，agent 可以把它写进文件；结果文件无论如何都在，运行日志那一行指向它。以前的指针行让 agent 按行号范围去打开文件，而它指向的条目大部分是每次调用都重复的文字（10.3）。
 - **为什么留在作业键之外：**结果是在调用的作业和它的记账记录之后写的。它需要的东西保存在结果对象上（`result.problems`、`.choices`、`.readings`），从不放进作业的参数，所以没有作业键会变。
 
-### 5.5 结果回答块
+### 5.5 决策页：门槛、读数和分岔
+
+- **职责：**把一次调用发现的东西写成带键的记录，让每个限定条件落在它所限定的数字那一行，让会改变结论的选择和挡住读数的问题分开，一件事只写一次。
+- **记录**（`hicrun.page`，`hic.gate`、`hic.reading`、`hic.fork`）：
+  - **门槛（gate）**：硬类别的问题（failed jobs、left out、balance、resolution、depth、validity、design）：读数能不能照用，还是要重跑。Problems 只放门槛，每条两行，自成一体。`reads=[(kind, object, measure)]` 点名这道门槛让它变得无关的步骤 `depends on choice` 问题（每个条件样本都失去了模式时的 A/B 轴选择）：报告在门槛下面给出它们，它们不再自开分岔；
+  - **读数（reading）**：一段表格里的一行：约八个词的标签，它的值连同所依据的数字，以及调用有检验时相对样本自身变异的检验；
+  - **分岔（fork）**：一个读数按两种以上读法读出，每一支带数字和结论（方向、符号或先后）。`open`：各支结论不同，按页面顺序编号 F1..Fk，挂在它所分开的读数下面。`settled`：各支结论不同，但这次调用的数据选定一支：`chosen` 点名那一支，`why` 写理由和数字（另一个 A/B 轴在每张图里拿正交的向量相比），在 settled 一节写一行，另一支的数字保留。`agree`：各支结论相同，在 agree 一节写一行；各支写了不同结论的 agree 分岔在构造时就被拒绝。分岔的 `reads` 把它两边都读了的步骤问题（只限 `depends on choice` 或 `design`）从 Problems 里拿走；有效性问题或图的事实总会进 Problems。
+- **量、比较和查询一个模型。**量或比较的 Problems 只放它的门槛；它发现的每条 `depends on choice`（和主读数比的 beside 或 across 读数、声明的分岔）是 Result 行下面的未决分岔；每个配对行都同号的 beside 读数是一行 agree；从输入带来的分岔只写一行，指向全文所在的那次调用。以记录给出的查询（`QueryResult(gates=, readings=, forks=, design=, subject=, columns=, more=, detail=, compared=)`）得到决策页：每条步骤问题归到读它的分岔或门槛，没人读的 `depends on choice` 自成一个分岔，其他步骤问题都是门槛。以回答块给出的查询保留回答块（见下），步骤的 `depends on choice` 问题成为回答块下的未决分岔。
+- **没有离散度的翻转。**沿一个选择的各取值读的步骤读数，只在这次调用两边都没有离散度的地方翻转符号或先后时，只在问题所比较的两个条件之间（`compared=(reference, condition)`）、并且不是打平时才算分岔：两边各自的两个值相差不少于较大者的 2 %（`TIE_SHARE`；一张图的两半就相差几个百分点）。其余的翻转（打平、问题不比较的条件）是 REPORT.md 里 “Turns along a choice with no spread (facts, not forks)” 下的事实。
+- **同一组记录的三种呈现**，没有别的文字，所以三者不会不一致：
+  - L0，`RESULT.md`，整份打印：带两个计数的标题行（`(F1-Fk in Result)`）、Problems（门槛）、一行 Choices、Result（设计一行，每段一张表、未决分岔挂在表下，分岔的处理办法只写一次，再是 settled 和 agree 两节）和一行 More；
+  - L1，`REPORT.md`：每条记录的全文（说明、每个分岔或门槛所读的步骤问题、每道门槛来自哪些步骤）、各步骤和它们的结果文件，然后是查询自己的细节（列出的每个值、每张表）；
+  - L2，`values.tsv`、各步骤的表和 `steps.tsv`（每步一行：量、状态、问题数、结果文件）。
+- **整次运行的视图。**运行日志那一行两个都计数，在问题之后点名未决分岔（5.4）。`PROBLEMS.md` 先按四节给出运行的问题，再给 “Open forks of this run”：每个未决分岔按调用名各列一次，带每次调用的各支和数字。
+- **脚本**读记录：`.gates`、`.readings`、`.forks`（dict；分岔的 `id` 是 F1..Fk，或 `settled`、`agree`）。记录的文字用 `{F:<key>}` 点名一个分岔，页面写成它的编号。
+- **为什么：**`depends on choice` 列在 Problems 里时被当成要修的缺陷，会改变结论的选择又离它所改变的数字很远。门槛单列、每个分岔挂在它所分开的读数下面，状态行的两个数就说清了这次调用能不能用、还有几个选择留给 agent。从记录写出页面，让三种呈现和运行日志保持一致。
+
+**结果回答块**（没有以记录给出的查询：`boundary_comparison`、`subcompartment_profile`）：
 
 - **职责：**对一个查询，给出它运行的每一部分的读数，连同限定它的条件，让限定条件紧挨着它所限定的数字。
 - **放什么：**
@@ -186,7 +205,7 @@ source: "docs/interaction-design.md (git blob 60ff41e227a5)"
   - 一行 “Not run”：被跳过的部分，以及把它们加上的开关。
 - **它的内容从哪里来：**量的 `readings:`、方法说明，以及查询已有的分歧检查。这些检查只看符号或顺序，不加自己的阈值。在某个计数要划线的地方，这条线是量登记的参数（例如 `object_change` 的 `fdr: 0.05`，出处是 diffHic 指南）。
 - **它陈述读数；不下指示。**让 agent 照着写，试过并撤回了（第 7 节的决定 6）。
-- **由谁写：**查询代码（目前是 `boundary_comparison`、`compartment_comparison` 和 `subcompartment_profile`）。它是查询调用结果的 Result 一节，也是它的查询报告的开头。
+- **由谁写：**查询代码（`boundary_comparison` 和 `subcompartment_profile`；区室查询给出决策页）。它是查询调用结果的 Result 一节，也是它的查询报告的开头。
 - **为什么：**有一次运行里，agent 在它所限定的计数下面大约十行才读到“排名取决于 caller”这条提醒，并在回答里把它漏掉了。另一次运行里，区室那一部分没有点出任何读数，所以 agent 自己选了框架。把限定条件放在它的数字所在的那一行之后，第一道题的下一次运行几乎逐字把 DI-HMM 排名反转和 held-out 的下降带进了它的回答。
 
 ### 5.6 表
@@ -279,7 +298,7 @@ source: "docs/interaction-design.md (git blob 60ff41e227a5)"
 
 - **每个输出一份工作。**定义只在资产定义页上。与某次运行相关的事实，只通过它的调用结果（当时是运行日志条目）到达 agent。数字只在表里。命令行不打印结果卡或报告。
 - **条目从不进入作业键。**`runlog.write` 在记账记录之后运行，它的输入在结果对象上，不在参数上。
-- **回答块用的是已登记的读数。**`boundary_comparison` 只检查符号，它唯一的一条线是 `object_change` 登记的 `fdr`。`compartment_comparison` 以逐染色体的 E1 相关领头，这是查询本来就展示的，并按 `e1_concordance` 的 `robust:` 字段处理切换。
+- **回答块用的是已登记的读数。**`boundary_comparison` 只检查符号，它唯一的一条线是 `object_change` 登记的 `fdr`。区室查询的决策页以它们的量登记的读数领头（`readings_by_section`）：切换看每个起始类的保留比例，分离看鞍图强度（saddle strength）。
 - **作废的词。**
   - 已从使用说明、命令行帮助、`MEASURE-DESIGN.md` 和 `data.py` 的 docstring 里去掉。
   - 在几个配方的说明里还留着（`decay_curve.py`、`site_pairs.py`、`gene_classes.py`），因为改配方会改变它的作业键。
@@ -309,8 +328,8 @@ source: "docs/interaction-design.md (git blob 60ff41e227a5)"
 
 | 输出 | 装什么 | agent 在哪里碰到它 |
 |---|---|---|
-| 调用结果（`RESULT.md`） | 带状态的标题行；Problems；Choices；Result（主读数和并排读数、比较的主检验行、查询的回答块）；Files | 它自己的调用结束时在 stdout 上；在调用文件夹里 |
-| 运行日志的一行 | 编号、时间、类别、名字、标签、状态和每条问题的类别与对象（带来的标 `from call <n>`）、调用结果的路径 | `<work>/RUNLOG.md`，每次调用一行：已结束调用的清单 |
+| 调用结果（`RESULT.md`） | 带状态的标题行（问题和未决分岔分开计数）；Problems（门槛）；Choices；Result（主读数和并排读数、比较的主检验行、查询的决策页或回答块；未决分岔 F1..Fk、settled 和 agree 行）；Files | 它自己的调用结束时在 stdout 上；在调用文件夹里 |
+| 运行日志的一行 | 编号、时间、类别、名字、标签、状态和每条问题的类别与对象（带来的标 `from call <n>`）以及未决分岔（`open forks: F1 <by>, ...`）、调用结果的路径 | `<work>/RUNLOG.md`，每次调用一行：已结束调用的清单 |
 | 表 | 数字 | agent 自己的脚本读 |
 | 查询报告、结果卡 | 全部内容，给人看 | 任务的任何一步都不需要 |
 
@@ -358,7 +377,7 @@ source: "docs/interaction-design.md (git blob 60ff41e227a5)"
 |---|---|---|
 | 一个资产回答什么、怎么设置、怎么读、它的偏差 | 资产定义页：量或查询的 YAML（`says`、`read_first`、`readings`、带 `decision:` 和 `auto:` 的 `parameters`、`limits`），或一份方法说明 | 调用结果、结果卡、任务提示语 |
 | 这次调用对它自己的数据发现了什么 | 调用结果：在发现的地方做出的一条问题（`hicrun.result.problem`）、量 YAML 里的 `problems:` 检查，或配方报出的规则选择（`facts.choices`） | 定义页 |
-| 查询运行的某一部分的主要读数，连同它的限定条件 | 查询的结果回答块，取自已登记的读数 | 量的 YAML（量保持通用） |
+| 查询运行的某一部分的主要读数，连同它的限定条件 | 查询的决策页（或结果回答块），取自已登记的读数 | 量的 YAML（量保持通用） |
 | 一个数字 | 逐样本数值表或比较检验表的一列 | 文字 |
 | 怎么用整个库工作 | hicrun 使用说明（提示语跟着它） | 手写的任务提示语 |
 

@@ -3,7 +3,10 @@ per call, appended when the call ends:
 
     <number>. <HH:MM:SS> <kind> <name>[ (label <label>)]: <status>[ (<problems>)] — <the call's RESULT.md>
 
-The status is `ok`, `<k> problem(s)` or `failed`. After `<k> problems` the line names each problem by kind and object
+The status is `ok`, `<k> problem(s), <f> open fork(s)` or `failed`: every call (a measure, a comparison or a query) counts
+its hard problems (the gates) and its open forks (each 'depends on choice' it found) apart whenever either count is not
+0, and names its open forks after its problems (`open forks: F1 <by>, F2 <by>`), so a call with no problem but an open
+fork never reads as `ok`. After `<k> problems` the line names each problem by kind and object
 (`depends on choice: regions 4/6 samples; design: units`); a 'depends on choice' found by setting two readings against
 each other names the two readings and how they differ, with counts (`depends on choice: spearman vs
 spearman_stratum_max, apart under one only 1/1`: opposite signs, units on opposite sides of the reference range,
@@ -27,7 +30,8 @@ result file (planned()).
 
 The run's problems: <work>/PROBLEMS.md, every problem the calls of the run raised, once, in four sections (to handle;
 signs this run cannot tell; facts of the maps; the library's decisions the calls used), each naming the calls that
-raised it and the result file that holds it in full (result.problems_page). It is rendered again from
+raised it and the result file that holds it in full (result.problems_page), then the open forks of the run's calls
+(page.forks_section): each fork once per call name, with every call's branches and numbers. It is rendered again from
 <work>/.problems.json, the structure of each call's problems and decisions, when each of the agent's own calls ends,
 under the run log's lock, so calls ended side by side are all in it. `hic problems` prints it."""
 import contextlib
@@ -48,11 +52,12 @@ _ACTIVE = contextvars.ContextVar('hicrun_runlog_active', default=False)
 # matched number + 1 again and again ('41.' on 10 lines)
 LINE = re.compile(r'^(\d+)\. (\d\d:\d\d:\d\d) (\S+) (.+?)(?: \(label ([^)]*)\))?: (.*?)(?: — (.*))?$')
 NUMBER = re.compile(r'^(\d+)\. \d\d:\d\d:\d\d ')
-STATUS = re.compile(r'^(ok|failed|\d+ problems?)(?: \((.*)\))?$')
+STATUS = re.compile(r'^(ok|failed|\d+ problems?(?:, \d+ open forks?)?)(?: \((.*)\))?$')
 HEADER = ('# Run log\n\nOne line per call (measure, compare, query), appended when the call ends (time UTC): number, '
           'time, kind, name, status with each problem\'s kind and object (for `depends on choice` between two readings: '
           '`<reading> vs <reading>` and how they differ, with counts; `from call <n>`: carried from the input made by '
-          'that call), and the call\'s result file. Read that file whole; the call also printed it.\n\n')
+          'that call; for a query, its open forks: readings read two ways with another conclusion on each branch), and '
+          'the call\'s result file. Read that file whole; the call also printed it.\n\n')
 
 
 def _header():
@@ -110,14 +115,17 @@ def entries(work=None):
     return out
 
 
-def write(kind, name, status, where, work=None, label=None, problems=None, choices=None):
+def write(kind, name, status, where, work=None, label=None, problems=None, choices=None, forks=None):
     """Append one line (`where`: the call's RESULT.md, or the error of a call that raised; `problems`: the call's
     problems, named after the status; `choices`: the call's choices, whose decisions go to PROBLEMS.md); returns its
-    number. Under the same lock the call's problems and decisions are added to <work>/.problems.json and PROBLEMS.md is
-    written again."""
+    number. `forks`: the call's records (hicrun.page), whose open ones are named after the problems. Under the same lock
+    the call's problems, open forks and decisions are added to <work>/.problems.json and PROBLEMS.md is written
+    again."""
+    from hicrun import page
     raised = list(problems or [])
-    if problems:
-        status = f'{status} ({result.runlog_problems(problems)})'
+    named = [x for x in (result.runlog_problems(problems) if problems else '', page.runlog_forks(forks or [])) if x]
+    if named:
+        status = f'{status} ({"; ".join(named)})'
     p = path(work)
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open('a+') as handle:
@@ -133,6 +141,7 @@ def write(kind, name, status, where, work=None, label=None, problems=None, choic
             handle.flush()
             _record(p.parent, {'call': number, 'kind': kind, 'name': name, 'label': label, 'status': status.split(' (')[0],
                                'result': str(where), 'problems': [_stored(x) for x in raised],
+                               'forks': page.stored_forks(forks or []),
                                'decisions': [_decision(c, name) for c in choices or [] if result.is_decision(c)]})
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)

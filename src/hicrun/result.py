@@ -68,6 +68,38 @@ def problem(kind, object, text, means='', action='', n=None, of=None, unit='', i
     return out
 
 
+# the kinds of a step's problem a query may read both ways in its own result (a fork's `reads`, hicrun.page): a choice
+# the data or the question settle ('depends on choice'), or a design fact whose remedy the query applies itself
+# ('design'). A problem of any other kind (validity, failed jobs, maps left out, balancing, resolution, depth) always
+# reaches the call's Problems.
+CHECKABLE = ('depends on choice', 'design')
+
+
+def turn_lines(steps):
+    """The **turns without spread** part of a query's Result: each step reading read along the values of a choice
+    (`across`) whose sign or order turns only where the call gives no spread on either side (a fact of the call, no
+    problem), one line per measure and reading: the first step's numbers, the other steps that turn so named after it
+    (their RESULT.md holds their numbers). `steps` [(step key, measure name, readings)]."""
+    got = {}
+    for key, name, items in steps:
+        for item in items or []:
+            if item.get('role') != 'across' or any(_across_evident(f) for f in item.get('forks') or []):
+                continue
+            text = _across_no_spread(item)
+            if text:
+                got.setdefault((name, item['name']), []).append((key, item, text))
+    if not got:
+        return []
+    out = ['**turns without spread**: step readings at other values of a choice whose sign or order turns where this '
+           'call gives no spread on either side (each value\'s numbers in the step\'s result file)']
+    for (name, reading), hits in got.items():
+        key, item, text = hits[0]
+        more = [k for k, _, _ in hits[1:]]
+        out.append(f'- {reading} ({name}, step {key}' + (f'; step {", step ".join(more)} turns too' if more else '')
+                   + f'; {item["file"]}): {text}.')
+    return out
+
+
 # how two readings of one question differ, as the run log line names it
 FORK_KINDS = ('opposite signs', 'units on opposite sides', 'apart under one only', 'found under one only',
               'evidence across the cut', 'order reversed', 'order under one only', 'signs differ, no spread')
@@ -186,6 +218,7 @@ def pointer(p):
 
 # --------------------------------------------------------------------------------------------- definition fields
 
+OUTPUT_KEYS = {'file', 'columns', 'id_columns'}
 READING_KEYS = {'column', 'table', 'where', 'answers', 'differs_by', 'of', 'sense', 'least_difference', 'test', 'ranks',
                 'lower_bound', 'absent', 'found_when', 'against', 'why_empty', 'defined_where', 'neutral'}
 # a reading of one table along the values of one choice (`readings.across`): the rows at each value of `by` set against
@@ -204,6 +237,11 @@ def check_record(record):
     def bad(field, why):
         raise AssetError(f'{where}: {field}: {why}')
 
+    for table, spec in (record.get('outputs') or {}).items():
+        ids = spec.get('id_columns') if isinstance(spec, dict) else None
+        if ids is not None and (not isinstance(ids, list) or not all(isinstance(c, str) and c for c in ids)):
+            bad(f'outputs.{table}.id_columns', 'a list of column names (the columns that name a row; every other '
+                                               'text column is a fact of it)')
     readings = record.get('readings')
     if readings is not None:
         if not isinstance(readings, dict) or 'main' not in readings:
@@ -1411,6 +1449,14 @@ def _row_key(row, skip):
     return tuple(sorted(out))
 
 
+def id_columns(record, table):
+    """The columns an output table declares as the names of its rows (`id_columns:` of its entry in `outputs:`), or
+    None when it declares none (then every text column names a row, _row_key). A text column not declared there is a
+    fact of the row (a list of regions, a note): it never stands in the row's label or pairs rows."""
+    ids = ((record.get('outputs') or {}).get(table) or {}).get('id_columns') if table else None
+    return None if ids is None else [str(c) for c in ids]
+
+
 def _pattern(v):
     return any('*' in str(x) for x in (v if isinstance(v, list) else [v]))
 
@@ -1432,6 +1478,12 @@ def reading_rows(record, spec, values, jobs, evidence=False):
     table, col, where = spec.get('table') or summary, spec['column'], spec.get('where') or {}
     skip = {col, *[k for k, v in where.items() if not _pattern(v)], *_why_columns(record)}
 
+    ids = id_columns(record, table)
+    if ids is not None and table == summary:
+        # the summary's own columns that are not declared names are facts; the registry's fields beside them (condition,
+        # unit, replicate) still name the row
+        skip = skip | (set((record.get('summary') or {}).get('columns') or []) - set(ids))
+
     def one(key, r, row_jobs):
         if not evidence:
             return key, r.get(col)
@@ -1451,7 +1503,8 @@ def reading_rows(record, spec, values, jobs, evidence=False):
                 if col in r and _matches(r, where):
                     # a `<column>_why_empty` says why a cell is empty: a reason, not a name of the row
                     why = {c for c in r if c.endswith('_why_empty')}
-                    out.append(one((('job', job.label),) + _row_key(r, skip | why), r, [job]))
+                    facts = {c for c in r if c not in ids} if ids is not None and table != summary else set()
+                    out.append(one((('job', job.label),) + _row_key(r, skip | why | facts), r, [job]))
     return out
 
 
@@ -1781,6 +1834,68 @@ def _fork_differs(f):
                 or f['rank_one_sided'] or f.get('rank_unsettled'))
 
 
+# the kinds of an across fork this call's evidence sets apart (a problem); the others ('unsettled', 'rank_unsettled')
+# are signs or orders that turn where the call gives no spread on either side: a fact line of the Result, with every
+# turned row's numbers, no problem
+ACROSS_EVIDENT = ('flipped', 'one_sided', 'presence', 'rank_flipped', 'rank_one_sided')
+
+
+def _across_evident(f):
+    return any(f.get(k) for k in ACROSS_EVIDENT)
+
+
+def _across_no_spread(item):
+    """The turns of an across reading where this call gives no spread on either side, as text: each value they turn at,
+    then every turned row (its value at the main reading's value and at the other) and every turned pair of an order
+    (both numbers each side); '' when none turns so."""
+    forks = [f for f in item['forks'] if f.get('unsettled') or f.get('rank_unsettled')]
+    if not forks:
+        return ''
+    ref, choice = item['ref'], item['choice']
+    label = _labels(list(dict.fromkeys(item['row_keys'].values())), group=item.get('group'))
+    rows = []
+    for f in forks:
+        for k, a, ta, b, tb in f.get('unsettled') or []:
+            name = label.get(item['row_keys'].get(k, k), 'row')
+            rows.append(f'{name} {g(a)} at {ref} (main), {g(b)} at {f["value"]}')
+    pairs = [(f, e) for f in forks for e in f.get('rank_unsettled') or []]
+    turned = [f'{_pair_name(f, *e[0], e[1])} at {ref} (main) ({", ".join(g2(*e[4]))}), '
+              f'{"above" if e[5] > 0 else "below"} at {f["value"]} ({", ".join(g2(*e[8]))})' for f, e in pairs]
+    what = []
+    if rows:
+        what.append('signs ' + _listed(rows, AGAINST_SHOWN))
+    if turned:
+        what.append(f'the order of {item.get("rank_by")}: ' + _listed(turned, AGAINST_SHOWN)
+                    + (' (a condition of several samples: their mean)' if any('units' in (e[2], e[6]) for _, e in pairs)
+                       else ''))
+    return (f'turns at {", ".join(str(f["value"]) for f in forks)} of {len(item["forks"])} values against {choice} {ref} '
+            f'where this call gives no spread on either side: ' + '; '.join(what))
+
+
+def across_branches(item):
+    """(what turns, [(branch name, its numbers)]) of an across reading's turns where this call gives no spread on either
+    side (the same rows as _across_no_spread): the main reading's value first, then each value it turns at; None when
+    none turns so. A fork of the decision page (hicrun.page)."""
+    forks = [f for f in item['forks'] if f.get('unsettled') or f.get('rank_unsettled')]
+    if not forks:
+        return None
+    ref, choice = item['ref'], item['choice']
+    label = _labels(list(dict.fromkeys(item['row_keys'].values())), group=item.get('group'))
+    main, other, ranked = [], {}, False
+    for f in forks:
+        for k, a, ta, b, tb in f.get('unsettled') or []:
+            name = label.get(item['row_keys'].get(k, k), 'row')
+            main.append(f'{name} {g(a)}')
+            other.setdefault(f['value'], []).append(f'{name} {g(b)}')
+        for e in f.get('rank_unsettled') or []:
+            ranked = True
+            main.append(f'{_pair_name(f, *e[0], e[1])} ({", ".join(g2(*e[4]))})')
+            other.setdefault(f['value'], []).append(f'{_pair_name(f, *e[0], e[5])} ({", ".join(g2(*e[8]))})')
+    what = (f'order of {item.get("rank_by")}' if ranked else f'sign of {item["name"]}') + ', no spread on either side'
+    return what, [(f'{choice} {ref} (main)', _listed(dict.fromkeys(main), AGAINST_SHOWN)),
+                  *[(f'{choice} {v}', _listed(vs, AGAINST_SHOWN)) for v, vs in other.items()]]
+
+
 def across_line(item):
     """The Result line of an across reading: its values (the main reading's marked), each value's numbers (one row:
     the value and its spread; several: their range), and how the rows at the other values set against those at the
@@ -1822,9 +1937,13 @@ def across_line(item):
                 - len(f.get('rank_unsettled') or [])
             text += (f'. Order of {item["rank_by"]} within each group as {base}: '
                      + _listed((f'{f["value"]} in {kept(f)} of {f["pairs_of"]} pairs' for f in forks), ACROSS_LISTED))
-        if differ:
-            text += ('; differs at ' + ', '.join(str(f['value']) for f in differ) + ' (Problems)')
-        elif not item['signed']:
+        evident = [f for f in differ if _across_evident(f)]
+        if evident:
+            text += ('; differs at ' + ', '.join(str(f['value']) for f in evident) + ' (a fork below)')
+        unsettled = _across_no_spread(item)
+        if unsettled:
+            text += f'; {unsettled}'
+        elif not differ and not item['signed']:
             text += (f'. No value differs from {item["choice"]} {item["ref"]} in presence' + (' or order' if pairs else '')
                      + (f'; a level per sample has no direction here and no order of conditions was set against'
                         + (' (the values are other scales, not choices)' if item.get('scales') else '')
@@ -1851,13 +1970,14 @@ def across_problems(record, items):
     value, by the same kinds as a fork (`flipped_problems`): signs (both apart, one apart only, or no spread), a value
     under one and none under the other, the order of `ranks` rows. It says what both answer, which value the main
     reading uses, how many values differ by each kind, and every row that differs with its number and spread at every
-    value, the main one marked."""
+    value, the main one marked. A reading whose only turns are where this call gives no spread on either side raises
+    none: its Result line says them with every number (`_across_no_spread`)."""
     out = []
     for item in items:
         if item.get('role') != 'across':
             continue
         differ = [f for f in item['forks'] if _fork_differs(f)]
-        if not differ:
+        if not any(_across_evident(f) for f in differ):
             continue
         choice, ref, n = item['choice'], item['ref'], len(item['forks'])
         base = next((x for x in items if x.get('role') == 'main' and x['column'] == item['base']
@@ -3220,6 +3340,9 @@ def problems_page(calls):
         out.append('')
     s = PAGE_SECTIONS[3]
     out += [f'## {s} ({len(decisions)})', PAGE_SAID[s], *(decisions or ['(none)'])]
+    if any(c.get('forks') for c in calls):      # the open forks of calls given as records (hicrun.page)
+        from hicrun import page
+        out += ['', *page.forks_section(calls)]
     return '\n'.join(out).rstrip() + '\n'
 
 

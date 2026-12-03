@@ -18,7 +18,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hicrun import catalog, config, ledger, result as rs, runlog
+from hicrun import catalog, config, ledger, page, result as rs, runlog
 from hicrun.describe import param_entry
 from hicrun.data import Dataset, Sample, dataset as load_dataset
 from hicrun.run import JobResult, PlanOnly, run_job, run_many
@@ -81,9 +81,12 @@ class MeasureResult:
     depth: dict = field(default_factory=dict)         # {sample: map_depth row} of the maps it read, directly or not
     equal_depth: list = field(default_factory=list)   # the equal-depth MeasureResults (one per draw), if drawn
     beside: list = field(default_factory=list)        # the registered reading beside the call (one MeasureResult), if any
-    problems: list = field(default_factory=list)      # what needs action or a word in the answer (hicrun.result)
+    problems: list = field(default_factory=list)      # what needs action or a word in the answer (hicrun.result): the
+                                                      # gates (hard kinds) and each 'depends on choice' as found
     choices: list = field(default_factory=list)       # the decisions of this call: changed, resolved, rules, decisions
     readings: list = field(default_factory=list)      # the measure's main and beside readings with this call's values
+    forks: list = field(default_factory=list)         # records (hicrun.page): each 'depends on choice' as an open fork
+                                                      # (F1..Fk under Result), each beside reading that agrees
     text: str = ''                                    # the call's result file (RESULT.md), as printed
     card_lines: list = field(default_factory=list)    # lines of the card for people (units, weights, depth, ...)
     entry: int = None                                 # its run log line number, when the agent made the call
@@ -130,8 +133,13 @@ class MeasureResult:
         return self.folder / 'RESULT.md'
 
     @property
+    def gates(self):
+        """The problems of a hard kind (hicrun.page.HARD): the call's Problems section."""
+        return [p for p in self.problems if p['kind'] in page.HARD]
+
+    @property
     def status(self):
-        return rs.status(self.problems, failed=bool(self.jobs) and len(self.errors) == len(self.jobs))
+        return page.status(self.gates, self.forks, failed=bool(self.jobs) and len(self.errors) == len(self.jobs))
 
     def __repr__(self):
         return (f'MeasureResult({self.name}: {self.status}; {len(self.jobs)} job(s); result file {self.result_path}'
@@ -164,6 +172,19 @@ def _by_content(path):
         tmp.write_bytes(src.read_bytes())
         os.replace(tmp, dest)
     return str(dest)
+
+
+def _input_tables(record, key, value):
+    """{sample: path} of the table a per-sample result gives as input `key`: the table the measure names for that input
+    (`input_tables: {input: output table}`, when it reads another output than the first), else the first declared
+    output. Only that file is bound into the job, so a recipe cannot read a table beside it."""
+    table = (record.get('input_tables') or {}).get(key)
+    paths = value.tables(table)
+    if table and not paths:
+        raise MeasureError(f'input {key}: {record.get("name", "this measure")} reads the {table} table of the given '
+                           f'{value.name} result, which has none (its tables: '
+                           f'{", ".join(value.record.get("outputs") or {}) or "none"})')
+    return paths
 
 
 def _bind_named(name, value):
@@ -677,7 +698,7 @@ def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='
             raise
         if top:
             result.entry = runlog.write('measure', name, result.status, result.result_path, label=label,
-                                         problems=result.problems, choices=result.choices)
+                                         problems=result.gates, choices=result.choices, forks=result.forks)
             runlog.show(result.text)
         return result
 
@@ -881,8 +902,8 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
                 job_inputs[key] = {k: (str(v.table()) if isinstance(v, MeasureResult) else str(v)) for k, v in value.items()}
                 bound_desc[key] = ', '.join(f'{k}: {v.name if isinstance(v, MeasureResult) else v}' for k, v in value.items())
             elif isinstance(value, MeasureResult) and value.per == 'sample':
-                chosen = sample_objs or [ds.sample(l) for l in value.tables()]
-                paths = value.tables()
+                paths = _input_tables(record, key, value)
+                chosen = sample_objs or [ds.sample(l) for l in paths]
                 strata_of = _strata_of(record, params, ds, [s for s in chosen if s.name in paths])
                 job_inputs[key] = [{'label': s.name, 'path': str(paths[s.name]), 'group': s.condition, 'unit': unit_of(s),
                                     'unit_basis': _unit_basis(s, units), 'pair_with': s.pair_with or '', **strata_of(s)}
@@ -1240,6 +1261,23 @@ def _findings(result, rows, problems, run_choices, why, card, inputs_given, unit
                                        jobs=jobs)
                       + rule_choices + run_choices + ([] if drawn else _input_sources(inputs_given)))
     result.choices = rs.with_unset(result.choices, unset)
+    result.forks = forks_of(result.problems, result.readings)
+
+
+def forks_of(problems, readings=()):
+    """The forks of a measure or a comparison (hicrun.page): each 'depends on choice' problem an open fork (one carried
+    from an input keeps where it is written in full), then each beside reading that agrees with its base."""
+    out = []
+    for p in problems:
+        if p['kind'] != 'depends on choice':
+            continue
+        f = page.fork_of_problem([(p, '; '.join(x for x in p.get('from') or [] if x))])
+        if rs.pointer(p):
+            where = '; '.join(f'run log line {v["entry"]}, {v["result"]}' if v.get('entry') else v['result']
+                              for v in p['via'][:2])
+            f['facts'] = [f'the same fork as in its input, written in full there ({where})']
+        out.append(f)
+    return page.number(out + page.agree_forks(readings))
 
 
 SOURCE_PARAMS = 4          # changed parameters named for an input made by an earlier call
@@ -1453,7 +1491,7 @@ def _measure_text(result, rows, resolution, label, beside_items=()):
     if result.depth:
         files.append(('depth.tsv', 'contacts and map resolution per map (map_depth)'))
     files.append(('CARD.md', 'every fact of this call, for people'))
-    return rs.render(heading, line2, result.problems, result.choices, lines, files)
+    return page.flat(heading, line2, result.gates, result.choices, lines, result.forks, files)
 
 
 def _one_balance(record, per, jobs, results, params, given, cores):
@@ -1861,6 +1899,7 @@ class CompareResult:
     entry: int = None              # its run log line number, when the agent made the call
     problems: list = field(default_factory=list)     # hicrun.result problems (the input's ones carried)
     choices: list = field(default_factory=list)
+    forks: list = field(default_factory=list)        # records (hicrun.page): each 'depends on choice' an open fork
     beside: dict = field(default_factory=dict)       # {fork: its CompareResult}: the other readings of the same question
     differs_by: dict = field(default_factory=dict)   # {fork: what it differs by}
     not_compared: dict = field(default_factory=dict)  # {fork: why it could not be compared}
@@ -1880,8 +1919,13 @@ class CompareResult:
         return self.folder / 'RESULT.md'
 
     @property
+    def gates(self):
+        """The problems of a hard kind (hicrun.page.HARD): the call's Problems section."""
+        return [p for p in self.problems if p['kind'] in page.HARD]
+
+    @property
     def status(self):
-        return rs.status(self.problems)
+        return page.status(self.gates, self.forks)
 
     def card(self):
         return (self.folder / 'CARD.md').read_text()
@@ -2005,8 +2049,8 @@ def compare(values, ds, value=None, reference=None, conditions=None, strata='aut
             raise
         if top:
             result.entry = runlog.write('compare', result.design.get('value') or value or 'value', result.status,
-                                        result.result_path, label=label, problems=result.problems,
-                                        choices=result.choices)
+                                        result.result_path, label=label, problems=result.gates,
+                                        choices=result.choices, forks=result.forks)
             runlog.show(result.text)
         return result
 
@@ -2252,6 +2296,7 @@ def _compare_findings(out, values, ds, column, args, strata, field_name, default
                                                 and _order_without_spread(p))]
     out.problems = rs.merge(problems)
     out.choices = choices
+    out.forks = forks_of(out.problems)
 
 
 def _compare_forks(out, values, ds, column, args, label):
@@ -2621,8 +2666,8 @@ def _compare_text(out, column, label):
             lines.append(f'  across {x["choice"]} ({x["file"]}): '
                          + '; '.join(f'{v}{" (main)" if v == x["ref"] else ""} effect {rs.g((e or {}).get("effect"))}'
                                      for v, e in effects)
-                         + ('; differs at ' + ', '.join(turned) + ' (Problems)' if turned else '')
-                         + (f'; the other sign at {", ".join(other)}, not in Problems: neither effect is set apart '
+                         + ('; differs at ' + ', '.join(turned) + ' (a fork below)' if turned else '')
+                         + (f'; the other sign at {", ".join(other)}, no fork: neither effect is set apart '
                             'from 0 by this call\'s spread' if other else '')
                          + (f'; same sign as at {x["ref"]} at every value'
                             if len(effects) > 1 and not turned and not other else ''))
@@ -2645,7 +2690,8 @@ def _compare_text(out, column, label):
              *[(f'across {x["choice"]}', '; '.join(f'{v} {sub.path}' for v, sub in x['subs'].items())
                 + ' (the same design at each value)') for x in out.across.values()],
              ('CARD.md', 'the design and every row, for people')]
-    return rs.render(heading, line2, out.problems, out.choices, lines, files)
+    return page.flat(heading, line2, out.gates, out.choices, lines, out.forks, files)
+
 
 def _change(c, r, kind):
     """condition minus reference, or log2(condition / reference) for a log2 ratio; None where it is not defined."""
@@ -2984,6 +3030,14 @@ def _compare_card(folder, column, design, table, out=None):
 
 @dataclass
 class QueryResult:
+    """A query's result. A query gives it in one of two forms:
+    - as records (hicrun.page): gates (hard problems: hic.gate), readings (hic.reading) and forks (hic.fork), with the
+      design line, a subject line, the columns of each section's table, extra files for More and its detail (the
+      report's every listed value and table). The runtime renders RESULT.md (the decision page), REPORT.md (every
+      record in full, the steps, the detail) and steps.tsv, and reads its steps' problems into gates or forks;
+    - as an answer block (`answer`, Markdown) with its own problems (hic.problem); the query writes REPORT.md itself.
+    Scripts read the records: .gates, .readings and .forks (each a list of dicts; an open fork has its page number in
+    'id', F1..Fk, an agree fork 'agree')."""
     name: str
     folder: Path
     results: dict = field(default_factory=dict)       # step name -> MeasureResult / CompareResult
@@ -2993,6 +3047,18 @@ class QueryResult:
                                                       # merged by (kind, object), naming the steps
     choices: list = field(default_factory=list)       # the query parameters the caller changed, and its decisions
     text: str = ''                                    # the call's result file (RESULT.md)
+    gates: list = None                                # records: the query's gates (hic.gate); after the call, every
+                                                      # gate of the call (its own and its steps', merged)
+    readings: list = field(default_factory=list)      # records: hic.reading
+    forks: list = field(default_factory=list)         # records: hic.fork (open and agree)
+    design: str = ''                                  # records: the design line (units, pairing, test, smallest p)
+    subject: str = ''                                 # records: what was compared, on which data ('TNF vs Unstim, ...')
+    columns: dict = field(default_factory=dict)       # records: {section: (value column, test column)} of its table
+    more: list = field(default_factory=list)          # records: [(file, what)] for More, after REPORT.md and values.tsv
+    detail: str = ''                                  # records: Markdown after the records in REPORT.md
+    compared: tuple = ()                              # records: the conditions the question compares (reference,
+                                                      # condition): a step's order turned with no spread opens a fork
+                                                      # only between them (_turn_forks)
 
     def report(self):
         return (self.folder / 'REPORT.md').read_text()
@@ -3003,7 +3069,7 @@ class QueryResult:
 
     @property
     def status(self):
-        return rs.status(self.problems)
+        return page.status(self.problems, self.forks)
 
     def __repr__(self):
         return (f'QueryResult({self.name}: {self.status}; result file {self.result_path}'
@@ -3028,7 +3094,7 @@ def query(name, ds, **params):
             raise
         if top and isinstance(out, QueryResult):
             out.entry = runlog.write('query', name, out.status, out.result_path, problems=out.problems,
-                                     choices=out.choices)
+                                     choices=out.choices, forks=out.forks)
             runlog.show(out.text)
         return out
 
@@ -3083,14 +3149,8 @@ def _query(name, ds, **params):
 def _query_findings(out, spec, given, resolved):
     """The query's problems (its own, which the query code gives as QueryResult(problems=[hic.problem(...)]), and its
     steps' problems, merged by kind and object, naming the steps), its changed parameters, and its result file: the
-    answer block in the Result section."""
-    problems = [{**p, 'from': [], 'items': list(p.get('items') or []), 'via': []} for p in out.problems or []]
+    answer block in the Result section, or, for a query given as records (hicrun.page), the decision page."""
     steps = [(k, v) for k, v in (out.results or {}).items() if isinstance(v, (MeasureResult, CompareResult))]
-    for key, step in steps:
-        name = step.name if isinstance(step, MeasureResult) else 'compare'
-        problems += [{**p, 'from': [f'step {key} ({name})'], 'items': list(p.get('items') or []), 'via': []}
-                     for p in step.problems]      # the query writes its steps' problems in full
-    out.problems = rs.merge(problems)
     out.choices = [{'param': k, 'value': v, 'how': 'changed', 'default': spec[k].get('default'),
                     'text': f'{k} = {v!r} ({rs.given_text(spec[k].get("default"))})', **rs.decision_of(spec[k])}
                    for k, v in given.items() if v != spec[k].get('default')]
@@ -3100,15 +3160,168 @@ def _query_findings(out, spec, given, resolved):
                      **rs.decision_of(e)}
                     for k, e in spec.items() if isinstance(e, dict) and e.get('decision')
                     and (k not in given or given[k] == e.get('default'))]
+    if page.is_page(out):
+        return _page_findings(out, steps)
+    problems = [{**p, 'from': [], 'items': list(p.get('items') or []), 'via': []} for p in out.problems or []]
+    loose = {}
+    for p in problems:
+        if p['kind'] == 'depends on choice':
+            loose.setdefault(rs.page_key(p), []).append((p, ''))
+    problems = [p for p in problems if p['kind'] != 'depends on choice']
+    for key, step in steps:
+        name = step.name if isinstance(step, MeasureResult) else 'compare'
+        for p in step.problems:      # the query writes its steps' problems in full: the gates in Problems, each
+            src = f'step {key} ({name})'    # 'depends on choice' an open fork under the answer
+            if p['kind'] == 'depends on choice':
+                loose.setdefault(rs.page_key(p), []).append((p, src))
+            else:
+                problems.append({**p, 'from': [src], 'items': list(p.get('items') or []), 'via': []})
+    out.problems = rs.merge(problems)
+    out.forks = page.number([page.fork_of_problem(hits) for hits in loose.values()])
     answer = (out.answer or '').strip()
     if answer.startswith('## '):  # the block's own heading (kept in REPORT.md); the Result heading stands for it here
         answer = answer.split('\n', 1)[1].lstrip('\n') if '\n' in answer else ''
+    turns = rs.turn_lines([(key, step.name, getattr(step, 'readings', None)) for key, step in steps
+                           if isinstance(step, MeasureResult)])
+    if turns:
+        answer = answer.rstrip('\n') + ('\n\n' if answer.strip() else '') + '\n'.join(turns)
     files = [('REPORT.md', 'the same answer block, then every table (for people)')]
     if (out.folder / 'values.tsv').exists():
         files.append(('values.tsv', 'one row per sample'))
-    for key, step in steps[:16]:
-        files.append((f'step {key}', str(step.result_path)))
+    # each step's result file under the folder they share (the work folder), given once
+    paths = [Path(step.result_path) for _, step in steps[:16]]
+    try:
+        root = Path(os.path.commonpath([str(p) for p in paths])) if len(paths) > 1 else None
+    except ValueError:
+        root = None
+    if root is not None and root != Path(root.anchor):
+        files.append(('steps under', f'{root}/'))
+    else:
+        root = None
+    for (key, step), path in zip(steps[:16], paths):
+        files.append((f'step {key}', str(path.relative_to(root)) if root is not None else str(path)))
     if len(steps) > 16:
         files.append(('steps', f'+{len(steps) - 16} more (QueryResult.results)'))
-    out.text = rs.render(f'# query {out.name}: {out.status}', f'{len(steps)} steps. Folder: {out.folder}',
-                         out.problems, out.choices, answer.splitlines(), files)
+    out.text = page.flat(f'# query {out.name}: {out.status}', f'{len(steps)} steps. Folder: {out.folder}',
+                         out.problems, out.choices, answer.splitlines(), out.forks, files)
+
+
+# an order of two conditions that turns along a choice with no spread on either side is a tie, not a turn, when on
+# either side the two values differ by less than this share of the larger: two saddle strengths of 2.95 and 2.96 are
+# one value at the precision a map without replicates gives (a library convention; split halves of one map differ by
+# several percent)
+TIE_SHARE = 0.02
+
+
+def _tie(a, b):
+    a, b = rs.num(a), rs.num(b)
+    return a is None or b is None or abs(a - b) < TIE_SHARE * max(abs(a), abs(b), 1e-12)
+
+
+def _turn_kept(item, compared):
+    """(item with only the turns a page reads as a fork, item with the others): an order turn between the compared
+    conditions (every pair when `compared` is empty) that is no tie on either side (_tie), and a sign turn on a row that
+    names a compared condition; the other turns (a tie, conditions the question does not compare) are facts."""
+    want = set(compared or ())
+
+    def pair_ok(e):
+        (_, x, y) = e[0]
+        return (not want or {str(x), str(y)} == want) and not _tie(*e[4]) and not _tie(*e[8])
+
+    def row_ok(k):
+        return not want or any(str(v) in want for _, v in (k if isinstance(k, tuple) else ()))
+    kept, rest = dict(item, forks=[]), dict(item, forks=[])
+    for f in item.get('forks') or []:
+        rows = f.get('unsettled') or []
+        pairs = f.get('rank_unsettled') or []
+        kept['forks'].append({**f, 'unsettled': [x for x in rows if row_ok(x[0])],
+                              'rank_unsettled': [e for e in pairs if pair_ok(e)]})
+        rest['forks'].append({**f, 'unsettled': [x for x in rows if not row_ok(x[0])],
+                              'rank_unsettled': [e for e in pairs if not pair_ok(e)]})
+    return kept, rest
+
+
+def _turn_forks(steps, compared=()):
+    """(open forks, facts) of the page from the steps' readings along the values of a choice (`across`) whose sign or
+    order turns where the call gives no spread on either side: a fork per (measure, reading) for the turns between the
+    compared conditions that are no tie (_turn_kept), the first step's numbers, the other steps that turn too named in
+    its facts; the other turns are lines of the report (no spread, so no evidence of a turn: a fact, not a fork)."""
+    got, facts = {}, []
+    for key, step in steps:
+        if not isinstance(step, MeasureResult):
+            continue
+        for item in getattr(step, 'readings', None) or []:
+            if item.get('role') != 'across' or any(rs._across_evident(f) for f in item.get('forks') or []):
+                continue
+            kept, rest = _turn_kept(item, compared)
+            branches = rs.across_branches(kept)
+            if branches:
+                got.setdefault((step.name, item['name']), []).append((key, kept, branches))
+            said = rs._across_no_spread(rest)
+            if said:
+                facts.append(f'- step {key} ({step.name}), {item["name"]}: {said} (a tie under {TIE_SHARE:.0%} of the '
+                             'value, or conditions the question does not compare: no fork)')
+    out = []
+    for (name, reading), hits in got.items():
+        key, item, (what, branches) = hits[0]
+        more = [k for k, _, _ in hits[1:]]
+        out.append(page.fork(f'{item["choice"]} ({name}, step {key})', f'{what} of {reading}', branches,
+                             facts=[f'steps {", ".join(more)} turn too (each step\'s result file)'] if more else [],
+                             key=f'across:{name}:{reading}', table=item['file']))
+    return out, facts
+
+
+def _page_findings(out, steps):
+    """The decision page of a query given as records: each step problem read by a fork of the query goes to that fork,
+    or to a gate of the query that makes it moot (its report gives it in full); a 'depends on choice' nothing reads
+    becomes a fork of its own; every other step
+    problem is a gate. Then RESULT.md (hicrun.page.page), REPORT.md (page.report) and steps.tsv."""
+    forks = [{**f, 'read_problems': []} for f in out.forks or []]
+    reads = {r: f for f in forks for r in f['reads']}
+    gates, loose = [], {}
+    own = list(out.gates or []) + list(out.problems or [])
+    for p in own:
+        if p['kind'] == 'depends on choice':
+            loose.setdefault(rs.page_key(p), []).append((p, 'this call'))
+        else:
+            gates.append({**p, 'from': [], 'items': list(p.get('items') or []), 'via': [], 'read_problems': []})
+            # a gate that makes a step's choice moot reads it (page.gate reads=); a fork that reads it comes first
+            for r in p.get('reads') or []:
+                reads.setdefault(tuple(r), gates[-1])
+    rows = []
+    for key, step in steps:
+        name = step.name if isinstance(step, MeasureResult) else 'compare'
+        src = f'step {key} ({name})'
+        for p in step.problems:
+            f = reads.get((p['kind'], p['object'], p.get('measure') or ''))
+            if f is not None:
+                f['read_problems'].append((p, src))
+            elif p['kind'] == 'depends on choice':
+                loose.setdefault(rs.page_key(p), []).append((p, src))
+            else:
+                gates.append({**p, 'from': [src], 'items': list(p.get('items') or []), 'via': []})
+        rows.append({'step': key, 'measure': name, 'status': step.status, 'problems': len(step.problems),
+                     'result': str(step.result_path)})
+    turned, turn_facts = _turn_forks(steps, out.compared)
+    forks += [page.fork_of_problem(hits) for hits in loose.values()] + turned
+    if turn_facts:
+        out.detail = ('## Turns along a choice with no spread (facts, not forks)\n\n' + '\n'.join(turn_facts) + '\n\n'
+                      + (out.detail or ''))
+    readings = list(out.readings or [])
+    page.check_keys(readings, forks)
+    out.problems = out.gates = rs.merge(gates)
+    out.readings, out.forks = readings, forks
+    _atomic_text(out.folder / 'steps.tsv', page.steps_tsv(rows))
+    failed = any(p['kind'] == 'failed jobs' for p in out.problems)
+    line2 = (f'{out.subject.rstrip(".")}. ' if out.subject else '') + f'{len(steps)} step' + ('s' if len(steps) != 1 else '') + ('' if failed else ' ok') \
+        + f'. Folder: {out.folder}'
+    title = f'query {out.name}' + (f': {out.subject.rstrip(".")}' if out.subject else '')
+    _atomic_text(out.folder / 'REPORT.md', page.report(title, line2, out.problems, out.choices, out.design, readings,
+                                                       forks, rows, out.detail, out.columns))
+    more = [('REPORT.md', 'every line in full, the step problems each fork reads, the steps, every table')]
+    if (out.folder / 'values.tsv').exists():
+        more.append(('values.tsv', 'one row per sample'))
+    more += [tuple(m) for m in out.more or []]
+    more.append(('steps.tsv', f'{len(steps)} step' + ('s' if len(steps) != 1 else '') + ', each with its result file'))
+    out.text = page.page('query', out.name, line2, out.problems, out.choices, out.design, readings, forks, more,
+                         out.columns)
