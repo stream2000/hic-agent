@@ -3,7 +3,7 @@ with its status and its result file; none for a call made inside a query or insi
 prints its result file whole on stdout. Nothing of it enters a job or a result folder's name."""
 import pytest
 
-from hicrun import api, ledger, runlog
+from hicrun import api, config, ledger, runlog
 
 from test_registered_inputs import _two_maps
 
@@ -69,6 +69,15 @@ def test_a_query_writes_one_line_and_its_result_holds_the_answer_block(tmp_path,
     depth = [p for p in out.problems if p['kind'] == 'depth']
     assert len(depth) == 1 and len(depth[0]['from']) == 2
     assert capsys.readouterr().out.strip() == out.text.strip()
+
+
+def test_the_asset_set_is_named_once_and_again_only_when_another(tmp_path, monkeypatch):
+    ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
+    first = api.measure('calls', ds, samples=['a', 'b'])
+    assert runlog.head_assets() == config.assets_text() and 'Assets:' not in first.text
+    monkeypatch.setattr(config, 'assets_text', lambda: 'Assets: /patched (content sha256 0)')
+    other = api.measure('calls', ds, samples=['a', 'b'])
+    assert other.text.rstrip().endswith('Assets: /patched (content sha256 0)')
 
 
 def test_a_failed_call_ends_with_a_line(tmp_path, monkeypatch):

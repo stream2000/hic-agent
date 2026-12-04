@@ -138,16 +138,25 @@ def test_the_resolution_at_full_and_at_equal_depth_is_one_problem(tmp_path, monk
     assert _page().count('Resolution (map resolution') == 1
 
 
-def test_compare_units_says_plainly_that_libraries_are_counted_as_units(tmp_path, monkeypatch):
+def test_compare_units_says_libraries_are_counted_once_a_run(tmp_path, monkeypatch):
     ds = _no_unit_registry(tmp_path, 2)
     record = _record('frac', ['A'], readings={'main': {'column': 'A', 'answers': 'a'}})
     _fake(tmp_path, monkeypatch, {'frac': record}, lambda m, l: {'A': 2 if l.startswith('ko') else 1})
     frac = hicrun.measure('frac', ds)
     _compare_job(tmp_path, monkeypatch, with_p=True)
-    (p,) = [p for p in hicrun.compare(frac, ds, reference='wt').problems if p['object'] == 'units']
-    assert p['text'].startswith('No unit is registered for ')
-    assert 'libraries are counted as units, so n is the number of libraries' in p['text']
-    assert 'n is larger than the number of independent units' in p['means']
+    units = lambda r: [p for p in r.problems if p['object'] == 'units']
+    first = hicrun.compare(frac, ds, reference='wt')
+    (p,) = units(first)
+    assert not rs.pointer(p) and 'libraries are counted as units, so n is the number of libraries' in p['text']
+    # a later comparison of the run carries it from the first one's result; its card keeps it whole
+    later = hicrun.compare(frac, ds, reference='wt', label='later')
+    (q,) = units(later)
+    assert rs.pointer(q) and q['via'][0]['result'] == str(first.result_path) and str(first.result_path) in later.text
+    assert 'libraries are counted as units' not in later.text
+    assert 'libraries are counted as units' in (later.folder / 'CARD.md').read_text()
+    # the same comparison again writes the same file: in full, never pointing to itself
+    (r,) = units(hicrun.compare(frac, ds, reference='wt'))
+    assert not rs.pointer(r)
 
 
 def test_evidence_that_disagrees_says_which_part_decided():

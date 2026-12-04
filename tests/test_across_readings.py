@@ -1,9 +1,9 @@
 """A reading along the values of one choice (`readings.across`): the rows at each value of the table's
 `by` column are set against the rows at the value the main reading uses, as a fork is set against its base; a table
 that turns at one value raises one 'depends on choice' with every value's numbers, a table that does not turn gives
-one Result line. The four rules of what enters Problems as a fork (`admit`): a sign turn between values that hold 0,
-a cell empty by definition, a pair of conditions of no common registered batch, a declared problem met by a
-parameter's value (a decision not set). Synthetic rows only; nothing here enters a job."""
+one Result line. The rules of what enters Problems as a fork (`admit`): a sign turn between values that hold 0,
+a cell empty by definition, a pair of conditions of no common registered batch. Synthetic rows only; nothing here
+enters a job."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -201,24 +201,6 @@ def test_pairs_of_ranked_conditions_across_batches_are_not_ordered():
     assert len(item['order']) == 3
 
 
-def test_a_declared_fork_met_by_a_parameter_value_is_a_decision_not_set():
-    record = {'name': 'm', 'parameters': {'band': {'default': None}},
-              'problems': [{'kind': 'depends on choice', 'when': 'band == None and band_high_bp > 1000000',
-                            'object': 'amplitude band', 'facts': ['band_high_bp'], 'means': 'the band averages far bins.',
-                            'action': 'give band=[low, high]'},
-                           {'kind': 'validity', 'when': 'band_high_bp > 1000000', 'object': 'wide',
-                            'means': 'm', 'action': 'a'}]}
-    choices = []
-    problems = rs.declared_problems(record, [{'sample': 's', 'band_high_bp': 3000000}], {'band': None},
-                                    choices=choices)
-    assert [p['kind'] for p in problems] == ['validity']
-    (c,) = choices
-    assert c['param'] == 'band' and c['text'].startswith('band = None, a decision not set: amplitude band')
-    assert 'band_high_bp 3e+06' in c['text'] and c['text'].endswith('-> give band=[low, high]')
-    merged = rs.with_unset([{'param': 'band', 'text': 'band = None (default; a decision)'}], choices)
-    assert merged[0]['text'].startswith('band = None (default; a decision); a decision not set: amplitude band')
-
-
 def test_check_record_reads_across():
     record = _record({})
     record['_path'] = 'm.yaml'
@@ -310,10 +292,7 @@ def test_a_map_with_no_size_that_passes_is_finer_not_unknown():
     depth['m'] = _depth(100000, 0.9, 100000)
     finer, _ = api._depth_status(depth, 40000, list(depth))
     p = api._resolution_problem(depth, finer, 40000, 'd')
-    assert (p['n'], p['of']) == (3, 3) and 'not known' not in p['text']
-    assert 'finer than the map resolution of 3 of 3 maps (m 100 kb, h1 coarser than 40 kb (70.6 % of its 40 kb bins' \
-        in p['text']
-    assert 'no stored size of h0, h1 passes the rule' in p['action']
+    assert (p['n'], p['of']) == (3, 3) and 'not known' not in p['text'] and set(p['items']) == {'m', 'h0', 'h1'}
     # a layer coarser than the size examined: not known (a coarser layer may pass)
     p = api._resolution_problem({'h0': _depth('', 0.786, 40000)}, ['h0'], 100000, 'd')
     assert 'not known' in p['text'] and p['n'] == 1

@@ -60,9 +60,27 @@ HEADER = ('# Run log\n\nOne line per call (measure, compare, query), appended wh
           'the call\'s result file. Read that file whole; the call also printed it.\n\n')
 
 
+ASSETS_SAID = ' (at the first call; a result file names its set only when it is another)'
+
+
 def _header():
-    """The run log's head: what it holds, and the asset set of the first call (each result names its own)."""
-    return HEADER + f'{config.assets_text()} (at the first call; each result file names the one it used)\n\n'
+    """The run log's head: what it holds, and the asset set of the first call (a result made with another names its
+    own, result.render)."""
+    return HEADER + f'{config.assets_text()}{ASSETS_SAID}\n\n'
+
+
+def head_assets(work=None):
+    """The asset set the run log's head names ('Assets: ...'), or None when there is no run log yet."""
+    try:
+        with path(work).open() as handle:
+            for line in handle:
+                if line.startswith('Assets: '):
+                    return line.rstrip('\n').split(' (at the first call;')[0]
+                if LINE.match(line):
+                    return None
+    except OSError:
+        return None
+    return None
 
 
 def path(work=None):

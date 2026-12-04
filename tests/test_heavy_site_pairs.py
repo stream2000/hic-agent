@@ -1,6 +1,5 @@
 """site_pair_contacts (site_pairs.py) is a heavy step: keyed on data, parameters, image and a
-version, and an older folder without heavy_version counts as version 1 only when its key is one reproduced from
-site_pairs.py version 1 (the folder name is the proof; its facts are the same in earlier drafts)."""
+version; an older folder without heavy_version is never reused (site_pairs.py is past version 1)."""
 import json
 import os
 import time
@@ -71,29 +70,7 @@ def test_site_pairs_is_heavy_and_a_helper_edit_keeps_its_result(lab):
     assert again.reused and again.folder == first.folder and len(lab.calls) == 1
 
 
-def test_unversioned_folder_with_a_proven_key_is_version_1(lab, monkeypatch):
-    folder = _unversioned(lab, '0123456789abcdef')
-    monkeypatch.setattr(run, '_SITE_PAIRS_V1_KEYS', frozenset({'0123456789abcdef'}))
-    monkeypatch.setitem(run.HEAVY, 'site_pairs.py', 1)
-    reused = pile(lab)
-    assert reused.reused and reused.folder == folder and not lab.calls
-
-
-def test_a_version_1_folder_runs_again_once_the_version_moves_on(lab, monkeypatch):
+def test_an_unversioned_folder_runs_again(lab):
     _unversioned(lab, '0123456789abcdef')
-    monkeypatch.setattr(run, '_SITE_PAIRS_V1_KEYS', frozenset({'0123456789abcdef'}))
-    fresh = pile(lab)           # HEAVY is 2: a folder proven only as version 1 lacks the newer outputs
-    assert not fresh.reused and len(lab.calls) == 1
-
-
-def test_unversioned_folder_with_an_unproven_key_runs_again(lab):
-    _unversioned(lab, 'fedcba9876543210')
-    assert 'fedcba9876543210' not in run._SITE_PAIRS_V1_KEYS
     fresh = pile(lab)
     assert not fresh.reused and len(lab.calls) == 1
-
-
-def test_the_reproduced_version_1_key_is_the_proven_one():
-    assert run._site_pairs_v1({}, {}, '/x/jobs/site_pair_contacts/group-f5bc2598b9ffdf87')
-    assert not run._site_pairs_v1({}, {}, '/x/jobs/site_pair_contacts/group-13b9f14a78c4cfe5')
-    assert not run._site_pairs_v1({}, {}, None)

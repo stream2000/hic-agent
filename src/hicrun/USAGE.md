@@ -19,7 +19,7 @@ This library provides verified Hi-C analyses backed by standard tools in `/opt/i
    - **Choices**: defaults, `auto` picks, and your parameter changes (you may override any parameter; state your reason).
    - **Result**: main readings and intervals, then the forks of a reading read two ways. Open forks `F1..Fk` (under the readings they split) mean valid choices move the conclusion; each branch names its conclusion — report the branch the question asks for and why, or each branch with its numbers. `settled` lines: the conclusion moves, but this call's data exclude a branch (the chosen one and why, the other's numbers kept). `agree` lines: alternative choices give the same conclusion.
    - A sign or order that turns along a choice where the call gives no spread is a fork only between the compared conditions and beyond a tie (under 2 %); otherwise it is a fact line, not a fork.
-   - **Full detail**: `REPORT.md` / `CARD.md` and `steps.tsv` hold complete tables and step breakdowns; `PROBLEMS.md` collects run problems and open forks.
+   - **Full detail**: `REPORT.md` / `CARD.md` and `steps.tsv` hold complete tables and step breakdowns; `PROBLEMS.md` collects run problems and open forks. The Files section lists each file and where it is; a table's columns are on `hic describe <name> --detail` (or its header).
    - Before writing your final answer, scan `$HICRUN_WORK/RUNLOG.md` once: carry every problem or open fork that touches a claim into your answer with its numbers.
 3. **Take numbers from the tables**:
    - `values.tsv` (`result.values()`): one row per sample.
@@ -61,7 +61,7 @@ hic.compare(s, ds, value='strength', reference='...')
 
 ## Depth, Caching, and Runtime
 
-- **Depth**: every map measure records `cis_contacts` and Rao map resolution. Depth-sensitive feature calls (loops, boundaries, domains) automatically equalize depth when depths differ (main = `<col>_equal_depth`, full depth beside); pass `depth_draws=1` to request equal-depth on other measures (full stays main: the depth-matched null; a track given as a result object is redone on the drawn maps, a file stays as given) or `depth_draws=0` to disable it. The compartment queries' `depth_draws=auto` draws when the compared maps differ by 4× or more.
+- **Depth**: every map measure records `cis_contacts` and Rao map resolution. Depth-sensitive feature calls (loops, boundaries, domains) automatically equalize depth when depths differ (main = `<col>_equal_depth`, full depth beside); pass `depth_draws=1` to request equal-depth on other measures (full stays main: the depth-matched null; a track given as a result object is redone on the drawn maps, a file stays as given) or `depth_draws=0` to disable it. The compartment queries do not draw by default (`depth_draws=0`); `depth_draws=1` adds equal-depth rows beside full depth for the strength read on each map's own E1.
 - **Cores & time**: a call runs jobs in parallel up to `HICRUN_CORES` (default: all CPUs; `cores_per_job=` overrides per-job cores). Concurrent calls do not share that cap — when running `k` calls at once, set `HICRUN_CORES=<cores/k>` on each. Queries can take 30+ minutes.
 - **Caching**: results live under `$HICRUN_WORK` (`/workspace/hic`) and reuse matching cached jobs and any shared heavy-job store (`jobs.tsv` marks `heavy_store`).
 - **Gaps**: if no asset covers a needed step, compute it yourself with `/opt/images` and say so.

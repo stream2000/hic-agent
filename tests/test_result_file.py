@@ -147,25 +147,22 @@ def test_a_change_of_the_other_sign_in_a_beside_reading_is_a_problem(tmp_path, m
     assert 'until then a sign here is no direction under either reading' in flips[0]['action']   # no spread
 
 
-def test_an_auto_rule_is_a_choice_and_its_fallback_a_validity_problem(tmp_path, monkeypatch):
+def test_an_auto_rule_is_a_choice_with_what_it_chose(tmp_path, monkeypatch):
     ds = _registry(tmp_path)
-    auto = {'rule': 'per arm the vector that follows genes best', 'source': 's', 'needs': ['genes'], 'fallback': 'E1'}
+    auto = {'rule': 'per arm the vector that follows genes best', 'source': 's', 'needs': ['genes']}
     record = _record('eig', ['A'], inputs={'map': 'the map', 'genes': 'optional: genes'},
                      parameters={'axis': {'default': 'auto', 'choices': ['auto', 'E1', 'gc'], 'level': 'convention',
                                           'source': 's', 'auto': auto, 'decision': 'the A/B axis'}})
     rs.check_record(record)
     facts = {'wt0': {'axis': {'chosen': {'E1': 40, 'E2': 2}, 'of': 'arms', 'table': 'axes.tsv'}},
              'wt1': {'axis': {'chosen': {'E1': 42}, 'of': 'arms', 'table': 'axes.tsv'}},
-             'ko2': {'axis': {'chosen': 'E1', 'fallback': True, 'reason': 'no gene table'}},
+             'ko2': {'axis': {'chosen': {'E1': 42}, 'of': 'arms'}},
              'ko3': {'axis': {'chosen': {'E1': 42}, 'of': 'arms'}}}
     seen = _fake(tmp_path, monkeypatch, {'eig': record}, lambda m, l: {'A': 0.4},
                  facts=lambda m, l: {'choices': facts[l]} if m == 'eig' else {})
     r = hicrun.measure('eig', ds)
-    rule = [c for c in r.choices if c['param'] == 'axis']
-    assert {c['how'] for c in rule} == {'fallback', 'rule'}
-    assert any('E2 in 2' in c['text'] for c in rule)
-    fallback = [p for p in r.problems if p['kind'] == 'validity' and p['object'] == 'axis']
-    assert len(fallback) == 1 and fallback[0]['items'] == ['ko2'] and 'genes=' in fallback[0]['action']
+    (rule,) = [c for c in r.choices if c['param'] == 'axis']
+    assert rule['how'] == 'rule' and 'E2 in 2' in rule['text'] and rs.is_decision(rule)
     assert all(j['params']['axis'] == 'auto' for j in seen if j['measure'] == 'eig')      # the job key is unchanged
 
 
@@ -399,13 +396,16 @@ def _range_row(p, ref, cond):
     return {'contrast': 'ko vs wt', 'p': p, 'values': json.dumps({'reference': ref, 'condition': cond})}
 
 
-def test_a_comparison_without_a_test_places_each_value_against_the_reference_range():
-    assert rs.reference_range_text(_range_row('', [0.641, 0.788], [0.759, 0.9]), 'wt') == (
-        'values: reference wt 0.641, 0.788 (range 0.641 to 0.788); ko 0.759 inside it, 0.9 above it')
-    assert rs.reference_range_text(_range_row('', [1.0], [0.5, 1.0]), 'wt') == (
-        'values: reference wt 1 (one unit: no range); ko 0.5 below it, 1 equal to it')
-    assert rs.reference_range_text(_range_row('0.04', [1.0, 2.0], [3.0, 4.0]), 'wt') == ''
-    assert rs.reference_range_text({'contrast': 'ko vs wt', 'p': ''}, 'wt') == ''
+@pytest.mark.parametrize('p', ['', '0.333333'])
+def test_comparison_shows_unit_values_against_the_reference_range_even_with_p(p):
+    ref, cond = [0.641, 0.788], [0.759, 0.9]
+    text = rs.reference_range_text(_range_row(p, ref, cond), 'wt')
+    assert all(str(value) in text for value in [*ref, *cond])
+    assert 'inside' in text and 'above' in text
+    text = rs.reference_range_text(_range_row(p, [1.0], [0.5, 1.0]), 'wt')
+    assert 'below' in text and 'equal' in text
+    assert not rs.reference_range_text({'contrast': 'ko vs wt', 'p': p}, 'wt')
+
 
 
 @pytest.mark.parametrize('text', ['a\tb\n1\t2\n', 'a\tb\n1\t2', 'a\tb\n\n1\t\n\t2\n', 'a\tb\n"x\ty"\t2\n',

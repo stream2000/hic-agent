@@ -44,8 +44,8 @@ def _param_lines(spec, keys):
             lines.append(_para(f'rule: {auto["rule"]}' + (f' (source: {auto["source"]})' if auto.get('source') else ''),
                                '      '))
             if needs or 'fallback' in auto:
-                lines.append(_para((f'reads: {needs}. ' if needs else '') + (f'Without it: {auto.get("fallback")!r}, '
-                                   'reported as a problem of the call.' if 'fallback' in auto else ''), '      '))
+                lines.append(_para((f'reads: {needs}. ' if needs else '') + (f'Without it: {auto.get("fallback")!r}.'
+                                                                        if 'fallback' in auto else ''), '      '))
         if entry.get('says'):
             lines.append(_para(entry['says'], '      '))
         if entry.get('source'):

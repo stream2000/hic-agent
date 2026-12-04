@@ -216,17 +216,10 @@ class Dataset:
 
     def fasta(self):
         """The assembly's genome FASTA with its .fai index, or None: the registration's `genome_fasta` (or `fasta`),
-        else the FASTA input named in the references root's manifest.json for this assembly. Read for GC when the GC
-        table of a bin size is missing (the recipe computes GC from the sequence)."""
-        candidates = [self.record.get('genome_fasta'), self.record.get('fasta')]
-        manifest = config.references() / str(self.assembly) / 'manifest.json'
-        if manifest.is_file():
-            import json
-            try:
-                inputs = json.loads(manifest.read_text()).get('inputs') or []
-            except ValueError:
-                inputs = []
-            candidates += [x.get('path') for x in inputs if isinstance(x, dict)]
+        else <references>/<assembly>/genome.fa. Read for GC when the GC table of a bin size is missing (the recipe
+        computes GC from the sequence)."""
+        candidates = [self.record.get('genome_fasta'), self.record.get('fasta'),
+                      config.references() / str(self.assembly) / 'genome.fa' if self.assembly else None]
         for c in candidates:
             if c and str(c).endswith(('.fa', '.fasta', '.fna', '.fa.gz', '.fasta.gz')) and Path(c).is_file() \
                     and Path(f'{c}.fai').is_file():
@@ -255,7 +248,7 @@ class Dataset:
             found = self.fasta()
             if found is None:
                 raise FileNotFoundError(f'no genome FASTA (with .fai) for assembly {self.assembly}: give genome_fasta in the '
-                                        'registration or list it in the references manifest')
+                                        'registration or put genome.fa (with .fai) in the references root under the assembly')
             return found
         if kind not in ('gc', 'arms'):
             raise ValueError(f'unknown reference kind {kind!r} (gc, arms, fasta)')

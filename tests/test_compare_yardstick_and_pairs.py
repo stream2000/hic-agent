@@ -192,3 +192,67 @@ def test_pair_by_refuses_a_table_with_two_rows_of_one_key_and_a_measure_result(t
         hicrun.compare(_table(tmp_path / 't.tsv', rows), ds, value='share', reference='wt', pair_by='chrom')
     with pytest.raises(api.MeasureError, match='not a MeasureResult or a dict'):
         hicrun.compare({'wt_E1': 1}, ds, reference='wt', pair_by='chrom')
+
+
+def test_compare_reads_a_named_column_from_a_group_job_summary(tmp_path, fake_job):
+    ds = _registry(tmp_path)
+    values = {sample.name: i for i, sample in enumerate(ds.samples(), 1)}
+    summary = _table(tmp_path / 'summary.tsv', [
+        {'sample': sample, 'center': -pooled, 'center_pooled': pooled} for sample, pooled in values.items()
+    ])
+    job = JobResult('group', tmp_path, {'summary': summary}, {}, {}, [], 0, False)
+    spec = {'summary': {'table': 'summary', 'columns': ['center']}}
+    result = api.MeasureResult('profile', spec, {}, {}, {'group': job}, tmp_path, ds, per='group')
+    _table(result.values_path, [{'sample': sample, 'center': -pooled} for sample, pooled in values.items()])
+
+    out = hicrun.compare(result, ds, value='center_pooled', reference='wt')
+    assert out.design['value'] == 'center_pooled'
+    assert {row['sample']: row['value'] for row in fake_job[-1]} == values
+
+    with pytest.raises(api.MeasureError):
+        hicrun.compare(result, ds, value='absent', reference='wt')
+
+    _table(tmp_path / 'summary.tsv', [
+        {'sample': sample, 'center_pooled': pooled, 'set': name}
+        for sample, pooled in values.items() for name in ('a', 'b')
+    ])
+    with pytest.raises(api.MeasureError):
+        hicrun.compare(result, ds, value='center_pooled', reference='wt')
+
+
+@pytest.mark.parametrize('pair_by', ['chrom', ('chrom1', 'chrom2')])
+def test_compare_pairs_chromosome_aliases_across_samples(tmp_path, fake_job, pair_by):
+    ds = _registry(tmp_path)
+    cols = (pair_by,) if isinstance(pair_by, str) else pair_by
+    rows = [{'sample': sample, **{c: f'{prefix}{i}' for i, c in enumerate(cols, 1)}, 'score': score}
+            for sample, prefix, score in [('wt_E1', 'chr', 1), ('ko_E1', '', 2)]]
+    path = tmp_path / 'scores.tsv'
+    out = hicrun.compare(_table(path, rows), ds, value='score', reference='wt', pair_by=pair_by)
+    paired = out.paired['ko vs wt']
+    assert paired['n'] == len(rows) // 2
+    assert paired['change'] == rows[1]['score'] - rows[0]['score']
+
+    with pytest.raises(api.MeasureError):
+        hicrun.compare(_table(path, [*rows, dict(rows[0], **{cols[0]: '1'})]), ds,
+                       value='score', reference='wt', pair_by=pair_by)
+
+
+@pytest.mark.parametrize('exact, mode', [(True, 'exact'), (False, 'Monte Carlo')])
+def test_compare_presents_permutation_tails_by_design(tmp_path, exact, mode):
+    # A recipe row carries separate tails and floors. The runtime presents those fields and the actual mode.
+    common = dict(contrast='ko vs wt', scope='all', exact=exact, n_reference=2, n_condition=2, effect=1)
+    rows = [dict(common, test='rank-sum', design='unpaired', p='0.333333', p_floor='0.333333',
+                 p_less='1', p_greater='0.166667', p_floor_one_sided='0.166667', primary=False),
+            dict(common, test='sign-flip', design='pairs', p='0.5', p_floor='0.5',
+                 p_less='1', p_greater='0.25', p_floor_one_sided='0.25', primary=True,
+                 p_parametric='0.007', parametric_test='paired t-test')]
+    design = dict(reference='wt', conditions=['ko'], units={'wt': ['w1', 'w2'], 'ko': ['k1', 'k2']},
+                  strata_field=None, pairs=[], within=None, level=None)
+    out = api.CompareResult(tmp_path, rows, design)
+    api._compare_card(tmp_path, 'score', design, rows, out)
+    for page in (api._compare_text(out, 'score', None), out.card()):
+        for row in rows:
+            line = next(line for line in page.splitlines() if row['test'] in line and 'two-sided p' in line)
+            assert all(label in line for label in (mode, 'one-sided p', 'two-sided p'))
+            assert line.count('floor' if not exact else 'minimum p') == 2
+        assert '(parametric p' in page and rows[1]['parametric_test'] in page

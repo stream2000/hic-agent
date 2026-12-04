@@ -17,8 +17,8 @@ A problem is a dict:
 Problems are merged by (kind, object, measure): one line per thing, whatever the number of objects or steps.
 
 A choice is a dict {param, value, how, default, text}: how is 'changed' (the caller's), 'hicrun' (set by the runtime),
-'resolved' (a default resolved for this call), 'rule' (an `auto` rule of the measure), 'fallback' (the rule could not
-be used), 'default' (a parameter marked `decision:`, at its default) or 'note' (a runtime decision named by its text).
+'resolved' (a default resolved for this call), 'rule' (an `auto` rule of the measure), 'default' (a parameter marked
+`decision:`, at its default) or 'note' (a runtime decision named by its text).
 
 Readings (a measure's `readings:`): main, also and beside, each {column, table, where, answers, differs_by, of}, with
 this call's values. An `also` reading is the main reading of another comparison the call makes (each stratum read
@@ -1136,15 +1136,13 @@ def when_words(cond):
     return ' and '.join(out)
 
 
-def declared_problems(record, rows, params=None, units=None, choices=None):
+def declared_problems(record, rows, params=None, units=None):
     """The measure's `problems:` judged on each row of the summary (one per sample, or per sample and set), each
     condition as one problem: in how many rows it holds, the total of its count column and the rows with most, and
     this call's value of each `facts` column (a range over the rows where it holds), the facts to judge it by.
     `params`: this call's parameters (a `when` part `<parameter> == <value>`); `units`: {condition: units} of this
     call and {sample: condition}, read as `units_per_condition` (the units of the row's condition; a row of no one
-    condition, a group row, takes the fewest of any condition). Both are known before any job: rendering only.
-    A 'depends on choice' met by a parameter's value is a decision not set, not a fork (admit('declared')): it is no
-    problem, and with `choices` (a list) it is added there as the parameter's Choices line with the same facts."""
+    condition, a group row, takes the fewest of any condition). Both are known before any job: rendering only."""
     out = []
     per = 'samples' if len({r.get('sample') for r in rows}) == len(rows) else 'rows'
     unit_counts, condition_of = (units or ({}, {}))
@@ -1176,41 +1174,17 @@ def declared_problems(record, rows, params=None, units=None, choices=None):
         if UNITS_PER_CONDITION in spec['when'] and unit_counts:
             text += ' Units per condition in this call: ' + '; '.join(f'{c} {n}' for c, n in unit_counts.items()) + '.'
         text += f' Every one: {spec["table"]}.' if spec.get('table') else ''
-        if not admit('declared', spec=spec, record=record):
-            if choices is not None:
-                param = next(m.group(1) for part in str(spec['when']).split(' and ')
-                             for m in [WHEN_WORD.match(part)] if m and not WHEN.match(part))
-                choices.append({'param': param, 'value': (params or {}).get(param), 'how': 'default', 'default': None,
-                                'text': f'{param} = {(params or {}).get(param)!r}, a decision not set: {text} '
-                                        f'{spec["means"][0].upper()}{spec["means"][1:].rstrip(".")}. -> {spec["action"]}',
-                                'decision': first_sentence(spec['means'])})
-            continue
         out.append(problem(spec['kind'], spec['object'], text, spec['means'], spec['action'], n=len(hit),
                            of=len(judged), unit=per, items=ranked, measure=record['name']))
-    return out
-
-
-def with_unset(choices, unset):
-    """The call's choices with each decision not set (declared_problems) said on its parameter's line: appended to the
-    line the parameter already has, else a line of its own."""
-    out = [dict(c) for c in choices]
-    for u in unset:
-        have = next((c for c in out if c.get('param') == u['param']), None)
-        if have is None:
-            out.append(u)
-            continue
-        tail = u['text'].split(', a decision not set: ', 1)[-1]
-        have['text'] += f'; a decision not set: {tail}'
-        have.setdefault('decision', u['decision'])
     return out
 
 
 # ------------------------------------------------------------------------------------------------------- choices
 
 def _facts_choices(jobs, param):
-    """{chosen: {value: count}, of, fallback: [labels], reasons, table, jobs} from the jobs' facts `choices[param]`, or
-    from a plain facts[param] string (the value each job used), or None."""
-    out = {'chosen': {}, 'of': '', 'total': 0, 'fallback': [], 'reasons': [], 'table': '', 'jobs': 0, 'notes': []}
+    """{chosen: {value: count}, of, table, jobs, notes} from the jobs' facts `choices[param]`, or from a plain
+    facts[param] string (the value each job used), or None."""
+    out = {'chosen': {}, 'of': '', 'total': 0, 'table': '', 'jobs': 0, 'notes': []}
     found = False
     for job in jobs:
         facts = getattr(job, 'facts', None) or {}
@@ -1231,10 +1205,6 @@ def _facts_choices(jobs, param):
             out['total'] += 1
             out['of'] = out['of'] or 'samples'
         out['of'] = out['of'] or spec.get('unit') or (spec['of'] if isinstance(spec.get('of'), str) else '')
-        if spec.get('fallback'):
-            out['fallback'].append(job.label)
-        if spec.get('reason') and spec['reason'] not in out['reasons']:
-            out['reasons'].append(spec['reason'])
         for k in ('unranked_means', 'means'):
             if spec.get(k):
                 out['notes'].append(f'{job.label}: {spec[k]}')
@@ -1253,45 +1223,23 @@ def _chosen_text(info):
 
 
 def rule_choices(record, params, given, jobs):
-    """(choices, problems) of the parameters left at 'auto': what the measure's rule (`auto:`) or the recipe chose, from
-    the jobs' facts; a rule that could not be used gives a validity problem."""
-    choices, problems = [], []
+    """The choices of the parameters left at 'auto' with a rule (`auto:`): what the recipe chose, from the jobs'
+    facts."""
+    choices = []
     for name, entry in (record.get('parameters') or {}).items():
         if not isinstance(entry, dict) or name in given or params.get(name) != 'auto':
             continue
         auto = entry.get('auto') or {}
         info = _facts_choices(jobs, name)
-        rule = f' (rule: {auto["rule"]})' if auto.get('rule') else ''
         if info is None:
-            if auto:
-                choices.append({'param': name, 'value': 'auto', 'how': 'rule', 'default': 'auto',
-                                'text': f'{name} = auto: the recipe did not report its choice{rule}', **decision_of(entry)})
             continue
+        rule = f' (rule: {auto["rule"]})' if auto.get('rule') else ''
         table = f'. Every one: {info["table"]}' if info['table'] else ''
         if info['notes']:
             table += '. ' + '; '.join(info['notes'][:3]) + (f'; +{len(info["notes"]) - 3} more' if len(info['notes']) > 3 else '')
-        if info['fallback'] and auto:
-            fb = auto.get('fallback')
-            reason = '; '.join(info['reasons'][:2]) + (f' (+{len(info["reasons"]) - 2} more on the card)'
-                                                        if len(info['reasons']) > 2 else '') or 'its inputs were missing'
-            choices.append({'param': name, 'value': fb, 'how': 'fallback', 'default': 'auto',
-                            'text': f'{name} = auto: {reason} -> {fb} in {len(info["fallback"])} of {info["jobs"]} '
-                                    f'samples{rule}{table}', **decision_of(entry)})
-            other = [c for c in entry.get('choices') or [] if c not in ('auto', fb)]
-            needs = auto.get('needs') or []
-            problems.append(problem(
-                'validity', name, f'The {name} rule could not be used ({reason}), so {name}={fb!r} was used.',
-                auto.get('fallback_means') or auto.get('means') or f'the rule exists because {fb} is not always right: '
-                f'{auto["rule"]}',
-                '; '.join([*([', '.join(f'{x}=<...>' for x in needs) + ' lets the rule run'] if needs else []),
-                           *([f'{name}={o!r}' for o in other])]),
-                n=len(info['fallback']), of=info['jobs'], unit='samples', items=info['fallback'],
-                measure=record['name']))
-            if len(info['fallback']) == info['jobs']:
-                continue
         choices.append({'param': name, 'value': 'auto', 'how': 'rule', 'default': 'auto',
                         'text': f'{name} = auto: {_chosen_text(info)}{rule}{table}', **decision_of(entry)})
-    return choices, problems
+    return choices
 
 
 NUMBER = re.compile(r'(?<![A-Za-z_\d.])[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?(?![A-Za-z_\d])')
@@ -1396,9 +1344,9 @@ def decision_of(entry, wanted=True):
 
 def is_decision(choice):
     """A choice PROBLEMS.md lists under the decisions the claims rest on: a parameter marked `decision:` (at its default
-    or changed by the caller), a library decision with its reason, an `auto` rule's choice or its fallback. Defaults
+    or changed by the caller), a library decision with its reason, an `auto` rule's choice. Defaults
     resolved for the call and the runtime's own settings are not."""
-    return bool(choice.get('decision')) or choice.get('how') in ('rule', 'fallback')
+    return bool(choice.get('decision')) or choice.get('how') == 'rule'
 
 
 # ------------------------------------------------------------------------------------------------------ readings
@@ -3199,7 +3147,10 @@ def render(heading, line2, problems, choices, result_lines, files):
     if files:
         width = max(len(f) for f, _ in files) + 2
         out += ['## Files', *[f'{f.ljust(width)}{what}' for f, what in files]]
-    out += ['', config.assets_text()]          # which asset set made this result
+    from hicrun import runlog
+    assets = config.assets_text()
+    if assets != runlog.head_assets():          # the run log's head names the set of the run; another is named here
+        out += ['', assets]
     return '\n'.join(out).rstrip() + '\n'
 
 
@@ -3294,7 +3245,7 @@ def _decision_lines(calls):
     for c in calls:
         for d in c.get('decisions') or []:
             key = (d.get('of'), d.get('param'), repr(d.get('value')), d.get('how'),
-                   d.get('text') if d.get('how') in ('rule', 'fallback') else '')
+                   d.get('text') if d.get('how') == 'rule' else '')
             groups.setdefault(key, {'d': d, 'calls': []})['calls'].append(c['call'])
     out = []
     for g in groups.values():
@@ -3346,11 +3297,6 @@ def problems_page(calls):
     return '\n'.join(out).rstrip() + '\n'
 
 
-def columns_text(columns, limit=8):
-    names = [str(c) for c in columns]
-    return ', '.join(names[:limit]) + (f', ... ({len(names)} columns)' if len(names) > limit else '')
-
-
 # ---------------------------------------------------------------------------------------------------- compare
 
 def primary_rows(rows):
@@ -3373,19 +3319,57 @@ def result_rows(rows):
             and num(r.get('effect')) is None else r for r in primary_rows(rows)]
 
 
-def test_row_text(r):
-    """One primary test row: test, n and what n counts, effect, p, smallest p the design allows, q."""
-    head = f'{r.get("contrast", "")}: {r.get("test", "") or "no test"}'
-    n = f'n {r.get("n_reference", "")}/{r.get("n_condition", "")}' + (f' {r["p_counts"]}' if r.get('p_counts') else '')
-    p = r.get('p', '')
-    parts = [n, f'effect {g(r.get("effect", ""))}']
-    if num(p) is not None:
-        parts += [f'p {g(p)}', f'q {g(r.get("q_bh", ""))}']
-        floor = num(r.get('p_floor'))
-        if floor is not None:
-            parts.append(f'p floor {g(floor)}' + (' (no p below it is possible with these units)' if floor >= 0.05 else ''))
+def _permutation_mode(r):
+    """How the null distribution was computed, including rows written with only the method name."""
+    exact = str(r.get('exact', '')).lower()
+    method = r.get('method') or ''
+    if exact in ('true', 'false'):
+        return 'exact' if exact == 'true' else 'Monte Carlo'
+    if method.endswith('_mc'):
+        return 'Monte Carlo'
+    if method.endswith('_exact') or method.endswith('(exact)'):
+        return 'exact'
+    return ''
+
+
+def compare_p_text(r):
+    """Directional tails and the two-sided test, with their reported floors and a parametric note when supplied."""
+    parts = []
+    if num(r.get('p')) is not None:
+        mode = _permutation_mode(r)
+        floor_label = {'exact': 'minimum p', 'Monte Carlo': 'sampling floor'}.get(mode, 'p floor')
+        two = f'two-sided p {g(r["p"])}'
+        if num(r.get('p_floor')) is not None:
+            two += f' ({floor_label} {g(r["p_floor"])})'
+        if mode:
+            parts.append(f'{mode} permutation')
+        parts.append(two)
+        tails = [f'{direction} {g(r[key])}' for key, direction in
+                 (('p_less', 'condition < reference'), ('p_greater', 'condition > reference'))
+                 if num(r.get(key)) is not None]
+        if tails:
+            one = 'one-sided p ' + ', '.join(tails)
+            if num(r.get('p_floor_one_sided')) is not None:
+                one += f' ({floor_label} {g(r["p_floor_one_sided"])})'
+            parts.append(one)
+        if num(r.get('q_bh')) is not None:
+            parts.append(f'q {g(r["q_bh"])}')
     else:
         parts.append('no p' + (f' ({r["note"]})' if r.get('note') else ''))
+    if num(r.get('p_parametric')) is not None:
+        test = r.get('parametric_test')
+        parts.append(f'(parametric p {g(r["p_parametric"])}' + (f', {test})' if test else ')'))
+    return ', '.join(parts)
+
+
+def test_row_text(r):
+    """One comparison row with the test, unit counts, effect and p-values."""
+    test = r.get('test') or 'no test'
+    if _permutation_mode(r) and test.startswith('exact '):
+        test = test[len('exact '):]
+    head = f'{r.get("contrast", "")}: {test}'
+    n = f'n {r.get("n_reference", "")}/{r.get("n_condition", "")}' + (f' {r["p_counts"]}' if r.get('p_counts') else '')
+    parts = [n, f'effect {g(r.get("effect", ""))}', compare_p_text(r)]
     if r.get('design') == 'within_stratum' and r.get('stratum_effects'):
         try:
             each = ', '.join(f'{k} {g(v)}' for k, v in json.loads(r['stratum_effects']).items())
@@ -3415,11 +3399,8 @@ def unit_side(r):
 
 
 def reference_range_text(r, reference):
-    """For a primary row with no test (n <= 2 units on a side), where each condition unit's value lies against the
-    range of the reference units: inside it, above it or below it (equal to it with one reference unit). A description
-    on the values the row holds (its `values` column), with no threshold and no verdict; '' when the row has a p or no
-    values."""
-    if num(r.get('p')) is not None or not r.get('values'):
+    """Where each condition unit's value lies against the range of reference units, when the row holds their values."""
+    if not r.get('values'):
         return ''
     try:
         vals = json.loads(r['values'])
