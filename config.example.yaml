@@ -1,0 +1,9 @@
+# hicrun settings. Point HICRUN_CONFIG at a copy; an environment variable (HICRUN_ASSETS, ...) wins over a key here.
+# assets: /data/hicagent-assets
+# references: /data/hicagent/references
+# images: /data/hicagent/images
+# registry: /data/hicagent/registry          # or a list of folders and files
+# work: /data/hicagent/work                  # default ./hic under the current folder
+# cores: 16
+# gpu: 0
+# heavy_store: /data/hicagent/heavy-store    # read-only finished heavy jobs shared across work folders (HICRUN_HEAVY_STORE)

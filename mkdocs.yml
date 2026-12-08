@@ -1,0 +1,8 @@
+site_name: HiCAgent
+docs_dir: docs
+use_directory_urls: false
+nav:
+  - Home: index.md
+  - Testing: TESTING.md
+  - Interaction design: interaction-design.md
+  - Evaluation: evaluation.md

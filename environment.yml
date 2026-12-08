@@ -1,0 +1,29 @@
+name: hicagent
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - python=3.12
+  - numpy<2.1
+  - pandas=2.3.3  # cooltools 0.7.0 dotfinder requires pre-3 idxmin all-NA behavior
+  - tabulate=0.9.0
+  - scipy
+  - scikit-image
+  - threadpoolctl
+  - pyarrow
+  - h5py
+  - pyyaml
+  - jsonschema
+  - pyfaidx
+  - bioframe
+  - cooler=0.9.3
+  - cooltools=0.7.0  # eigs_cis temporarily replaces scipy.sparse.linalg.eigsh during cooltools.eigs_cis to seed its start vector (cooltools.lib.numutils.get_eig passes none); recheck on any cooltools/scipy upgrade
+  - matplotlib
+  - pytest
+  - pytest-timeout
+  - pytest-xdist
+  - pip
+  - pip:
+      - mcp>=2,<3
+      - hicreppy==0.1.0

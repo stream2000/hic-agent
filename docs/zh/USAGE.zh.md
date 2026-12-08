@@ -1,0 +1,113 @@
+---
+title: "验证过的 Hi-C 分析：`hic` 与 `import hicrun`"
+status: current
+source: "src/hicrun/USAGE.md (git blob 08fa552860e5)"
+---
+
+> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 08fa552860e5，2026-12-07 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+
+# 验证过的 Hi-C 分析：`hic` 与 `import hicrun`
+
+这个库提供经过验证的 Hi-C 分析，底层调用 `/opt/images` 中的标准工具。做同类分析前，优先用它们：
+
+- **查询（Query）**：端到端回答一类问题的量与比较的固定组合（如比较 A/B 区室）。
+- **量（Measure）**：一个明确定义的指标，在登记镜像中计算，附有默认值、来源与局限说明。
+- **比较（Compare）**：按数据集登记的实验设计做条件间检验（同一生物学单位内的文库先取平均，按队列/批次分层，登记配对按块置换，附带 `p_floor`）。每侧两个单位起给出精确 p（2 对 2：双侧最小 p 为 1/3）；某一侧只有一个单位（或一对登记配对）时不给 p，改为给出每个单位的值相对参照范围的位置。分层决定哪一行是主行：一对配对只有两个文库落在同一批次时才算控制了批次；两侧共有一个批次、另有单位在它之外时，批次内的检验是主行，全部单位的检验列在旁边（`batch not controlled`，和主行一样给出它的各单位相对参照范围的位置；各单位在那一行上的位置不同时，主行会写出来（`against the reference units of the row below (…): … inside it`）：说某个条件落在参照之外前，两行都要读）；两侧没有共有批次时，没有主行，并有一个设计问题说明。p 只从主行读。一个对比在两组单位上读时，它的 beside 和 across 行以所读的单位开头（`stratum B2, n 3/2 units: …`）。无需在它旁边自己重算检验。技术重复可用 `units='pooled'` 或 `units=<field>`；Python 中对按染色体分行的表可用 `pair_by='chrom'`（或 `('chrom1', 'chrom2')`，可选 `weight=<col>`）。
+
+## 工作流
+
+1. **调用前先找并查看资产**：
+   - `hic list [keyword]` — 列出所有查询、量与方法说明。
+   - `hic describe <name> ...` — 选资产（每个回答什么、不回答什么；查询包含哪些步骤）。已有验证查询覆盖所需部分时优先用查询。
+   - `hic describe <name> --detail` — 调用前必读（参数、默认值/来源、决策点、读数、局限、输出表）。给了几个名字时，各页在约 6,000 token 以内整页印出；其余的只点名，并给出单独印出每一页的命令。同一次输出里上面某页已逐字印过的文字只点名（`as on <page> above`）；决策点和 Read first 每页都印。
+   - `hic describe --api` — `import hicrun` 的调用约定：函数签名、各参数能取的值、数据集、样本和结果的字段与方法，从代码生成。每个输入的 Python 形式在 `--detail` 的 Inputs 下；参数错误会给出这些形式和一个能用的调用。
+2. **用数字前先读这次调用的页面（`RESULT.md`）**。每次调用（量、`compare`、查询）都在自己的文件夹里写 `RESULT.md`，结束时印在 stdout，并在 `$HICRUN_WORK/RUNLOG.md` 追加一行。页面依次有四节：
+   - **标题和状态**：`ok`、`<g> problem(s)`（调用有未决分岔时加 `, <f> open fork(s)`，数据选定了一种读法时加 `, <s> settled`）或 `failed`。运行日志那一行给出同样的状态，并点名每个问题和每个未决分岔。
+   - **Problems**：只放门（gate），每个属于一种硬类别（作业失败、被排除、平衡、分辨率、深度、有效性、设计）。门表示某个读数不能照原样读，或者需要你采取行动：每个门写出这次调用发现了什么（带数字）、意味着什么（整句），以及 `->` 可以做什么（一个登记过的参数值、列或调用）。照它去做，或者把它连同数字带进回答。有两种设计门只由登记的设计产生：`one unit a condition`（调用含两个及以上条件、其中有的条件只有一个单位：它们之间的差别是这几张图之间的差别，还不是条件之间的差别；每页一个门）；以及比较的两侧没有共有批次时的 `<batch> and condition`（各行只作描述；在同时含两个条件的批次内比较，或者说明这个差别是条件和批次合在一起的）。
+   - **Choices**：一行。你改过的参数（`(yours)`），标为决策点、停在默认值的参数（`(default, a decision)`：`hic describe <name> --detail` 写了为什么取这个值、另一个值会怎样、什么时候该改），`auto` 选出的值和运行时的选择。依据这次调用的某个事实定下的决策，把这个事实写在方括号里（`depth_draws=0 [maps differ in depth: depth ratio 12.7, …] (default, a decision)`）。任何参数都可以改，但要说明理由。
+   - **Result**：先是一行可选的设计行（比较时：每个条件的单位数、分层、配对，以及每个对比中两侧各落在哪里、主检验剔除了哪些单位、主检验读的是什么），然后每节一张表：`reading | value | basis or range`。第三列写这个值依据什么（一个区间以及它跨的是什么，例如 `within one map`；一个检验和它的 p；一个份额背后的计数），或者指向下面的分岔。区间的一端落在中性值上（0；比值为 1；二选一的份额为 0.5），或离中性值不到区间宽度的几个百分点，就当作压在中性值上：照实说压线，不要说它排除了或包含了中性值（块的另一次抽样可能让那一端越过去）。库不判断方向，只印出配方算出的数。资产声明了一个值要对着哪个数读（同一条件各图之间的同一读数、什么都没变时的本底）时，这个数印在值自己的那句里：`0.41 vs WT among themselves 0.38`。每一行的名字用资产作者的话说明它读的是什么：`<reading> (main: <它回答什么>)`、`<reading> (<它回答什么>)` 或 `<reading> (differs by <choice>)`。比较页的 `not compared` 一节列出量的哪些读数 compare 没有跑，以及它们各回答什么。读数以四种方式出现：
+     - **并排**：同一节里的两行，就同一件事回答不同的问题；每行的名字说明是哪个问题（`<reading> (differs by <choice>)`）。两行都要读；报问题所问的那一行，或两行都报。比较中，主检验旁边的行（不控制批次的全部单位、全部配对）也属于这一种。
+     - 第三列里的 **`opposite sign to <reading>`**：一条事实，不是判定，也不是分岔。这一行与它作为另一种读法所对应的那个读数符号相反（多行时：`in k of N rows: <rows> (sign_differs.tsv)`）。这个差别要不要紧，由你根据两行的值和它们的依据来判断。
+     - 某节下面的 **`settled: <by>: <chosen>. <why>`**：它点名的读数（第三列写 `settled below`）是读同一件事的几种方式，这次调用的数据选定了其中一种，理由连同数字写在后面。它在标题里和门一样醒目地计数：读选中的那一种；如果读另一种，要说明理由。
+     - **`F<k> open: <by>: "<reading>" <conclusion>, ...`** 和 `choose by: ...` 标出声明为同一问题的几种读法得出了不同结论。沿分岔引用找到选择依据，给出问题所问的读数及理由，或并列报告两种读数的数值。查询、量的结果页和 `compare` 都会开分叉；量和比较在两种读数共有的某一行上方向不同（区间跨过中性值是一种状态，落在任一侧的变化是另一种）或给各行排序不同时开分叉。两者一致时合成一句，各带各的数。
+   - **More**：一行列出各文件：`REPORT.md`（每一行的全文：每个门的完整含义和来源步骤，每一行的注释；查询的步骤和表），`values.tsv`、`sign_differs.tsv`、`steps.tsv`、`CARD.md`。表的列见 `hic describe <name> --detail`（或表头）。
+   - 写最终回答前，通读一遍 `$HICRUN_WORK/RUNLOG.md`（旁边的 `PROBLEMS.md` 汇总了本次运行的问题、你的结论所依赖的决策和未决分岔，跨调用各列一次）：凡是触及某条结论的问题或未决分岔，都要连同数字带进回答。几次调用报同一个问题、各有各的数字时，每次调用各留一行（数字和结果文件），它们共有的含义只在后面写一次，放在缩进的 `For each:` 行里。
+3. **从表格取数**：
+   - `values.tsv`（`result.values()`）：每个样本一行。
+   - `comparison.tsv` 每行是按登记设计做的一项检验，记录 `n`、`p_counts`、效应、`p` 和 `p_floor`。`primary` 标记每个键和对比的主检验。BH 将所比读数在所有选中键和对比上的有限主 p 值合为一族。筛选会改变这一族。
+   - 登记给条件排了序时（数据集记录里的 `series: {time: <field>}`，比较三个或更多条件，每个条件在该字段上只有一个数值），还多一节 `order`：沿这个顺序的趋势（按单位的 Jonckheere-Terpstra：每个单位都在两个以上水平上读过时在单位内，否则每个单位都只在一个分层里时在分层内，否则在全部单位上；tau、双侧 p、单侧上升和下降 p 及其下限），以及相邻水平之间的每一步，在全部单位上和按分层给出，并指出最大的一步。趋势不是对比，不进 BH 族；每一步的检验就是以前一水平为参照的那个对比。两者都在 `order.tsv`（`result.order`）里。
+   - 量自带表格里的 `p` 数的可能是 bin、基因或区域，而非生物学单位（见 `hic describe <name> --detail`）。表格本身不含结论词。
+
+## 命令
+
+```bash
+hic list [keyword]                      # 所有查询、量与方法说明
+hic describe <name> ...                 # 选资产：回答什么 / 不回答什么
+hic describe <name> --detail            # 参数（默认值、来源）、决策点、局限
+hic datasets                            # 已登记的数据集
+hic samples <dataset> [--depth]         # 条件、单位、队列、配对、分辨率、特征文件、备注、登记文件
+hic query <name> <dataset> reference='<cond>' condition='<cond>' [key=value ...]
+hic measure <name> <dataset> --samples a,b [key=value ...]
+hic compare <table.tsv> <dataset> --value <col> --reference '<cond>' [--units registry|pooled|samples|<field>]
+hic ledger                              # 本工作目录已计算的全部记录
+```
+
+- `hic query` 只接受其定义页列出的参数（`label=`、`units=`、`cores_per_job=` 属于 `hic measure`；`depth_draws=` 只在查询页列出时才能用）。
+- `hic samples <dataset>` 列出的登记文件需按路径传入。它的 `features` 列和表下面的清单列出每个样本登记的特征文件（发表的环列表、峰）：这是别的运行的结果，没有量会自己去读它们；要用时把它交给接收这类文件的输入（`reference_loops calls={name: path}`、`loop_strength loops=`）。
+- 登记里没有的条件名会被拒绝，报错列出每个条件和它的样本。
+- 在宿主机上运行 `hic` 和 `import hicrun`，不要在 `apptainer exec` 里面：每个作业在它自己的镜像里启动，在容器内发起的调用会被拒绝并说明原因。
+
+## Python
+
+```python
+import hicrun as hic
+ds = hic.dataset('<dataset>')
+out = hic.query('compartment_comparison', ds, reference='...', condition='...')
+e1 = out.results['e1']                  # 单步结果：.values()、.tables()、.folder
+s = hic.measure('compartment_strength', ds, samples=[...], track=e1, n_groups=38)
+hic.compare(s, ds, value='strength', reference='...')
+```
+
+- **查询步骤与单步表格**：`out.results` 将步骤名映射到对应结果（用 `list(out.results)` 或 `steps.tsv` 查看步骤名）。任意量结果上：`.values()` 读取 `values.tsv`（`<col>_equal_depth` 保存等深汇总列）；`.tables('<name>')` 返回各作业的 `{label: Path}`；`.table('<name>', label='<sample>')` 返回单个 `Path`（按样本运行的量必须传 `label=`）；`.equal_depth` 列出各次等深抽样的 `MeasureResult`（每次抽样一个，未抽样则为空）。
+- 结果对象属性：每种结果都有 `.status`、`.problems`（它的门，也叫 `.gates`）、`.choices`、`.text`（页面）、`.result_path` 和 `.folder`。量另有 `.readings`（声明的读数和这次调用的值）；查询另有 `.results`、`.readings`（页面上的行：`key`、`section`、`label`、`value`、`basis`、`conclusion`）和 `.forks`（页面上的分岔：`id` 为 `F1..` 或 `settled`，`by`，`readings`（它那些行的键），`choose_by`，`status`（`open` / `settled`），`chosen`，`why`）。
+- **把 `hic.measure` 返回的结果对象直接传给 `hic.compare`**，不要自己从 `values.tsv` 重新拼表：只有结果对象才带旁侧读数和跨选项表，compare 会在同一设计上把它们一起比。比较自己拼的表（含 `pair_by='chrom'`）时，传 TSV 文件路径，不要传 Python 列表。把结果对象作为输入传给量时，量读的是 `--detail` 里那个输入那一行点名的表（例如 `halves=` 读 `compartment_split_half` 结果的 halves 表）。
+- **按键比较**，例如 `hic.compare(result, ds, value='oe', reference='...', where={'class': '*:across_flanks', 'contact': 'cis'})`。筛选字段可用精确值、含 `*` 的区分大小写的通配模式，或由两者组成的列表。声明的键条件用于选行。对于声明在非键字段上的显示条件，任一参加比较的样本满足条件即可显示该键，并使用所有符合比较范围的样本。用精确的键值明确选到一个键时，即使显示条件不满足，也可读取。页面最多容纳 12 个行键 × 对比组合。超限时可执行错误中给出的缩小范围的调用，沿用原分析设计。多键结果的 `result.by_key` 以 `(列名, 值)` 对组成的元组为键，值是各键的 `CompareResult`。
+- **染色体敏感性**逐一删去每条染色体及涉及它的染色体对，给出重算效应的范围。每侧仅一个单位、量声明的可加分块能复原完整读数和效应、且每次删减都有值时才显示。等深读数须只有一次能对齐的抽样。可把这项图内范围和效应并读。
+- **登记的输入**：`--detail` 写明某个输入接受本组装版本的登记名（基因注释）时，不给就绑定到唯一的登记匹配，需要它的那个问题会写出用了哪一份；有多份时，那个问题列出它们并给出指定其中一份的调用（`genes=<name>`）。
+- 定义里标明*按内容读取*的输入（如 `mask=`）接收其他调用写出的文件路径，并按文件内容计算缓存键。
+- 字典只能用在 `--detail` 的 Python 形式给出了 `{name: table}`（命名文件）或 `{sample: path}`（按样本的量的输入）的地方；字典的每一项是一张表（一个样本的结果、一个组结果或一个路径）。
+
+## 集合、对象与染色体
+
+- **量自己做出来的输入**：`--detail` 写着某个输入由另一个量做出来时，不给这个输入，就用这次调用的参数把它做成那个量自己的缓存作业（Choices 和量卡片会点名）；做出来的输入的问题在这一页上整句印出。给了这个输入就照原样读，做它用的那几个参数就不再读。
+- **把逐样本结果交给下一个量**：读全部图的组量（`loop_strength loops=`）在所有图上读同一个集合。多个样本的 `loop_calls` 结果传到那里会被拒绝：先把各样本的叫环合起来（`reference_loops calls=<那个结果>`），或者只给一个样本的。
+- **环**：`loop_calls` 用 cooltools dots 在 10 和 25 kb 两层叫环，两层的结果照 HiCCUPS 合并自己各层的办法合在一起；在 CPU 上每层每张图约 3–4 分钟。Juicer HiCCUPS（`caller=hiccups`，cooler 上要配 `resolution=5000`）是实验室流程的叫环器，每张图约要一小时 GPU；如果图上的环比 dots 能叫的最短距离还短（几 kb 的环），dots 几乎叫不出环，页上的问题会让你给 `caller=hiccups` 并把 `hiccups_resolutions` 设到这张图的细层。环数只在同一个叫环器、同一组层之间比。`reference_loops` 做出所有样本都在上面读的那个集合：不给 `calls=` 时，它把每个条件的图合并后用 `loop_calls` 叫环（`pool=full_depth`，每个条件、每层一个缓存作业，所以换一个 `set=` 读的是同一批叫环）；`set=union`（默认，所有条件的叫环）、`reference` 或 `specific`（点名的条件里参照没有的叫环）。给了 `calls=`（一个 `loop_calls` 结果，或环列表组成的 `{name: BEDPE}`），就照原样读。集合只做一次，在两种深度上都照原样读。
+- **染色体**：环、边界和域的量默认读常染色体和 X（`chroms=all_nuclear`）。登记字段 `contig_base` 可把已分相的 contig 映射到组装染色体。范围按组装染色体确定，分部读数按 contig 名分开呈现登记的 X 拷贝。`chroms=autosomes` 选常染色体。对 `insulation_profile` 等分相剖面量，给一份参考坐标 BED。位点会在轨道中的匹配拷贝上读取。若 BED 已使用轨道里存在的 contig 名，就直接在该 contig 上读。
+- **分半**：`map_halves` 把两半标成 `<sample>_half1@<split>` 和 `<sample>_half2@<split>`（split 标明是哪一次抽样），下游直接把这两个标签当样本名用。在一半上做的选择，对同一次分半的另一半算作另一张图。
+- **把两次调用的对象接在一起**（域角上的环、环锚点上的位点）：只在每个输入的调用都读过的染色体上读，第三列写出丢掉了什么（`chroms_left_out: ...`，点名哪次调用没读那些染色体）。按路径给的表算作覆盖所有染色体：要取交集，就把调用的结果对象传进来。
+- **分组对比**（`feature_association`：变化最大的对象对变化最小的对象）：在比值比旁边给出按对象起始值分层后的同一个比值，以及有几层两组都有对象：两者不同时，说明两组的起始值不一样。
+
+## 接触衰减和沿基因组的位置
+
+- **染色体分部**：`decay_slope` 和 `decay_ratio` 在主读数旁给常染色体（`rows part=autosomes`），X 或 Z 是各自的读数；`insulation_profile` 在 `center` 旁给常染色体一行。其余分部和计数在 `parts.tsv`。短到放不下拟合区间的分部，格子留空，原因写在 `parts.tsv`。
+- **P(s)**：`decay_curve` 的曲线和斜率读每个有效像素的 balanced 接触；曲线后段的极大（`ps_max_bp`，有丝分裂的第二对角线）读每个可能配对的 raw 计数，带它相对局部散布的突出程度（散布为零时页面写比值算不出）。`decay_slope` 给每个尺度（`slope_1` 0.1-1 Mb、`slope_2` 1-10 Mb、`slope_long`），旁边是 `cis_far_over_trans_*`；`slope_by_range.tsv` 按每个十倍和半个十倍区间读。`decay_ratio` 给两个距离带的 raw cis 份额，以及从 `quantiles_from_bp` 起算的距离分位。
+- **DLR 和 ICF**：`distal_local_ratio` 照 HOMER 计数，默认覆盖归一（`counting=raw` 即 HOMER 的 `-raw`），旁边是去掉近对角带的读数（`*_without_near`）。默认不居中（`center=genome_median` 减去每张图的全基因组中位数）。
+- **OCI**：`open_chromatin_index` 按读对的两端计数，沿探针按 SeqMonk 的闭区间窗口平滑；主读数是合并的 `distal_percent`，逐 bin 中位数在旁。
+- **位点处的剖面**：`site_track_profile` 给了 `reference_condition=` 时，每个位点集的变化既对着位点自己的侧翼读（`vs_flanks`，主读数），也对着沿每条染色体平移后的同一批位点读（`vs_permuted`，带 `p_perm`）；两者回答不同的问题，方向不同时开分叉，一致时合成一句。原样轨道上位点处的变化（`center`）在旁；平移的均值和零分布范围（`perm_mean`、`perm_low`、`perm_high`）在 `contrast.tsv`。`contrast_by_flank.tsv` 在侧翼宽度及其一半、四分之一、八分之一处读侧翼比较，主读数那一行写明每行的方向是否在每个宽度上都成立。每个侧翼比较都要带上侧翼宽度。
+
+## 核内组织
+
+- **cis 与 trans**。 `cis_trans_probability` 用存储信号计算 `T/(C+T)`，cis 包含原样存储的主对角。 `T/C_long` 和短程 cis 份额以 bin 起点间距 20 kb 为界，只在 bin 不粗于 20 kb 时给出，并报告网格上的实际切点。cis 曲线以同一网格的非对角 bin 对面积为分母，计入末端不足一格的 bin。跨图比较末个可测 cis 距离带与合并 trans 概率时，应选相同距离带。`chromosomes.tsv` 给出各染色体所涉及接触的份额、端点覆盖 `ends_share`、极值 trans 伙伴、首次穿越、末带比及缺值原因。读性染色体行时，一并看页面对平衡如何改变低覆盖染色体 cis/trans 比的说明。
+- **整条染色体对**。 `chromosome_pair_enrichment` 默认用拟独立模型拟合染色体 trans 边际。先读组和排序，再读逐对的图内区间。若组边界的支持随块长而变，页面给半、主、倍三档事实。最大落差在检查的块长下均获支持时，才划出相应边界。整对 O/E 可筛出值得检查断点的候选对。
+- **区间类**。 `interval_class_contacts` 并列给出相对类外接触的富集及相对图期望的类内 O/E。可按离染色体端点的距离、离指定着丝粒的距离，或调用者固定的 `strata={name: BED}`（如区室类别）匹配。每个匹配读数连同有支持的类内像素份额一起读。跨图比较时，用同层 `common_mask` 的 `masked_bins.tsv` 作 `mask=`。主读数及其诊断使用共用像素，`enrichment_own_pixels` 和 `within_oe_own_pixels` 给出各图像素的读数。`by_chromosome.tsv` 按块给出类内、类外各自的 O/E 和与像素数。各染色体对的类对读数在总会写出的 `class_pairs_by_chromosome.tsv`。稀疏且被遮盖的地标可用 `region_pair_contacts(flanked=...)` 读核心及扩窗。
+- **区域端点**。 `region_contact_counts(classes={name: BED})` 合并每一类选中的 bin。`trans_by_region.tsv` 给出 trans 端点占所有端点的份额、相对网格长程切点以上 cis 端点的比值，以及每 Mb 的 trans 端点数。区域每 Mb 的总端点覆盖与全图所有 bin 的覆盖并读。
+- **指定窗口对**。跨图比较 `region_pair_contacts` 时传入同层的共用遮盖。用相同窗口、归一化和像素支持比较 `classes.tsv` 中相同的 `class, contact` 键。O/E 以 cis 距离或 trans 染色体对为期望。按几何机会计算，cis 框占其对角线机会至少一半时，改读其他染色体的同距背景，并检查缺值原因。四项读数分别回答不同问题，依次是 O/E、相对同尺度四角的 O/E、该范围内的每百万接触份额，以及可用时相对侧翼方块的跨侧强度。`observed_per_million_readable` 与 `expected_per_million` 给 O/E 可读对的份额，`oe_own_pixels` 给各图自身像素的 O/E。
+- **锚点伙伴**。 `anchor_set_partners` 比较锚点外窗口时默认 `mask='common'`，也报告各图自身像素上的区段。
+
+## 深度、缓存与运行
+
+- **深度**：每个读图的量都会记录 `cis_contacts` 和 Rao 图谱分辨率。对深度敏感的特征检出（loop、boundary、domain）在深度不同时会自动拉齐深度重算（主读数为 `<col>_equal_depth`，全深度列在旁侧）；其他量可传 `depth_draws=1` 开启（全深度仍为主读数：这是深度匹配的零假设对照；作为结果对象传入的轨道会在抽样后的图上重算，作为文件传入的保持原样），或传 `depth_draws=0` 关闭。区室查询默认不抽样（`depth_draws=0`）；`depth_draws=1` 为每张图自己的 E1 上读出的强度在全深度旁边加上等深的行。区室查询页在全距离那一行旁边印出每个距离段的强度变化；给了 `others=` 时，其他每个条件的那一行带着它相对参照检验过的强度变化。
+- 比较的 **Depth** 节在可用时给各图的 `T/(C+T)`，读全部核内染色体的存储信号，计入短程 cis。有分相同源接触计数时，该份额只用普通 trans 与 cis。需要长程 cis 分母时读 `cis_trans_probability`。分相图的深度记录用 `homolog_contacts` 给出登记拷贝之间存储的接触数。为零时查图的构建说明。
+- **核数与耗时**：单次调用默认并行用满 `HICRUN_CORES`（默认全部 CPU；`cores_per_job=` 覆盖单作业核数）。同时启动多个调用时不会共享该上限——并发跑 `k` 个调用时，请给每个设置 `HICRUN_CORES=<cores/k>`。一次调用的作业开始时，会在 stderr 上印一行：要跑的作业数和已算好的作业数、核数、轮数、一个作业实测的耗时，以及这个工作目录以前给这个量计过时时的预计结束时间。调用结束前 `RUNLOG.md` 里什么都没有，所以照那个结束时间睡，不要去查作业目录。查询可能耗时 30 分钟以上；查询里每个要跑作业的步骤各印自己的一行。
+- **缓存**：结果存于 `$HICRUN_WORK`（`/workspace/hic`），相同调用会自动复用本地缓存及共享重型作业库（`jobs.tsv` 标有 `heavy_store`）。
+- **缺口**：若库里没有覆盖所需步骤，用 `/opt/images` 自行计算并写明。
