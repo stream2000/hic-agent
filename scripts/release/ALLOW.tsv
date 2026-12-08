@@ -1,0 +1,5 @@
+path	line sha256	category	reason
+scripts/release/check.py	e7130c8a413486f720d617c1572397a4c49894e9ec9d2dfcb44ef4f556845f38	cjk	The CJK rule's own code-point ranges.
+scripts/release/check.py	0be17accb9e6416a393181dc21e338acadfee94665fd97f46e48de73b80393fc	cjk	The CJK rule's own code-point ranges.
+scripts/release/check.py	aac18a8318c60226c5db1ea6a00984bf57179f787375b72f5af1e0dc4c85921f	cjk	The CJK rule's own code-point ranges.
+scripts/release/check.py	7775b4a323d2140973da7495bdd7fec19772d3e33149cad9ecc7510d3bb3f53c	judging_side	The judging-side rule's own phrases.

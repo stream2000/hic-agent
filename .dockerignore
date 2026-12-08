@@ -1,0 +1,12 @@
+# The image holds only the runtime, the launcher and the asset set (Dockerfile). Everything else, the evaluation set,
+# git metadata and local lab files included, stays out of the build context.
+**
+!bin
+!src
+!assets
+!pyproject.toml
+!LICENSE
+!NOTICE
+**/.git
+**/__pycache__
+**/*.pyc

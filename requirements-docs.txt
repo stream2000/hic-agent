@@ -1,0 +1,2 @@
+# The documentation site build: python -m pip install -r requirements-docs.txt, then mkdocs build --strict -d <empty directory>
+mkdocs==1.6.1

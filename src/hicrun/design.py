@@ -1,0 +1,236 @@
+"""The design of a call, read from the registry: who is compared (the reference and the conditions, or a registry
+field's values with level=), what one unit is (units=), the field that splits the samples into strata (strata,
+within, a series), the registered pairs; and the lines and gates these give (no unit registered, a unit field
+empty, a p over bins with one unit a side).
+
+compare reads its whole design here (read); a measure reads its units and strata here for its group jobs (group_item,
+strata_of) and its card (unit_line). What one sample counts as under units= is the sample's own (data.Sample.unit_for).
+Nothing here runs a job or computes a number."""
+import re
+
+from hicrun import result as rs
+from hicrun.result import MeasureError
+
+
+P_COLUMN = re.compile(r'^(p|q)(_|$)|_(p|q)$|^p_|_p_')
+
+
+def unregistered_conditions(samples):
+    """'c1 (2 libraries); c2 (3 libraries)': the conditions whose samples have no registered unit, or ''."""
+    out = {}
+    for s in samples:
+        if not s.unit_registered:
+            out.setdefault(s.condition, []).append(s.name)
+    return '; '.join(f'{c} ({len(v)} libraries)' for c, v in out.items())
+
+
+def unit_bases(samples, units):
+    """What n counts with units= other than 'registry': each distinct unit basis of these samples, sorted."""
+    return '; '.join(sorted({s.unit_basis_for(units) for s in samples}))
+
+
+def unit_line(samples, units='registry'):
+    """The line on what n counts (card, run log entry). With no unit registered, n counts libraries: said with the way to change it."""
+    if units != 'registry':
+        return f'Units: units={units!r}, so n counts: {unit_bases(samples, units)}.' if samples else ''
+    unregistered = unregistered_conditions(samples)
+    if not unregistered:
+        return ''
+    return (f'Units: no biological unit is registered for {unregistered}, so each library counts as one unit and n '
+            'counts libraries. If they are technical repeats or libraries of one source, a test over them overstates n '
+            "(its p is too small): units='pooled' averages a condition's replicate libraries into one unit, "
+            'units=<registry field> takes the unit from a field.')
+
+
+def group_item(s, path, units, strata_of):
+    """One table of a group job's list input (its maps, or a per-sample result): the sample, its condition, unit and
+    registered pair, and its stratum when the measure splits by one (strata_of)."""
+    return {'label': s.name, 'path': path, 'group': s.condition, 'unit': s.unit_for(units),
+            'unit_basis': s.unit_basis_for(units), 'pair_with': s.pair_with or '', **strata_of(s)}
+
+
+def strata_of(record, params, ds, samples):
+    """For a measure with a stratum_field parameter: resolve 'auto' to the registry field that splits these samples
+    (cohort, batch or series; none when no field does) and give each sample's item its stratum. Other measures get
+    nothing, so no other job key moves."""
+    if 'stratum_field' not in (record.get('parameters') or {}):
+        return lambda s: {}
+    field_name = params.get('stratum_field')
+    if field_name == 'auto':
+        field_name = ds.stratum_field(samples) if ds is not None else None
+    elif field_name in (None, '', 'none'):
+        field_name = None
+    params['stratum_field'] = field_name or 'none'
+    if not field_name:
+        return lambda s: {}
+    return lambda s: {'stratum': s.stratum(field_name) or ''}
+
+
+def measure_problems(record, name, samples, units):
+    """A measure whose summary holds a p over bins, genes or regions, called with one unit on a side: that p is the
+    only one, and it does not count units (compare gives no test over units with one unit a side). A p the measure declares as a reading
+    is left out: its `answers` say on the Result line what it compares, which is the reading (not a problem to raise
+    on every call)."""
+    spec = record.get('readings') or {}
+    declared = {r.get('column') for r in [spec.get('main') or {}, *(spec.get('also') or []), *(spec.get('beside') or [])]}
+    cols = [c for c in (record.get('summary') or {}).get('columns') or [] if P_COLUMN.search(c)
+            and not c.endswith(('_floor', '_counts')) and not c.startswith('n_') and c not in declared]
+    counts = record.get('p_counts') or {}
+    cols = [c for c in cols if 'unit' not in str(counts.get(c, ''))]
+    if not cols or not samples:
+        return []
+    per = units_per_condition(samples, units)
+    if len(per) < 2 or min(len(v) for v in per.values()) > 1:
+        return []
+    said = '; '.join(f'{c} counts {counts[c]}' for c in cols if counts.get(c)) or f'{", ".join(cols)} count bins, genes or regions'
+    return [rs.problem(
+        'design', 'units', f'{said}, not biological units, and this call has '
+        + '; '.join(f'{c} {len(u)}' for c, u in per.items()) + ' units per condition.',
+        'with one unit on a side no test over units is possible: this p says that the objects differ between the '
+        'samples of this call, not that the conditions differ',
+        f'give the effect with each sample\'s value; this p ({", ".join(cols)}) describes how the objects differ '
+        'between these samples, not the conditions. For the condition, read the within-map evidence where this call or '
+        'the measure gives it (a block interval over chromosomes, a split half; replicates_are_the_unit) and say what it '
+        'shows (the difference runs through the genome of these maps) and what it does not (another sample of the '
+        'condition); hic.compare on a per-sample reading tests over units from two units a side (its smallest p is '
+        'printed beside it: 2 vs 2 gives 1/3)',
+        n=min(len(v) for v in per.values()), of=None, measure=name)]
+
+
+def one_unit_problems(per):
+    """The design gate of a call over two or more conditions where a condition has one unit: what differs between it
+    and another condition is a difference between these maps (units), whatever reading or order shows it; that the
+    condition differs needs biological replicates. Read from the registered design alone, so every measure, compare
+    and query step of the call raises the same gate (merged on a query page, its steps named). per: {condition:
+    its units} as compared."""
+    one = [c for c, u in per.items() if len(u) == 1]
+    if len(per) < 2 or not one:
+        return []
+    more = [f'{c} {len(u)}' for c, u in per.items() if len(u) > 1]
+    return [rs.problem(
+        'design', 'one unit a condition', f'One unit a condition for {", ".join(one)}'
+        + (f' (units: {", ".join(more)})' if more else '') + ': a reading compared or ordered between these conditions '
+        'has no test over biological units.',
+        'this is a difference between these maps; to say it is a difference between the conditions needs biological '
+        'replicates',
+        'say it as a difference between these maps; within-map evidence (a block interval over chromosomes) shows '
+        'that it runs through these maps, not that another sample of the condition would show it; a call count (or a '
+        'share of calls not called again) is read against the same where nothing changed: two libraries of the '
+        'condition called apart and matched give it, and with one map, map_halves (each map\'s reads split in two, '
+        'the same call on the two halves); with two units a condition or more, hic.compare tests over units',
+        n=len(one), of=len(per), unit='conditions', items=one)]
+
+
+def units_per_condition(samples, units):
+    """{condition: set of units} of these samples under units=."""
+    per = {}
+    for s in samples:
+        per.setdefault(s.condition, set()).add(s.unit_for(units))
+    return per
+
+
+def read(ds, by_sample, reference, conditions, strata, samples, units, within, level):
+    """The design of one comparison of `by_sample` ({sample: value}): (rows, design, compared). rows: one per
+    compared sample with its value, condition, unit, unit basis, stratum and registered pair (compare.py's input);
+    design: the reference and conditions as compared, the strata field, within and level as resolved (within='series'
+    and level='series' read the registry's series), the units of each side and what they count, the registered pairs,
+    the rows the registry does not have and the samples that are their own unit for want of the units field. A
+    reference with no values, or a level, within or units field empty for every sample, is refused."""
+    chosen = [ds.sample(s) for s in by_sample if s in {x.name for x in ds.samples()}]
+    if samples:
+        keep = {s if isinstance(s, str) else s.name for s in samples}
+        chosen = [s for s in chosen if s.name in keep]
+    unknown = sorted(set(by_sample) - {s.name for s in ds.samples()})
+    series = ds.record.get('series') or {}
+    if within == 'series':
+        within = series.get('by') or 'series'
+    if level == 'series':
+        level = series.get('time')
+    if level:
+        missing = [s.name for s in chosen if s.record.get(level) in (None, '')]
+        if len(missing) == len(chosen):
+            raise MeasureError(f'compare: level={level!r} is empty for every sample with a value')
+        names = {s.condition: s.stratum(level) for s in chosen}
+        if reference in names:
+            reference = names[reference]
+        if conditions:
+            conditions = [names.get(c, c) for c in ([conditions] if isinstance(conditions, str) else conditions)]
+            conditions = list(dict.fromkeys(str(c) for c in conditions))
+        reference = None if reference is None else str(reference)
+        chosen = [s for s in chosen if s.name not in missing]
+    else:
+        ds.check_conditions('compare', reference=reference, conditions=conditions)
+    cond_of = (lambda s: s.stratum(level)) if level else (lambda s: s.condition)
+    present = []
+    for s in chosen:
+        if cond_of(s) not in present:
+            present.append(cond_of(s))
+    if reference is None:
+        raise MeasureError(f'compare: give reference= (one of the conditions with values: {present})')
+    if reference not in present:
+        raise MeasureError(f'compare: reference {reference!r} has no values; conditions with values: {present}')
+    conditions = conditions or [c for c in present if c != reference]
+    if isinstance(conditions, str):
+        conditions = [conditions]
+    compared = [s for s in chosen if cond_of(s) in set(conditions) | {reference}]
+    field_name = within or (ds.stratum_field(compared) if strata == 'auto' else strata)
+    if within and not any(s.stratum(within) for s in compared):
+        raise MeasureError(f'compare: within={within!r} is empty for every compared sample')
+    own_unit = []
+    if units not in ('registry', 'samples', 'pooled'):
+        own_unit = [s.name for s in compared if not s.stratum(units)]
+        if len(own_unit) == len(compared):
+            fields = sorted({k for s in compared for k, v in s.record.items() if isinstance(v, (str, int)) and k != 'files'})
+            raise MeasureError(f'compare: units={units!r} is empty for every compared sample; registry fields: {fields}')
+    rows = [{'sample': s.name, 'value': by_sample[s.name], 'condition': cond_of(s), 'unit': s.unit_for(units),
+             'unit_basis': s.unit_basis_for(units), 'stratum': s.stratum(field_name) if field_name else '',
+             'pair_with': s.pair_with} for s in compared]
+    design = {'reference': reference, 'conditions': list(conditions), 'strata_field': field_name,
+              'within': within, 'level': level, 'order': series_order(series, compared, cond_of),
+              'series': series if series.get('by') and not within else None,
+              'units': {c: sorted({s.unit_for(units) for s in compared if cond_of(s) == c}) for c in [reference, *conditions]},
+              'unit_source': units, 'unit_line': unit_line(compared, units),
+              'pairs': [(s.name, s.pair_with) for s in compared if s.pair_with and cond_of(s) in conditions],
+              'not_in_registry': unknown, 'own_unit': own_unit}
+    return rows, design, compared
+
+
+def series_order(series, compared, cond_of):
+    """{field, levels} of the compared conditions in the order of the registry's series time (series: time), when
+    three or more are compared and each has one numeric value of that field; else None (compare then reads no trend)."""
+    field = series.get('time')
+    if not field:
+        return None
+    times = {}
+    for s in compared:
+        times.setdefault(cond_of(s), set()).add(s.record.get(field))
+    try:
+        at = {c: float(next(iter(v))) for c, v in times.items() if len(v) == 1}
+    except (TypeError, ValueError):
+        return None
+    if len(at) < 3 or len(at) < len(times) or len(set(at.values())) < len(at):
+        return None
+    return {'field': field, 'levels': sorted(at, key=at.get)}
+
+
+def unit_problems(design, compared, has_p):
+    """The unit gates of a comparison: no unit registered while a p rests on the units (the libraries are counted),
+    and samples that are their own unit for want of the units= field."""
+    problems = []
+    counted = unregistered_conditions(compared) if design['unit_source'] == 'registry' else ''
+    if counted and has_p:
+        # said plainly that no unit is registered and that the libraries are counted as units (a run read an earlier
+        # wording as the registry having checked the libraries)
+        problems.append(rs.problem(
+            'design', 'units', f'No unit is registered for {counted}: libraries are counted as units, so n is the '
+            'number of libraries; the registry does not say whether they are independent biological replicates.',
+            'if they are technical repeats or libraries of one source, n is larger than the number of independent units '
+            'and the p is too small',
+            "units='pooled' averages a condition's replicate libraries into one unit; units=<registry field> takes the "
+            'unit from a field', measure='compare'))
+    if design.get('own_unit'):
+        problems.append(rs.problem(
+            'design', 'units field', f'Without the field {design["unit_source"]}, each is its own unit: '
+            + ', '.join(design['own_unit']) + '.', 'these samples count as separate units', "give units= another "
+            "field, or units='pooled'; say which unit each p counts", n=len(design['own_unit']), items=design['own_unit'], measure='compare'))
+    return problems

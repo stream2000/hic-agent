@@ -1,0 +1,14 @@
+# hicrun settings. The installer writes ~/.hicagent/config.yaml; HICRUN_CONFIG names another file. An environment
+# variable (HICRUN_ASSETS, ...) wins over a key here. Every key is optional (CONFIG.md).
+# assets: /data/hicagent-assets
+# references: /data/hicagent/references      # default ~/.hicagent/references
+# images: /data/hicagent/images              # default ~/.hicagent/images
+# registry: /data/hicagent/registry          # or a list of folders and files
+# work: /data/hicagent/work                  # default ./hic under the current folder
+# engine: apptainer                          # or docker, podman; default the first that works
+# cores: 16                                  # default the cores this process may run on
+# gpu: 0
+# agent: claude                              # or codex: the agent hic ask starts
+# ask_full_access: true                      # let hic ask run Codex with full access on an Apptainer host
+# heavy_store: /data/hicagent/heavy-store    # read-only finished heavy jobs shared across work folders (HICRUN_HEAVY_STORE)
+# prefer_light_images: false                 # true runs listed measures in a lighter image giving the same outputs (HICRUN_PREFER_LIGHT_IMAGES)

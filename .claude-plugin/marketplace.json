@@ -1,0 +1,12 @@
+{
+  "name": "hicagent",
+  "owner": {"name": "stream2000"},
+  "metadata": {"description": "HiCAgent: verified Hi-C analyses for coding agents"},
+  "plugins": [
+    {
+      "name": "hicagent",
+      "source": "./plugins/hicagent",
+      "description": "Verified Hi-C analyses through the hic command: a skill that tells your agent when and how to use it (install hic itself with the one-line installer)."
+    }
+  ]
+}

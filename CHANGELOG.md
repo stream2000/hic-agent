@@ -1,0 +1,351 @@
+# Changelog
+
+## Unreleased
+
+The compartment, boundary and domain, and loop analyses were reworked against published practice and the standard
+pipelines, and the runtime no longer judges readings: a call's page prints what the assets declare and the recipes
+computed. Then what an agent reads before and after a call was made cheaper to read, with no fact left out. The
+contact-decay and nuclear-organization measures were then settled the same way, against published analyses and
+the tools they used, and a library value's own background (the same reading among the maps of one condition) moved
+into the value's sentence. Last, HiCAgent became easier to install and to live with: one install line with no
+root, images and references fetched on first use under Apptainer, Docker or Podman, a light substitute image for
+new installs, the agents found and given the skill, and commands for waiting, coming back, writing the methods and handing a run to
+a colleague.
+
+### Results that can change
+
+- **Compartments.** E1 is computed per whole chromosome by default (per arm is the registered alternative), from one
+  decomposition per region of the observed/expected matrix (`matrix=pearson` decomposes the correlation matrix),
+  signed by an orientation track (GC by default, or gene density); a region no track signs has no E1 and is named.
+  Compartment strength is the saddle product AA x BB / AB² over the autosomes, its two sides beside it; the own-E1
+  strength is held against held-out corners by a two-step rule. Switching is read over biological units, and the
+  regions where two maps' axes are different structures are named and left out of the counts. `compartment_switching`
+  and `compartment_segregation` answer the two questions; `compartment_comparison` runs both. The compartment queries
+  do not draw to equal depth by default.
+- **Boundaries and domains.** Insulation boundaries are called at a 500 kb window on the bin grid (the window
+  printed), at the layer nearest 40 kb; DI-HMM stands beside insulation and a fork opens where their conclusions
+  differ (DI-HMM boundaries match as regions). Counts are read at one shared strength cutoff with a half and a double
+  beside; a boundary specific to one condition is read at fixed positions for how much of its dip the other keeps
+  (thirds of the reference's dip), floored by what two replicates of one condition give. TADCompare runs on the
+  pooled maps and on single map pairs across and within conditions (`pooled+units`); a direction is said only where
+  every registered pair lies on one side, or the pairs across conditions depart further than those within. Domain strength is contact inside against between adjacent domains at the same distance;
+  `insulation_variance` reads the interquartile range after the slow variation. Genes near boundaries are counted by
+  gene body with TSS beside, IDs matched with and then without version suffixes. `domain_score`,
+  `adjacent_domain_contacts` and `directionality_index` are gone (the DI track is `dihmm_domains`' `track` table).
+- **Loops.** `loop_calls` calls with cooltools dots at 10 and 25 kb united by default; Juicer HiCCUPS is the
+  alternative (`caller=hiccups`), with its cost on the page. `reference_loops` makes its set from each condition's
+  pooled calls (one cached `loop_calls` job per condition and layer), the union by default, or reads given calls.
+  `loop_strength` reads centre O/E (3 x 3) with APA P2LL, scaled contacts and the loops 30 bins apart beside;
+  `site_pair_contacts` reads the pairs over shifted controls, convergent pairs by default where the sites carry motif
+  strands, the sites every set holds by default (`site_sets_combine: shared | each | any`). A loop set carries the maps
+  it was selected on (`selected_on`) and a reading on maps that selected it gets a gate. `object_change` reads each
+  map's own bins and gives a same-depth count floor; `region_pair_contacts` reads `per_million` over balanced totals
+  (`balance_scope`). `loop_span_features` is gone.
+- **Chromosomes.** The boundary, domain and loop measures read the autosomes and X by default (`all_nuclear`); a
+  reading summed over chromosomes gives the autosomes and X a row each where X is read. Objects of two calls are
+  joined on the chromosomes both read, and the page says what was left out.
+- **Grouped contrast.** `feature_association` gives the odds ratio of its top and bottom groups beside the same ratio
+  within strata of the starting value (Mantel-Haenszel) and on the change's other scale.
+- **compare** gives both one-sided p values and the two-sided one, each with its floor. Two units a side is a test
+  (2 vs 2: smallest two-sided p 1/3); one unit a side gives no p, and each value against the reference range. The
+  strata decide which row is primary: a registered pair controls a batch only when its two libraries lie in one;
+  where the two sides share one batch, the test inside it is primary and the test over all units stands beside it;
+  where they share none, no row is primary and a design problem says so. Primary rows can move where batches are
+  registered.
+- **Block intervals** come from one sampler in the asset set (`_stats.block_interval`); the ends of seeded intervals
+  move slightly (up to about one point of a share), the estimates do not.
+- **`site_track_profile`** reads its change against the sites' own flanks (`vs_flanks`, main) and against the same
+  sites shifted along each chromosome (`vs_permuted`); the two answer different questions and open a fork where their
+  directions differ. The change at the sites on the track as supplied (`center`) stands beside; the shifted null is
+  in `contrast.tsv`. `contrast_by_flank.tsv` reads the flank comparison at a half, a quarter and an eighth of the flank
+  too, and the main row says whether each row's direction holds at every width.
+- **Contact decay.** The P(s) curve and slopes read balanced contacts per valid pixel; the curve's later maximum
+  (`ps_max_bp`) reads raw counts per possible pair with its prominence over the local scatter. `decay_slope` reads
+  each scale (0.1-1 Mb, 1-10 Mb, past 10 Mb) with `cis_far_over_trans_*` beside; `decay_ratio` gives raw cis shares and
+  distance quantiles. The autosomes stand beside the main reading and X (or Z) is its own reading, the other parts in
+  `parts.tsv`; a part too short for a fitting range is left empty with the reason, and so is a balanced cis-to-trans
+  ratio on maps whose weights were balanced on cis only.
+- **DLR, ICF and OCI.** `distal_local_ratio` counts as HOMER does with coverage normalization by default (`counting=raw`
+  for HOMER `-raw`; both matched to HOMER bin by bin), with the near-diagonal band left out beside.
+  `open_chromatin_index` counts both ends of each read pair and smooths along
+  the probes with SeqMonk's inclusive window.
+- **Nuclear organization.** `region_pair_contacts` gives four readings side by side (same-distance O/E, contact share
+  per million, against the two flank squares, against equal-sized corner blocks), reads the pixels every map has by
+  default, and uses other chromosomes' same-distance background where a box covers most of its own;
+  `cis_trans_probability` gives the all-contact and long-cis denominators side by side (no long-cis share above 20 kb
+  bins); `chromosome_pair_enrichment` defaults to quasi-independence and checks a group boundary at half and double
+  block length; `interval_class_contacts` matches by distance to chromosome ends or centromeres or by fixed strata, on
+  common support by default. Phased maps carry their homolog contigs (`contig_base`) into jobs; `map_depth` gives
+  `homolog_contacts`.
+- **Compartment comparison.** Class contacts are read per map (mean O/E of each map's A-A, B-B, A-B pixels, a value
+  per unit) with the pooled per-pixel log2 change beside. With two reference units or more, the fixed reference
+  classes are also pooled without each reference unit in turn (a pair's two maps read on the same classes): that
+  number stands beside the fixed-classes reading, and where the two have opposite signs a validity problem says so.
+  The depth ratio is given by batch (by pair).
+- **Loops and boundaries.** `loop_retention` gives the same share among the other maps of the set's condition in the
+  value's sentence, and the boundary retention readings give what two replicates of one condition miss of each other
+  the same way; `loop_strength`'s two denominators (centre O/E and scaled contacts) open a fork on a comparison where
+  their directions differ. Loop corners matched to domain results are checked on each table. `pseudobulk_expression`
+  reads a count matrix cut short to its last complete gene, on the genes both libraries hold.
+- A measure that reads only cis contacts no longer gets the balance problem on a map whose genome-wide ICE did not
+  converge: it gets a Choices line. Measures that read balanced trans contacts declare it (`balanced_trans`).
+- Where a bin size has no GC table, GC comes from the assembly's `genome.fa`.
+- **Equal depth of group measures.** A row pairs with its drawn counterpart on its registry fields and settings (and
+  the text columns the drawn rows share), not on text columns that move with depth. `_equal_depth` columns of group
+  loop measures that were empty now hold values, and `compare`'s default reads them there. Rows left unpaired and
+  columns empty in every row are named on the card's Equal depth line.
+- **Compute image.** The measures still run in `custardpy-3.6.1` (a 27.6 GB download), the configuration the
+  evaluation ran. `custardpy-slim-3.6.1` (1.4 GB), built from it with the same package builds, is an opt-in
+  substitute: with `prefer_light_images` on (the installer writes it on in a new config file; off in the runtime and
+  in an existing file), 71 measures and the compare step run in it. On the reference data 64 of them and compare gave
+  byte-identical outputs, and 7 byte-identical tables with Cooler files equal in content. `loop_calls` is not listed
+  (GPU HiCCUPS needs nvcc). A substituted job is keyed by the slim image and records `substitute_for`; the result card,
+  `hic methods` and `hic doctor` say so. Job keys hold the image's registered sha256 under any engine, as before, so
+  existing caches hit; job.json and the ledger record the digest that ran as `image_digest` (was `image_sha256`).
+- **DI-HMM** takes the whole bins that fit in `di_window` (CustardPy's floor: 66 bins at 30 kb, 62 at 32 kb) where a
+  window that is not a multiple of the bin was refused; a window shorter than one bin is refused with the bin size.
+- A query's result folder is keyed by the dataset too: two datasets with the same parameters no longer share one.
+- GC for compartment orientation comes from a dataset's registered genome FASTA before a table the runtime
+  generated; a GC table you supplied keeps priority.
+
+### For people who use the engine
+
+- **The call result has four parts**: Problems (gates only, each with what it means in full and `->` what to do),
+  Choices (one line: yours, decisions left at a default, the rest), Result (one table per section, `reading | value |
+  basis or range`) and More (the files). The answer block, the agree lines and "depends on choice" are gone. Two
+  readings of one thing stand side by side, and where they differ in sign the third column says `opposite sign to
+  <reading>`; a `settled:` line says where the call's data chose; a fork (`F<k> open`) is opened where two
+  declared ways to read one thing conclude differently: a query's declared conclusions, or on a measure page or a
+  comparison the direction of the rows the two share (by the row's interval) or their order; where they agree they
+  are one sentence with each its numbers. `PROBLEMS.md` beside the run log gathers the run's problems and open forks.
+- Each Result row is named by what it reads (`(main: ...)`, `(...)`, `(differs by ...)`).
+- A call over two or more conditions where some condition has one unit gets one design gate, `one unit a condition`.
+- A comparison's design line says where each side lies in the batches, the units the primary test leaves out and
+  what it reads; `comparison.tsv` gains `differs_by` and `n_assignments`.
+- A condition name the registry does not have is refused with every condition and its samples; hicrun called inside
+  a container is refused with the reason. `factors=` (the 2 x 2 interaction) is gone from `compare`.
+- The comparison row over all units (`batch not controlled`) gives its units against the reference range, as the
+  primary row does.
+- `hic samples` lists each sample's registered feature files (a published loop list, peaks) in a `features` column
+  and by path below the table; they are given to the measure that reads them, and no reading stands beside on its
+  own any more.
+- An input a measure makes itself when it is not given (`reference_loops` makes its calls with `loop_calls`) is named
+  in Choices, and its problems are printed in full. A failed job's error line keeps up to 1200 characters.
+- A reading along the values of a choice (`across`) gives each sample at each value; an empty row says `no value` and
+  why. A dict is taken only where an input's Python forms give `{name: table}` (named files) or `{sample: path}`.
+- **A call says when it starts what runs**: one line on stderr with the jobs to run and those already computed, the
+  cores, the rounds, a job's measured time, and an expected end where this work folder has timed the measure before
+  (none when equal-depth draws follow). Each query step that runs jobs prints its own line.
+- **`hic describe --api`** prints the call contract of `import hicrun` (signatures, the values each argument takes,
+  the fields and methods of datasets, samples and results), generated from the code. `--detail` gives each input's
+  Python forms; an argument error names them and one valid call, and an unknown parameter's error says the call is
+  valid without it.
+- `hic describe` with several names prints pages whole up to about 6,000 tokens and names the rest with the command
+  that prints each, so no page reaches the agent cut; a text a page above printed word for word is named (`as on
+  <page> above`).
+- A per-sample reading over several conditions lists its rows by condition in the call's order (up to three by name,
+  else their range with the rows at its ends named); other readings list every row up to eight. A `column=value`
+  part every row of a condition names alike is said once after the condition.
+- The status no longer prints `0 open forks`. A decision taken on a fact of this call carries the fact on the
+  Choices line (`depth_draws=0 [maps differ in depth: depth ratio 12.7, ...]`).
+- `compare`: the primary row says where its units lie on the row beside it when that differs; where a contrast is
+  read on two sets of units, its beside and across rows start with the units they read. A beside or across reading
+  with no value in any row is listed under `not compared` instead of refusing the call; `compare` on a column empty
+  in every row stops and says so.
+- `PROBLEMS.md`: a problem several calls raise with their own numbers keeps one line per call, and the meaning they
+  share follows once (`For each:`).
+- The compartment query pages print the strength change in each distance band beside the all-distance row, and with
+  `others=` each other condition's row carries its tested strength change against the reference.
+- **compare by row key**: a measure that declares `id_columns` is compared key by key (`where=` with exact values,
+  `*` patterns or lists), the primary p of every key and contrast in one BH family, up to 12 key x contrast rows a
+  page; `result.by_key` gives each key's result. Chromosome sensitivity (the effect with each chromosome dropped in
+  turn) appears where the measure declares additive blocks. The Depth section states its scope and denominator.
+- **Ordered conditions**: where the registry orders three or more compared conditions (`series: {time: <field>}`),
+  `compare` adds the trend over the order (Jonckheere-Terpstra over units) and each step between neighbouring levels,
+  by stratum (`order` section, `order.tsv`, `result.order`).
+- A value read against a background prints it in its own sentence (`0.52 vs WT among themselves 0.47`).
+- A registered input for the dataset's assembly (a gene annotation) is bound when it is the sole match and left out;
+  with several, the problem names them and the call for one. `map_halves` labels halves `<sample>_half1@<split>`.
+- `boundary_comparison` no longer carries the per-pair TADCompare `one unit a condition` gate to its page where its own
+  tests read two units a side or more; `genes_near_boundaries` takes `background_boundaries={set name: boundaries}`.
+- **Install and setup.** `curl -fsSL <origin>/install.sh | bash`: no root, Python by uv, `hic` in `~/.local/bin`,
+  everything under `~/.hicagent/` (`config.yaml`, `images`, `references`, `registry`, `work`); `--uninstall` removes
+  only what the installer recorded. `hic doctor` says what is ready and the command for what is not (`--disk` for
+  sizes); `hic demo` runs a public Micro-C question end to end (about 8 minutes the first time). The config is
+  `HICRUN_CONFIG`, else `~/.hicagent/config.yaml`, else `/etc/hicrun/config.yaml`; environment variables still win.
+- **Engines and first use.** Apptainer, Docker or Podman (`engine:`); an image a job needs is downloaded and
+  checked by sha256 (Apptainer SIF, or an OCI archive for Docker and Podman), and an assembly's references (hg38,
+  hg19, mm10, mm39) are prepared the first time, with the download size and free disk printed first. `hic setup
+  images|references` does it ahead; `hic clean` frees only what hic fetched. Podman has not been run end to end.
+- **Agents.** `hic setup agents` gives Claude Code, Codex and the other found agents the skill (it pre-approves
+  the analysis subcommands only); `hic ask "<question>" --data a.mcool b.mcool` runs one without a chat (Codex on
+  Apptainer needs `--full-access`).
+- **Day to day.** `hic register <name> <files>` makes your maps a dataset; `hic wait` follows a call started in
+  the background (a line a minute); `hic history` and a bare `hic` find earlier sessions; `hic ui` shows every
+  call in a browser; `hic methods` drafts a methods paragraph from the ledger; `hic ledger` prints a table on a
+  terminal (JSON lines when piped or with `--json`); `hic python <script>` runs your script with `import hicrun`.
+- **Sharing a run.** `hic export <session> <folder>` writes a bundle with the pages, the ledger's jobs and a
+  `reproduce.sh` that reruns the recipe jobs and checks each output (Cooler files by content); any missing record
+  or unchecked output makes the check fail. Maps and references are external inputs with their checksums and URLs.
+
+### For people who write assets
+
+- **Readings declare only what the page prints**: `of`, `neutral`, `basis`, `absent`, `why_empty`, and `change: true`
+  for signed changes (a sign fact needs both readings signed). `sense`, `least_difference`, `test`, `ranks`,
+  the old `against`, `found_when`, `defined_where` and `lower_bound` are gone: intervals, tests, shares and q are the recipe's
+  columns, named in `basis`. The first clause of a reading's `answers` names its row.
+- **Queries return records**: `hic.gate`, `hic.reading` (with its `conclusion`) and `hic.fork` (open or settled). A
+  query reads a comparison through `hicrun.result.compared_row` and checks conditions with `Dataset.check_conditions`.
+- New reading fields: `against: {column, label}` (the number a value is read against, printed in its sentence;
+  `{column}` in the label takes the row's value), `fork:` on a beside reading with `differs_by` (two established ways
+  to read one thing: compare and the measure page open a fork where they differ), `direction: true` on a signed across
+  reading, and `by_chromosome` on the main reading (additive blocks for chromosome sensitivity).
+- `registered_inputs: {<input>: {type, role, missing}}` binds a registered set of the dataset's assembly to an input,
+  and a problem's `registered_input` names the input it explains. A `{name: table}` input whose names are registered
+  samples carries their conditions into the job (`input_groups`).
+- New definition fields: `input_tables` (the table of a given result an input reads, or by the measure that produced
+  it), `id_columns`, `balanced_trans`; `when_source` for a gate's threshold. A gate's `means` is printed whole.
+- New definition fields for inputs made and handed on: `made_by` (`params` or `all`, `when`, `each`), `pooled_by`
+  (one job per condition), `inputs_when`, `equal_depth_branch: as_given`, an output's `label_column` and
+  `united_by`, and `joined_inputs` (the chromosomes each joined input's call read, in `input_chroms`). A text column
+  named in a reading's `basis` is printed as written. `inputs_at` no longer takes `grid`.
+- `recipes/_selection.py` reads the `selected_on` column shared by loops, boundaries and compartments;
+  `_hic.read_job` gives a job's maps the first map's chromosome names; `_hic.chromosome_parts` splits a reading into
+  the autosomes and X.
+- `recipes/compare.py` computes every number of a comparison; the runtime's `blocks.py` is gone.
+- `cost` states measured minutes: `minutes_per_sample_100kb` is the median of recorded jobs at 100 kb and
+  `minutes_range_100kb` their 10th to 90th percentile.
+- A query that runs a step on a part of its design declares the step gates its own tests answer,
+  `QueryResult(replaces=[...])`; they stay on the step's page.
+- **Tests** are pytest in the assets repository: `scripts/test/integration.sh <images> <core> [-k ... | --row <id>]`,
+  one row of `tests/cases.yaml` per recipe call with archived outputs and `records.json`, `--record --row <id>` to
+  write a row, `--references` before a release. `checks/run.sh` is gone.
+- **Images** (`images.yaml`): `source:` gives `docker`, `url`, `build`, and for Docker and Podman `oci_url`,
+  `oci_sha256`, `oci_image`. `same_results_as: {image, measures}` lists the measures an image gives the same outputs
+  for as another (equal in content in both arms of `--references`); with `prefer_light_images` on, the runtime and
+  replay run them there. The asset tests run in each measure's own image, under `HICRUN_ENGINE`'s engine, and in the
+  substitute with `HICRUN_PREFER_LIGHT_IMAGES=1` (AUTHORING, Images).
+
+## 0.9.0 — 2026-12-01
+
+The first release of the light runtime. HiCAgent 0.1.0 compiled a request into a plan and ran it through an MCP
+server; 0.9.0 is `hicrun`, plain Python with one command line, `bin/hic`, that runs each measure's recipe in its
+registered image and caches every job by its content. Most of the work since 0.1.0 went into what an agent reads
+before and after a call: how it finds an asset, what a call returns, and how a choice the data cannot settle is shown
+instead of hidden in a default. The asset set (the `assets/` submodule, the hicagent-assets repository) was rebuilt
+for this runtime and is released with it.
+
+### Results that can change
+
+- **Everything runs through the new runtime and the rebuilt asset set.** Numbers follow each measure's stated default
+  and the standard tool it was compared with, not the 0.1.0 engine. For 0.1.0 behaviour use the tag `v0.1.0` (the
+  engine is also kept at `legacy-engine-final-20261127`).
+- **Counts of called features are read at equal depth.** A measure whose numbers follow sequencing depth (loop,
+  boundary and domain calls, insulation variance) is redone on maps drawn to equal depth when the compared depths
+  differ; its main reading is then the equal-depth value, and `hic compare` reads `<main>_equal_depth` by default. To
+  get the full-depth value back, read the full-depth column (it is beside the main one, and
+  `hic compare --value <column>` compares it) or pass `depth_draws=0`.
+- **ICE weights are checked and recovered once per map** (`map_weights`), and compared maps are read on one balancing:
+  when one map has only per-chromosome weights, every compared map gets them. Saddle and compartment readings can
+  move slightly on maps whose stored weights were incomplete. `scope=` on `map_weights` names the balancing; trans
+  readings need genome-wide weights.
+- **Which reading leads changed in several measures**, each with the other reading beside it in the same table:
+  - `loop_strength` leads with the aggregate (summed observed over summed expected, as Juicer APA), the per-loop median
+    beside (`center_oe_median`); `loop_anchor_pair_contacts` leads with scaled contacts, `center_oe` beside;
+    `site_pair_contacts` leads with coolpup.py's enrichment over shifted pairs, `center_oe` and `scaled_contacts` beside.
+  - `compartment_comparison` and `e1_concordance` read switching on the conditions' mean E1 (every bin, by starting
+    class); the switches every sample shows are an `also` reading (`switched_consistent`), no longer the main one.
+  - `chromosome_pair_enrichment` fits its expected by quasi-independence on the trans margins; `expected=product` gives
+    the earlier product of totals (it is also printed beside).
+  - `boundary_comparison` leads with the median per-boundary effect and sets the specific boundary counts against each
+    other with a binomial test; `expression_change_by_compartment_switch` leads with the effect size and its block
+    interval.
+- **Defaults that moved:** `reference_boundaries` takes the stored resolution nearest 25 kb (`resolution=25000` for the
+  fixed value); `insulation_variance` draws to equal depth by default (`depth_draws=0` to turn it off); `decay_curve`
+  counts a maximum as found only where its prominence reaches `reliability_factor` (3.0; a smaller value admits
+  more).
+- **When two readings are said to differ.** A direction or an order between two readings holds only where the call's
+  own spread settles it: the chromosome-block interval is read first, a range over fewer than three replicate pairs or
+  three values a side is no spread, two readings that both hold 0 are no fork, and an observed/expected ratio is read
+  against 1. Some "depends on choice" and "apart from 0" statements of earlier versions change or go; the numbers in
+  the tables do not.
+
+### For people who use the engine
+
+- **Finding an asset is three commands.** `hic list [keyword]` prints every query and measure, one line each, grouped
+  by analysis keyword; `hic describe <name> ...` says what each candidate answers and what it does not (and which asset
+  does); `hic describe <name> --detail` gives the rest of the definition page before a call is written. `hic find`,
+  `hic catalog`, `--brief`, `hic wait` and the analysis families are gone.
+- **Every call writes one result, `RESULT.md`, and prints it whole when it ends**: its status, then Problems (failed
+  jobs, maps left out, a rule that could not run, a design whose p does not count units, two readings that read
+  otherwise), Choices (your changes, defaults, what an `auto` rule picked, decisions left at a default), Result (where
+  the answer is, with this call's numbers) and Files. The run log, `<work>/RUNLOG.md`, has one line per call that names
+  each problem by kind and object; the run log and each result name the asset set used, with a digest.
+- **The Result says which reading to read and what stands beside it.** `Main` is the main reading with its own
+  interval; `On these data` lines under it give what the jobs computed on their own data about which reading fits
+  these maps; `Beside` is another way to read the same question and says how often it agrees; `Also` answers another
+  question; `Against <row>` sets every row against a named one; `Across <choice>` reads the same number at each value of
+  one choice computed in the same call, and a value that turns it (its sign, or the order of the conditions) is a
+  problem listing every value's numbers. A reading made only under some calls says when it is made.
+- **`hic compare` tests one value over the registered design**: biological units (libraries of one unit averaged),
+  strata (rank-sum within, van Elteren across), registered pairs (exact sign-flip), `within=`, `level=` and `factors=`
+  (a 2 x 2 design), each p with the smallest p the design allows. Given a measure's result it also compares the
+  readings joined to the compared one by forks and the effect at every value of an across choice. Where each stratum
+  holds one map a condition, it prints the stratum difference at the reference as the yardstick of the change;
+  `pair_by='chrom'` (or `('chrom1', 'chrom2')`, with `weight=`) pairs the change by chromosome within each map. Both
+  are columns of `comparison.tsv`.
+- **Depth:** every measure that reads maps reports each sample's total and cis contacts, its map resolution and the
+  depth ratio; `depth_draws=1` redoes any measure at equal depth.
+- **Inputs:** cooler/mcool and Juicer `.hic` (converted once per map and resolution); a registration's nuclear
+  chromosomes and map normalization reach every job; a file another call wrote can be passed by path and is read by
+  content where a definition says so.
+- **Settings** (`CONFIG.md`): `HICRUN_CONFIG` or `/etc/hicrun/config.yaml`; references and images default under
+  `~/.local/share/hicagent/`; `HICRUN_GPU` runs GPU HiCCUPS; `plan_only` checks and keys calls without running any
+  job; `cache:` and `heavy_store:` (`HICRUN_HEAVY_STORE`) answer heavy jobs (`.hic` conversion, loop calls, site-pair
+  pile-ups) from read-only folders of earlier runs, the store across work folders, recorded in the ledger and in
+  `jobs.tsv`. All are off by default.
+- **Documents:** `src/hicrun/USAGE.md` (what an agent reads), `docs/interaction-design.md`, `CONFIG.md`,
+  `docs/TESTING.md`, and Chinese mirrors of the main documents under `docs/zh/` (`scripts/docs/zh_status.py` lists the
+  stale ones).
+
+### For people who write assets
+
+- **A measure is a YAML definition and a recipe** that calls the standard tool in one registered image
+  (`images.yaml`); a verified query composes measures in plain Python. The set is the assets repository's root. Each
+  new or changed measure is compared with a direct run of the standard tool, and `reference:` names it.
+- **Every parameter has a `level` and a `source`**, every accepted value a sentence saying when to use it; shared
+  meanings live in `parameters.yaml`. A choice settled by the literature is a default (`decision:` where a wrong value
+  once changed a conclusion); one settled by a published rule on the data is `default: auto` with its `auto:` block;
+  one nobody can settle is shown, not fixed.
+- **Readings and problems** (`AUTHORING.md`): `readings:` names the main reading and the readings `also`, `beside`
+  (a fork says `differs_by`, and `of:` its base) and `across` the values of one choice, with the fields that say how
+  they are set against each other (`sense`, `least_difference`, `test` with chromosome `blocks`, `ranks`, `against`,
+  `neutral`, `found_when`, `absent`, `why_empty`, `defined_where`, `lower_bound`; `ranks: false` for an across of
+  scales or subsets). `problems:` declares checks over a call's own counts; `refuse:` turns down a parameter
+  combination before any job runs; `facts.on_these_data` prints a job's criterion under the main reading.
+- **Inputs a measure owns:** `inputs_at` remakes a given result at the measure's own setting (and, with `beside:`, at a
+  second one); `depth_sensitive` asks for equal-depth draws; inputs can be `named files`, `optional` or read `by
+  content`; a group result passed on is its first declared output; `stratum_field` gives a group measure each sample's
+  stratum; a genome can be a `.2bit`.
+- **Finding:** `keywords.yaml` holds the analysis keywords; every asset names one or two, a `question` and a
+  `not_for`. Method notes (`methods/`) settle decisions that cut across measures.
+- **The set:** compartments (eigenvector with a gene axis, strength along corner extents and distance bands,
+  split-half, segments and `compartment_segment_change`, edge proximity, subcompartments, quartile classes), domains and
+  boundaries (insulation equal to cooltools, held-out depth and local dip, per-boundary recovery at fixed positions,
+  consensus retention with its bounds, `boundary_comparison`, multiscale insulation, boundary clustering, genes near
+  boundaries), loops and site pairs (HiCCUPS on GPU or CPU, aggregate strength with classes, recovery shares, site pairs
+  by distance class and site set, `track_peaks` with MACS3, anchor overlap), contact decay (slopes along every decade,
+  ratios, maxima with their prominence), nuclear organization (chromosome-pair enrichment with its block,
+  region-pair and interval-class contacts, `common_mask`, `anchor_set_partners`), differential contacts (diffHic),
+  per-object change (`object_change`, three definitions of a weakened object side by side), replicate reproducibility
+  and map QC.
+- **Checks:** `checks/run.sh <images> <core checkout> <scratch> [check ...]` runs the set's checks in their images,
+  side by side, or only the named ones; `check_decision_fields`, `check_param_guidance` and `check_keywords` check the
+  definitions.
+
+### Removed
+
+- The 0.1.0 engine: the MCP server, the compiler, plans and bindings, the compiled pages, the old library and catalogue
+  code (`src/hicagent`), its tests, scripts and docs. It is in git history at tag `legacy-engine-final-20261127`, with
+  its changelog up to release 0.1.0.
+- One test tier remains, `scripts/test/tier.sh core`, over `tests/`.

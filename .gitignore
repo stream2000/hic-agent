@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+# tool state directories
+.codex/
+.agents/*
+!.agents/plugins/
+.aws/
+# local scratch
+scratch/
+.idea/
+*.research.lock
+
+# Generated matrices and reference caches
+*.cool
+*.mcool
+*.h5
+*.hdf5
+*.parquet
+*.npz
+.conda/
+.venv/
+.env

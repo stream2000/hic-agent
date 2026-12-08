@@ -1,0 +1,281 @@
+"""`hic doctor`: one screen, one line per thing hic needs, each line that is not ready ending with the one command that
+fixes it. Exit code 1 when something blocks every run (Python, PyYAML, the analysis library, a container engine), else 0.
+
+  ok    ready
+  warn  works, but something is missing that a run may need later (made or pulled on first use), or an agent is not
+        set up
+  FAIL  no run can work until it is fixed
+
+The engine and image lines come from hicrun.engine and hicrun.fetch. The folders show their free space; `--disk` adds
+the space each one takes (it reads every file under them: minutes on a large work folder or shared store). Nothing is
+sent over the network. After the lines, every setting with its value and the source it comes from (hicrun.settings: the
+environment, the settings database, the config file, the default)."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from hicrun import config, engine, fetch
+from hicrun.fetch import _gb
+from hicrun.setup import repo, run_text
+
+APPTAINER_INSTALL = ('curl -fsSL https://raw.githubusercontent.com/apptainer/apptainer/v1.5.5/tools/'
+                     'install-unprivileged.sh | bash -s - ~/.hicagent/apptainer && ln -sf ~/.hicagent/apptainer/bin/apptainer '
+                     '~/.local/bin/   (needs rpm2cpio and cpio; or install Docker or Podman)')
+
+
+def _free(path):
+    p = Path(path)
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    try:
+        return shutil.disk_usage(p).free
+    except OSError:
+        return None
+
+
+def version():
+    """'hicrun <version> (<commit>)' of this checkout."""
+    text = (repo() / 'pyproject.toml').read_text() if (repo() / 'pyproject.toml').is_file() else ''
+    m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+    commit = run_text(['git', '-C', str(repo()), 'rev-parse', '--short', 'HEAD']) if (repo() / '.git').exists() else ''
+    return f'hicrun {m.group(1) if m else "?"}' + (f' ({commit})' if re.fullmatch(r'[0-9a-f]{6,40}', commit) else '')
+
+
+def check_python():
+    v = sys.version_info
+    state = 'ok' if v >= (3, 10) else 'fail'
+    return state, 'Python', f'{v.major}.{v.minor}.{v.micro} {sys.executable}', \
+        '' if state == 'ok' else 'rerun the installer: it makes a private Python 3.12 with uv'
+
+
+def check_yaml():
+    try:
+        import yaml
+    except ImportError:
+        return 'fail', 'PyYAML', 'missing', f'{sys.executable} -m pip install --user pyyaml'
+    return 'ok', 'PyYAML', yaml.__version__, ''
+
+
+def check_config():
+    path = config.config_file()
+    if not path:
+        return 'warn', 'Config', 'no config file: defaults and HICRUN_* variables only', 'hic setup config'
+    try:
+        config.config()
+    except Exception as exc:      # a broken file stops every call
+        return 'fail', 'Config', f'{path}: {exc}', f'fix or remove {path}, then hic setup config'
+    return 'ok', 'Config', path, ''
+
+
+def check_assets():
+    root = config.assets()
+    if not (root / 'images.yaml').is_file():
+        return 'fail', 'Library', f'no analysis library at {root}', 'rerun the installer (it fetches the library)'
+    n = {kind: len(list((root / kind).glob('*.yaml'))) for kind in ('measures', 'queries')}
+    return 'ok', 'Library', f'{root}: {n["measures"]} analyses (hic measure), {n["queries"]} composite analyses ' \
+        '(hic query)', ''
+
+
+def engine_info():
+    """{'name', 'version', 'path', 'others'} of the engine in use (hicrun.engine.detect), or name '' with 'why' when
+    there is none."""
+    found = engine.detect()     # {engine, version, path, chosen_by, others}
+    if found.get('engine'):
+        return {'name': found['engine'], 'version': found.get('version') or '', 'path': found.get('path') or '',
+                'others': found.get('others', {})}
+    return {'name': '', 'why': '; '.join(f'{k}: {v}' for k, v in found.get('others', {}).items())
+            or 'no Apptainer, Docker or Podman on PATH'}
+
+
+def check_engine():
+    info = engine_info()
+    if not info.get('name'):
+        return 'fail', 'Engine', info.get('why') or 'no container engine', APPTAINER_INSTALL
+    return 'ok', 'Engine', f'{info["name"]} {info.get("version", "")} {info.get("path", "")}'.strip(), ''
+
+
+def check_images():
+    from hicrun import catalog
+    try:
+        images = catalog.images()
+    except OSError:
+        return None
+    present = {name: fetch.image_status(name).get('present') for name in images}
+    have = sum(map(bool, present.values()))
+    missing = sum(images[n].get('size') or 0 for n, ok in present.items() if not ok)
+    where = f'{config.images()}: {have} of {len(images)} present'
+    if have == len(images):
+        return 'ok', 'Images', where, ''
+    free = _free(config.images())
+    room = f'{_gb(free)} free' if free is not None else 'free space unknown'
+    return ('warn', 'Images', f'{where}; the rest ({_gb(missing)}) are pulled on first use; {room}',
+            'hic setup images --all   (optional: pull them all now)')
+
+
+def check_light_images():
+    """The edition, i.e. the prefer_light_images setting (the installer's --edition): light, where a small image stands
+    in for the one an analysis names, or full, the images the analyses name (the evaluated configuration)."""
+    from hicrun import catalog
+    try:
+        pairs = [(name, rec['same_results_as']['image'], rec['same_results_as'].get('measures') or ())
+                 for name, rec in catalog.images().items() if rec.get('same_results_as')]
+    except (OSError, KeyError, TypeError):
+        return None
+    if not pairs:
+        return None
+    def counted(listed):
+        n = len(set(listed) - {'compare'})
+        return f'{n} analys{"i" if n == 1 else "e"}s' + (' and the comparison step' if 'compare' in listed else '')
+    said = '; '.join(f'{name} for {counted(listed)} of {donor}' for name, donor, listed in pairs)
+    where = config.config_file() or str(config.user_config())
+    if config.prefer_light_images():
+        return ('ok', 'Edition', f'light (prefer_light_images on): {said}, registered as giving the same outputs',
+                f'full edition, the images the analyses name (the evaluated configuration): prefer_light_images: '
+                f'false in {where}, or HICRUN_PREFER_LIGHT_IMAGES=0')
+    return ('ok', 'Edition', 'full (prefer_light_images off): every analysis runs in the image it names (the '
+            'evaluated configuration)', f'light edition: prefer_light_images: true in {where} runs {said} instead')
+
+
+def check_references():
+    root = config.references()
+    have = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(('_', '.'))) \
+        if root.is_dir() else []
+    if have:
+        shown = ', '.join(have[:8]) + (f' and {len(have) - 8} more' if len(have) > 8 else '')
+        return 'ok', 'References', f'{root}: {shown}', ''
+    return 'warn', 'References', f'none at {root}; made for an assembly when an analysis first needs it', \
+        'hic setup references hg38   (optional: prepare one now)'
+
+
+def check_registry():
+    from hicrun import data
+    roots = config.registry_roots()
+    if not roots:
+        return 'warn', 'Registry', 'no registry folder configured', 'hic setup config'
+    try:
+        names = sorted(data.datasets())
+    except Exception as exc:
+        return 'fail', 'Registry', f'{":".join(map(str, roots))}: {exc}', 'fix the registration named above'
+    shown = ', '.join(names[:6]) + (f' and {len(names) - 6} more' if len(names) > 6 else '')
+    return 'ok', 'Registry', f'{":".join(map(str, roots))}: {len(names)} dataset(s){": " + shown if names else ""}', \
+        '' if names else 'hic demo   (registers a small public dataset), or hic register <name> <files>'
+
+
+def check_work():
+    work = config.work()
+    probe = work if work.exists() else next((p for p in work.parents if p.exists()), None)
+    if probe is None or not os.access(probe, os.W_OK):
+        return 'fail', 'Work folder', f'{work}: not writable', 'set work: in the config to a folder you can write'
+    free = _free(work)
+    return 'ok', 'Work folder', f'{work} ({_gb(free)} free)' if free is not None else str(work), ''
+
+
+def check_agents():
+    from hicrun.setup import agents
+    found = agents.detect()
+    if not found:
+        return [('warn', 'Agents', 'no coding agent on PATH (claude, codex, agy, gemini): hic works alone; '
+                 '`hic ask` and the agents\' chats need one', 'install Claude Code or Codex, then hic setup agents')]
+    skills = agents.status()
+    rows = []
+    for a in found:
+        skill = skills.get(a['name'], 'missing')
+        login = a['logged_in'] or 'not logged in'
+        text = f'{a["version"] or a["path"]}; {login}; skill {skill}'
+        if skill != 'installed':
+            fix = 'hic setup agents' if skill in ('missing', 'outdated') else \
+                f'{agents.link_path(a["name"])} is not hic\'s: move it away, then hic setup agents'
+            rows.append(('warn', a['name'], text, fix))
+        elif not a['logged_in']:
+            rows.append(('warn', a['name'], text, a['login_command']))
+        else:
+            rows.append(('ok', a['name'], text, ''))
+    return rows
+
+
+def check_engine_disk():
+    found = engine.detect()
+    kind = found.get('engine')
+    if kind not in ('docker', 'podman'):
+        return None
+    try:
+        args = [found['path'], 'system', 'df', '--format', 'json']
+        got = subprocess.run(args, capture_output=True, text=True, timeout=10, check=True)
+        if kind == 'docker':
+            sizes = {row['Type']: row['Size'] for row in map(json.loads, got.stdout.splitlines())}
+        else:
+            sizes = {row['Type']: row['RawSize'] for row in json.loads(got.stdout)}
+            sizes = {name: _gb(int(size)) for name, size in sizes.items()}
+        text = ', '.join(f'{category} {sizes[category]}' for category in ('Images', 'Build Cache') if category in sizes)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        text = ''
+    return 'ok', f'{kind.capitalize()} disk', text or 'size unavailable', ''
+
+
+def check_disk():
+    """The space each folder takes, and the engine's own store: read file by file, so only with --disk."""
+    from hicrun.clean import disk_size
+    rows = []
+    for label, path in (('Image files', config.images()), ('Reference files', config.references()),
+                        ('Work files', config.work()), ('Cache', config.cache()), ('Heavy store', config.heavy_store())):
+        text = f'{path}: {_gb(disk_size(path))} on disk' if path else 'unconfigured'
+        rows.append(('ok', label, text, ''))
+    return rows + [check_engine_disk()]
+
+
+def checks(disk=False):
+    rows = [check_python(), check_yaml(), check_config(), check_assets()]
+    if rows[-1][0] == 'ok':
+        rows += [check_engine(), check_images(), check_light_images(), check_references(), check_registry(),
+                 check_work()]
+    else:
+        rows += [check_engine(), check_work()]
+    if disk:
+        rows += check_disk()
+    rows.append(('ok', 'CPU budget', config.cores_text(), ''))
+    from hicrun import settings
+    rows.append(settings.doctor_row())
+    return [r for r in rows + check_agents() if r]
+
+
+def render(rows, color=False):
+    mark = {'ok': 'ok  ', 'warn': 'warn', 'fail': 'FAIL'}
+    paint = {'ok': '\033[32m', 'warn': '\033[33m', 'fail': '\033[31;1m'} if color else {}
+    width = max(len(r[1]) for r in rows)
+    end = '\033[0m' if color else ''
+    lines = []
+    for state, label, text, fix in rows:
+        m = f'{paint.get(state, "")}{mark[state]}{end}'
+        lines.append(f'  {m}  {label:<{width}}  {text}' + (f'\n  {"":4}  {"":<{width}}  -> {fix}' if fix else ''))
+    return '\n'.join(lines)
+
+
+def main(argv=None):
+    import argparse
+    p = argparse.ArgumentParser(prog='hic doctor', description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--missing', action='store_true', help='only the lines that are not ok')
+    p.add_argument('--disk', action='store_true', help='also the space each folder takes (reads every file; slow on '
+                   'large folders); hic clean --dry-run shows what can be freed')
+    args = p.parse_args(argv)
+    rows = checks(args.disk)
+    shown = [r for r in rows if r[0] != 'ok'] if args.missing else rows
+    print(f'HiCAgent doctor: {version()} at {repo()}' + (f' ({len(rows) - len(shown)} items ok)' if args.missing else ''))
+    if shown:
+        print(render(shown, color=sys.stdout.isatty() and not os.environ.get('NO_COLOR')))
+    if not args.missing:
+        from hicrun import settings
+        print('\n' + settings.sources_text(), end='')
+    blocking = [r[1] for r in rows if r[0] == 'fail']
+    no_data = any(r[1] == 'Registry' and r[3] for r in rows)
+    print(f'\n{len(blocking)} blocking: {", ".join(blocking)}' if blocking else
+          '\nReady: nothing blocks a run.' + (' Start with: hic demo' if no_data else ''))
+    return 1 if blocking else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

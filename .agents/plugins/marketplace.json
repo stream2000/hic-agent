@@ -1,0 +1,12 @@
+{
+  "name": "hicagent",
+  "interface": {"displayName": "HiCAgent"},
+  "plugins": [
+    {
+      "name": "hicagent",
+      "source": {"source": "local", "path": "./plugins/hicagent"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Research"
+    }
+  ]
+}
