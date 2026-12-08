@@ -243,6 +243,24 @@ def test_docker_pulls_a_public_image_and_builds_ours(images, monkeypatch, bin_di
     assert 'plain' in listing
 
 
+def test_a_docker_pull_shows_one_progress_line_not_its_layer_lines(images, monkeypatch, bin_dir, capsys):
+    """Docker 29 on a terminal writes each layer's state between cursor moves (captured 12-08); hic shows its own
+    progress line from the byte counts and passes on only the lines that are not a layer's state."""
+    have = bin_dir / 'have'
+    raw = ('x: Pulling from y\r\n\r\n\x1b[1A\x1b[2K\re9a6423292e1: Pulling fs layer \r\x1b[1B'
+           + ''.join(f'\x1b[3A\x1b[2K\re9a6423292e1: Downloading [=>   ]  {n}MB/592.9MB\r\x1b[3B' for n in range(0, 600, 50))
+           + '\x1b[2A\x1b[2K\rbd9ddc54bea9: Extracting 1 s\r\x1b[2B\r\nDigest: sha256:abc\r\n')
+    (bin_dir / 'raw').write_bytes(raw.encode())
+    docker = _exe(bin_dir, 'docker', f'case "$1" in image) test -f {have} ;; pull) cat {bin_dir / "raw"}; touch {have} ;; esac\n')
+    _use(monkeypatch, 'docker', docker)
+    images.registry['public']['source']['size'] = 593_000_000
+    fetch.ensure_image('public')
+    shown = [line for line in capsys.readouterr().err.splitlines() if line.startswith('hicrun:   ')]
+    assert shown[0] == 'hicrun:   x: Pulling from y' and shown[-1] == 'hicrun:   Digest: sha256:abc'
+    assert all(line.startswith('hicrun:   image public: ') for line in shown[1:-1]) and len(shown) > 3
+    assert not any('\x1b' in line or 'Extracting' in line or 'Pulling fs layer' in line for line in shown)
+
+
 @pytest.fixture
 def oci_archive(images, served):
     data = b'compressed Docker archive'
@@ -253,16 +271,30 @@ def oci_archive(images, served):
     return source
 
 
-@pytest.mark.parametrize('engine_name', ['docker', 'podman'])
+MANIFEST = 'a' * 64      # the ID the containerd image store gives the loaded archive (its manifest digest)
+
+
+def _oci_engine(bin_dir, name, store, loaded):
+    """A fake engine whose `image inspect --format {{.Id}} <ref>` answers as the store does once the archive is
+    loaded: the classic Docker store and Podman know it by its configuration digest (Podman prints no sha256:), the
+    containerd store by the manifest digest, under that ID or the tag the load printed."""
+    config_id = DIGEST.removeprefix('sha256:')
+    known = f'{config_id}|hicagent/ours:{config_id[:12]}' if store == 'classic' else \
+        f'{MANIFEST}|hicagent/ours:{config_id[:12]}'
+    answer = (config_id if name == 'podman' else DIGEST) if store == 'classic' else f'sha256:{MANIFEST}'
+    return _exe(bin_dir, name, f'case "$1" in\n'
+                f'image) test "$3" = --format && test -f {loaded} || exit 1\n'
+                f'  case "$5" in {known}) echo {answer} ;; *) echo "No such image: $5" >&2; exit 1 ;; esac ;;\n'
+                f'load) test "$2" = --input && cp "$3" {loaded} && echo "Loaded image: hicagent/ours:{config_id[:12]}" ;;\n'
+                '*) exit 99 ;;\nesac\n')
+
+
+@pytest.mark.parametrize('engine_name, store', [('docker', 'classic'), ('podman', 'classic'),
+                                                ('docker', 'containerd')])
 def test_oci_engine_resumes_and_loads_archive_by_image_id(images, monkeypatch, bin_dir, served, oci_archive,
-                                                         engine_name):
-    image_id = DIGEST.removeprefix('sha256:')
+                                                         engine_name, store):
     loaded = bin_dir / 'loaded'
-    exe = _exe(bin_dir, engine_name, f'case "$1" in\n'
-               f'image) test "$3" = {image_id} && test -f {loaded} ;;\n'
-               f'load) test "$2" = --input && cp "$3" {loaded} ;;\n'
-               '*) exit 99 ;;\nesac\n')
-    _use(monkeypatch, engine_name, exe)
+    _use(monkeypatch, engine_name, _oci_engine(bin_dir, engine_name, store, loaded))
     status = fetch.image_status('ours')
     assert status['identity'] == DIGEST and status['size'] == oci_archive['oci_size']
     assert status['source'] == f'archive {oci_archive["oci_url"]}' and not status['present']
@@ -270,14 +302,33 @@ def test_oci_engine_resumes_and_loads_archive_by_image_id(images, monkeypatch, b
     part = images.root / f'.ours.{oci_archive["oci_sha256"]}.oci.tar.gz.part'
     data = (served.root / 'ours.oci.tar.gz').read_bytes()
     part.write_bytes(data[:10])
-    assert fetch.ensure_image('ours') == image_id
+    runs_as = DIGEST.removeprefix('sha256:') if store == 'classic' else MANIFEST
+    assert fetch.ensure_image('ours') == runs_as
     assert loaded.read_bytes() == data and served.requests == [('/ours.oci.tar.gz', 10)]
     assert not list(images.root.glob('*.oci.tar.gz*'))
-    assert fetch.ensure_image('ours') == image_id and len(served.requests) == 1
+    assert fetch.ensure_image('ours') == runs_as and len(served.requests) == 1
+    # only the containerd store needs the ID the load gave: the classic store and Podman have the registered one
+    receipt = images.root / '.ours.oci-loaded.json'
+    assert receipt.is_file() == (store == 'containerd')
     # the archive holds the registered file system: keyed as the SIF, recorded as the loaded image ID
     assert run.job_key(images.assets / 'images' / 'env.yml', 'ours', {}, {}, {})[1]['image'] == \
         images.registry['ours']['sha256']
     assert fetch.identity('ours') == DIGEST and fetch.recorded_key(DIGEST) == images.registry['ours']['sha256']
+
+
+def test_containerd_store_trusts_only_ids_of_archives_hic_loaded(images, monkeypatch, bin_dir, oci_archive):
+    loaded = bin_dir / 'loaded'
+    loaded.write_text('loaded by someone else')
+    _use(monkeypatch, 'docker', _oci_engine(bin_dir, 'docker', 'containerd', loaded))
+    # the tag is there, but no checked load of hic's gave its ID: fetched (and checked) again
+    assert not fetch.image_status('ours')['present']
+    images.root.mkdir()
+    receipt = images.root / '.ours.oci-loaded.json'
+    receipt.write_text(json.dumps({'oci_image': 'sha256:' + 'b' * 64, 'ids': [f'sha256:{MANIFEST}']}))
+    assert not fetch.image_status('ours')['present']          # recorded for another registered archive
+    receipt.write_text(json.dumps({'oci_image': DIGEST, 'ids': [f'sha256:{MANIFEST}']}))
+    status = fetch.image_status('ours')
+    assert status['present'] and status['path'] == MANIFEST and status['identity'] == DIGEST
 
 
 def test_bad_archive_is_not_loaded_or_replaced_by_build(images, monkeypatch, bin_dir, served, oci_archive):
@@ -418,20 +469,33 @@ def test_waiters_do_not_restart_a_pull_that_failed(images, monkeypatch):
     assert attempts == ['ours']
 
 
-def test_large_download_estimates_eta_from_bytes_already_transferred(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('terminal', [False, True])
+def test_a_download_shows_one_progress_line(tmp_path, monkeypatch, capsys, terminal):
+    """One format: percent, size, rate and time left from the bytes of this run; in place on a terminal, at each tenth
+    in a log."""
     import io
+    import itertools
+    import sys
 
     path = tmp_path / 'file'
-    answer = io.BytesIO(b'0' * (5 << 20))
-    answer.headers = {'Content-Length': str(5 << 20)}
+    answer = io.BytesIO(b'0' * (40 << 20))
+    answer.headers = {'Content-Length': str(40 << 20)}
     answer.status = 200
     opener = types.SimpleNamespace(open=lambda *a, **kw: answer)
     monkeypatch.setattr(fetch.urllib.request, 'build_opener', lambda *a: opener)
-    monkeypatch.setattr(fetch, 'LARGE_DOWNLOAD', 1 << 20)
-    ticks = iter((0, 4, 8))
-    monkeypatch.setattr(fetch.time, 'monotonic', lambda: next(ticks))
-    assert fetch.download('https://example.org/file', path, size=5 << 20).stat().st_size == 5 << 20
-    assert '1.0 MB/s, about 1s left' in capsys.readouterr().err
+    clock = itertools.count(0, 2)          # 2 s per 4 MiB block: 2.1 MB/s
+    monkeypatch.setattr(fetch.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(sys.stderr, 'isatty', lambda: terminal)
+    assert fetch.download('https://example.org/file', path, size=40 << 20).stat().st_size == 40 << 20
+    err = capsys.readouterr().err
+    if terminal:
+        assert err.count('\n') == 1 and err.endswith('\n') and err.count('\r') >= 9   # one line, rewritten
+        shown = err.split('\r')[1:]
+    else:
+        shown = err.splitlines()
+        assert len(shown) == 10                                 # 10%, 20%, ... 100%
+    assert all(line.startswith('hicrun:   file: ') and '% of 41.9 MB' in line for line in shown)
+    assert '10% of 41.9 MB, 2.1 MB/s, about 18 s left' in shown[0] and '100% of 41.9 MB' in shown[-1]
 
 
 def test_setup_references_refuses_to_adopt_an_existing_folder(tmp_path, monkeypatch):

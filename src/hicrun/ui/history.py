@@ -1,11 +1,22 @@
 """Read session records, the run log and ledger from a work folder."""
 import json
 import re
+import shlex
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from hicrun import runlog
+
+ANSWER_HEADING = re.compile(r'^\s*(?:#{1,6}\s+)?(?:\*\*|__)?Answer\s*[:：]?\s*(?:\*\*|__)?\s*#*\s*$', re.I)
+CONCLUSION = re.compile(
+    r'^\s*(?:#{1,6}\s+)?(?:\*\*|__)?(?:in short|bottom line|conclusions?|short answer|结论|簡言之)'
+    r'(?:\s*[:：]\s*(?:\*\*|__)?|(?:\*\*|__)?\s*(?:[:：]\s*|$))', re.I
+)
+PREFACE = re.compile(
+    r"^(?:here(?:['’]s| is| are)\b|(?:first,? )?I(?:['’](?:ll|ve)| (?:will|ran|used|looked|checked|compared|analyzed))\b)",
+    re.I
+)
 
 
 def when(value):
@@ -20,6 +31,81 @@ def when(value):
 
 def read_text(path):
     return path.read_text(encoding='utf-8', errors='replace') if path and path.is_file() else ''
+
+
+def answer_body(text):
+    """Drop an Answer title when the page already supplies one."""
+    first, _, rest = text.lstrip().partition('\n')
+    return rest.lstrip() if ANSWER_HEADING.fullmatch(first) else text
+
+
+def answer_summary(text):
+    """Prefer a labelled conclusion, with a substantive lead or conclusion after a preface as fallback."""
+    first = ''
+    labelled = False
+    in_code = False
+    for line in answer_body(text).splitlines():
+        line = line.strip()
+        if line.startswith(('```', '~~~')):
+            in_code = not in_code
+            continue
+        if in_code or not line:
+            continue
+        if marker := CONCLUSION.match(line):
+            line = line[marker.end():].strip()
+            labelled = True
+        if line.startswith(('|', '#')) or re.fullmatch(r'[-*_]{3,}', line):
+            continue
+        line = re.sub(r'^(?:[-+*>]\s+|\d+[.)]\s+)', '', line)
+        if not line or PREFACE.match(line.lstrip('*_')):
+            continue
+        sentence = re.split(r'(?<=[.!?])\s+(?=[A-Z]|\*\*[A-Z])|(?<=[。！？])', line, maxsplit=1)[0]
+        if sentence.startswith('**') and sentence.count('**') % 2:
+            sentence += '**'
+        if labelled:
+            return sentence
+        first = first or sentence
+    return first
+
+
+def trajectory(session, answer):
+    """Yield the recorded shell commands and public assistant messages in stream order."""
+    path = local(session['directory'], session.get('transcript') or 'transcript.jsonl')
+    seen = set()
+    final = answer_body(answer).strip()
+
+    def add(kind, value, key):
+        if not value or (kind == 'agent' and answer_body(value).strip() == final):
+            return
+        if key not in seen:
+            seen.add(key)
+            yield kind, value
+
+    for line in read_text(path).splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        kind = event.get('type')
+        if kind in {'item.started', 'item.completed'}:
+            item = event.get('item') or {}
+            if item.get('type') == 'command_execution':
+                command = item.get('command') or ''
+                yield from add('command', command, item.get('id') or ('command', command))
+            if kind == 'item.completed' and item.get('type') == 'agent_message':
+                said = item.get('text') or ''
+                yield from add('agent', said, item.get('id') or ('agent', said))
+        if kind == 'assistant':
+            message = event.get('message') or {}
+            for block in message.get('content') or []:
+                if block.get('type') == 'tool_use' and block.get('name') == 'Bash':
+                    command = (block.get('input') or {}).get('command') or ''
+                    yield from add('command', command, block.get('id') or ('command', command))
+                if block.get('type') == 'text':
+                    said = block.get('text') or ''
+                    yield from add('agent', said, ('agent', said))
+    if not seen and session.get('agent') == 'hic demo' and session.get('command'):
+        yield 'command', shlex.join(session['command'])
 
 
 def local(root, value, *, moved=False):
@@ -59,6 +145,29 @@ def _call_paths(work, calls):
             call['path'] = local(work, path, moved=True)
         else:
             call['path'] = None
+
+
+def last_activity(session):
+    """When a session last did something: its start, or a later follow-up asked or answered in a chat session."""
+    moments = [when(session.get('started'))]
+    for turn in session.get('turns') or []:
+        moments += [when(turn.get('asked')), when(turn.get('answered'))]
+    moments = [moment for moment in moments if moment]
+    return max(moments) if moments else None
+
+
+def _gone(session):
+    """True when the process that runs a session (pid and host in its record) is no longer there on this host."""
+    import os
+    if not isinstance(session.get('pid'), int) or session.get('host') != os.uname().nodename:
+        return False
+    try:
+        os.kill(session['pid'], 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _clock(value):
@@ -120,10 +229,13 @@ class History:
                     continue
                 session = json.loads(read_text(path))
                 session.update(directory=path.parent.resolve(), id=str(session.get('id') or path.parent.name))
+                if session.get('status') == 'running' and _gone(session):
+                    session.update(status='failed', error=session.get('error') or
+                                   f'its process ({session["pid"]}) ended without recording an end (killed?)')
                 session['items'] = self._session_calls(session)
                 self.sessions.append(session)
         earliest = datetime.min.replace(tzinfo=timezone.utc)
-        self.sessions.sort(key=lambda item: when(item.get('started')) or earliest, reverse=True)
+        self.sessions.sort(key=lambda item: last_activity(item) or earliest, reverse=True)
         owners = defaultdict(int)
         for session in self.sessions:
             for call in session['items']:
@@ -190,3 +302,14 @@ class History:
 
     def answer(self, session):
         return read_text(local(session['directory'], session.get('answer') or 'answer.md'))
+
+    def latest_answer(self, session):
+        """The answer that stands last: in a chat session with follow-ups, the last answered turn's (a follow-up can
+        overturn the first answer), with its turn number; otherwise the session's answer and 1."""
+        turns = session.get('turns') or []
+        for number in range(len(turns), 0, -1):
+            turn = turns[number - 1]
+            text = read_text(local(session['directory'], turn.get('answer') or '')) if turn.get('answered') else ''
+            if text.strip():
+                return text, number
+        return self.answer(session), 1

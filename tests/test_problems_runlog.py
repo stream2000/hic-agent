@@ -143,6 +143,57 @@ def test_depth_on_a_measure_that_says_why_it_is_off_is_a_choice_not_a_problem(tm
     assert [p for p in again.problems if p['kind'] == 'depth']
 
 
+def test_depth_past_the_ratio_a_measure_checks_from_is_a_choice_the_data_decide(tmp_path, monkeypatch):
+    """depth_sensitive `check: {ratio, facts}`: at or over the ratio, on jobs whose facts are the ones named, the
+    Choices line prints the ratio and the call that reads at equal depth (default, the data decide), listed among the
+    decisions; under it, or on other facts, nothing, and never a depth problem."""
+    ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 380, 'b': 100})
+    record = api.catalog.get('calls')[1]
+    record['depth_sensitive'] = {'draws': 0, 'source': 's', 'check': {'ratio': 2, 'source': 'calibration'}}
+    result = api.measure('calls', ds, samples=['a', 'b'])
+    assert not [p for p in result.problems if p['kind'] == 'depth'] and not result.equal_depth
+    choice = [c for c in result.choices if c['param'] == 'depth_draws']
+    assert len(choice) == 1 and choice[0]['how'] == 'data' and rs.is_decision(choice[0])
+    assert ('depth_draws=0 [maps differ in depth: 3.8×; rerun with depth_draws=1 to read at equal depth] '
+            '(default, the data decide)') in result.text.split('## Choices', 1)[1]
+    assert 'hic describe calls --detail' in choice[0]['text'] and 'at or over the 2× ' in choice[0]['text']
+    record['depth_sensitive']['check']['ratio'] = 4                 # under the ratio: nothing, and no problem
+    under = api.measure('calls', ds, samples=['a', 'b'], label='under')
+    assert not [c for c in under.choices if c['param'] == 'depth_draws']
+    assert not [p for p in under.problems if p['kind'] == 'depth']
+    record['depth_sensitive']['check'] = {'ratio': 2, 'facts': {'grouping': 'own'}, 'source': 'c'}
+    other = api.measure('calls', ds, samples=['a', 'b'], label='other')   # no job says grouping own
+    assert not [c for c in other.choices if c['param'] == 'depth_draws']
+
+
+def test_a_query_depth_parameter_with_a_check_says_when_the_data_put_full_depth_in_question(tmp_path, monkeypatch):
+    """A query parameter with `check: {ratio, rerun}` left at a full-depth value, and QueryResult.depth at or over the
+    ratio: one Choices entry for it (the data decide; the caller's own value keeps its fact too); under it, none; at
+    the value that reads equal depth, none."""
+    ds = _registry(tmp_path)
+    _fake(tmp_path, monkeypatch, {'e1': _record('e1', ['x'])}, lambda m, l: {'x': 1})
+    spec = {'depth_draws': {'default': 0, 'choices': [0, 1], 'level': 'convention', 'source': 's',
+                            'check': {'ratio': 2, 'rerun': 1, 'source': 'calibration'}}}
+    get = api.catalog.get
+    monkeypatch.setattr(api.catalog, 'get', lambda n: ('query', {'name': n, 'code': 'q.py', 'parameters': spec})
+                        if n == 'q' else get(n))
+    code = tmp_path / 'q.py'
+    monkeypatch.setattr(api.catalog, 'query_code', lambda r: code)
+
+    def run(ratio, **params):
+        code.write_text("def run(hic, ds, params, folder):\n    e1 = hic.measure('e1', ds)\n"
+                        "    return hic.QueryResult('q', folder, {'e1': e1}, readings=[hic.reading('r', '1', "
+                        f"section='s', key='r')], depth={{'ratio': {ratio}, 'what': 'median cis contacts, IAA over UT'}})\n")
+        return api.query('q', ds, **params)
+    out = run(3.78)
+    line = out.text.split('## Choices\n', 1)[1].split('\n', 1)[0]
+    assert line == ('depth_draws=0 [maps differ in depth: 3.8× (median cis contacts, IAA over UT); rerun with '
+                    'depth_draws=1 to read at equal depth] (default, the data decide)')
+    assert 'depth_draws = 0 (default; the data decide): the compared maps differ 3.8× in depth' in out.report()
+    assert '## Choices' not in run(1.5).text
+    assert 'differ in depth' not in run(3.78, depth_draws=1).text
+
+
 def test_a_measure_p_over_genes_with_one_unit_a_side_says_what_can_be_done(tmp_path, monkeypatch):
     """One unit on a side: the p over genes is no test of the conditions (a design gate); from two units a side compare
     tests over units, so no gate."""

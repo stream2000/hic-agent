@@ -259,10 +259,15 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      a choice line, `depth_draws = 0 (default): not redone at equal depth although the maps differ in depth (<ratio>),
      because <why_off>; depth_draws=1 redoes it`, not a depth problem (the loop_strength depth problem used to say
      both that depth does not move the expected value and that a difference can come from depth). On the page the
-     Choices are one line: the agent's values `(yours)`, then the decisions at their default `(default, a decision)`
-     (why each was chosen is on the definition page, not printed on every call), then the rest. A decision taken on a
-     fact of this call carries it in brackets (`depth_draws=0 [maps differ in depth: depth ratio 12.7, ...] (default, a
-     decision)`). A parameter a job could not use (the column it reads is not in the input) has `; not read: <reason>` on its line;
+     Choices are one line, in four groups: the agent's values `(yours)`; the defaults this call's data put in question
+     `(default, the data decide)`; the decisions at their default `(default, a decision)` (why each was chosen is on
+     the definition page, not printed on every call); then the rest. A decision taken on a fact of this call carries it
+     in brackets (`depth_draws=0 [maps differ in depth: depth ratio 12.7, ...] (default, a decision)`). A default the
+     data decide carries the fact and the call that settles it: where a definition declares `check: {ratio, ...}` on a
+     depth-sensitive reading (a measure's `depth_sensitive`, a query's depth parameter) and the compared maps differ in
+     depth by that ratio or more, the line reads, on the demo, `depth_draws=0 [maps differ in depth: 3.8× (median cis
+     contacts of UT and IAA); rerun with depth_draws=1 to read at equal depth] (default, the data decide)`, and
+     PROBLEMS.md lists it among the decisions. Below the ratio nothing is printed. A parameter a job could not use (the column it reads is not in the input) has `; not read: <reason>` on its line;
   4. **Result**: an optional design line, then one table per section, `| reading | value | basis or range |` (5.5).
      A measure's section `readings` holds its main reading, the readings `also` and `beside` it, and under the main
      reading the `on these data` rows. Each row is named by what its author declared it reads: `<reading> (main: <the
@@ -591,10 +596,30 @@ These are for the user coming back to a run and handing it on; the agent meets t
   the analysis subcommands of `hic` without a prompt; Codex runs in its workspace-write sandbox with network, and on
   an Apptainer host, which cannot start inside that sandbox, only with full access the user opted into once), and
   usage and cost where the agent reports them. A
-  `hic demo` writes one too.
+  `hic demo` writes one too. These two records also hold `pid` and `host`; `failed` means an exception ended the session
+  (its `error` holds the message) or, read later, that the process of a `running` session is gone; `stopped` means
+  Ctrl-C, or a chat question superseded before its answer.
+- **Sessions in the agent's own chat.** `hic session start "<question>"` (or `ask "<follow-up>"`) opens a session
+  record with `agent` naming the chat (`claude chat`, `codex chat`), `mode: chat` and `turns` (each question with its
+  time); until `hic session answer` (stdin or `--file`), the calls made in that work folder carry its id
+  (`<work>/sessions/.open` names it, after `hic ask`'s environment and hic demo's context). The answer file holds the
+  first answer, then each follow-up and its answer, so `hic ui`, `hic history`, `hic export` and `hic methods` read a
+  chat session as they read a `hic ask` one. A question stops taking calls when it is answered or 12 hours after it
+  was asked; under `hic ask` the commands do nothing. The skill tells the agent to run them; hic cannot open a
+  session itself, since it cannot tell one conversation from another and only the agent has the answer.
 - **History.** `hic history`, a bare `hic` (its last line) and `hic ui` read the session records and `RUNLOG.md`.
-  Calls made outside `hic ask` (the user talking to the agent in its own chat) have no session; they are grouped by
-  time, a gap of an hour or more starting a new group. Times are shown in local time with the zone.
+  Calls made outside any session (a chat that did not run `hic session`) are grouped by time, a gap of an hour or
+  more starting a new group. Times are shown in local time with the zone.
+- **Pages in `hic ui`.** A call's page puts what a person looks for first: Problems (the ways to handle them folded
+  under it), Result (with the session's answer sentence first when a demo session made one call), then Figures;
+  the other sections of RESULT.md, the full report (only its sections the page has not shown, with a link to
+  REPORT.md), the call card and every table (a preview of its first rows and a download link) follow, folded. Empty
+  cells in the result tables say why (not computed, one map per condition, not recorded). RESULT.md, which the agent
+  reads, keeps its own order. A session's page, at `session-<id>.html` (stable as sessions are added), gives the
+  answer once, then the agent's activity read from its `transcript.jsonl` (Claude Code's and Codex's: each shell
+  command and each message to the user, in order; for a demo, its command), then the call timeline. File paths in
+  the answer that lie in the work folder link to the file. The history's card for a session shows the answer's
+  labelled conclusion sentence where it has one.
 - **Methods.** `hic methods` writes a methods section from the ledger of one session or call, not from what a model
   remembers: the queries and measures with their parameters as each job recorded them (the caller's marked), the
   hicrun and asset commits the run recorded, each image's identity, source and tools (and the image a substitute

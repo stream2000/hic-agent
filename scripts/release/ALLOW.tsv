@@ -3,3 +3,7 @@ scripts/release/check.py	e7130c8a413486f720d617c1572397a4c49894e9ec9d2dfcb44ef4f
 scripts/release/check.py	0be17accb9e6416a393181dc21e338acadfee94665fd97f46e48de73b80393fc	cjk	The CJK rule's own code-point ranges.
 scripts/release/check.py	aac18a8318c60226c5db1ea6a00984bf57179f787375b72f5af1e0dc4c85921f	cjk	The CJK rule's own code-point ranges.
 scripts/release/check.py	7775b4a323d2140973da7495bdd7fec19772d3e33149cad9ecc7510d3bb3f53c	judging_side	The judging-side rule's own phrases.
+src/hicrun/ui/history.py	1808565431c448f89d7b3d390bc9fdbc12505f9c7e7f43745af33bd187ad757d	cjk	hic ui: the Chinese conclusion markers and sentence ends a session's answer may use (the history card's summary).
+src/hicrun/ui/history.py	5b2750da51edbd8abf331368dfb1f84a749f1d420620ec8287ac65aa0422f84e	cjk	hic ui: the Chinese conclusion markers and sentence ends a session's answer may use (the history card's summary).
+src/hicrun/ui/history.py	3498a8f003778f125cbbbf711a22ccf7e7bf13b2a4c1ae697c586481ddd1da19	cjk	hic ui: the Chinese conclusion markers and sentence ends a session's answer may use (the history card's summary).
+src/hicrun/ui/history.py	7aa84c097385fa51872f4fb41398b18d1b4a5980604bd65d8bc1210ba7330bf9	cjk	hic ui: the Chinese conclusion markers and sentence ends a session's answer may use (the history card's summary).

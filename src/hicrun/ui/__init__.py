@@ -1,5 +1,7 @@
 """Browse HiCAgent work folders as a local site or a static snapshot."""
 import csv
+import errno
+import json
 import os
 import re
 import secrets
@@ -15,7 +17,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from hicrun import catalog, config, data, describe
 from hicrun.ui import markdown
-from hicrun.ui.history import History, local, read_text, when
+from hicrun.ui.history import History, _gone, answer_body, answer_summary, local, read_text, trajectory, when
 
 IMAGES = {'.png', '.jpeg', '.jpg', '.webp', '.svg', '.gif'}
 TABLES = {'.tsv', '.csv'}
@@ -57,6 +59,11 @@ section{margin-top:29px}
 .warn{background:var(--warn-bg);color:var(--warn)}
 .failed{background:var(--fail-bg);color:var(--fail)}
 .meta{color:var(--muted);font-size:.9rem;overflow-wrap:anywhere}
+.conclusion{font-weight:650;margin-top:0}
+.trajectory li + li{margin-top:.8rem}
+.trajectory pre{margin:.25rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.resolutions{display:flex;flex-wrap:wrap;gap:3px 12px;padding:0;margin:0;max-width:29ch;list-style:none}
+.resolutions li{white-space:nowrap}
 .crumb{margin-bottom:16px;font-size:.9rem}
 .stack{display:grid;gap:8px}
 .call{display:grid;align-items:baseline;gap:10px;grid-template-columns:5.6rem minmax(0,1fr) auto;
@@ -124,6 +131,61 @@ def _duration(session):
 
 def _session_title(session):
     return str(session.get('question') or 'Session ' + session['id'])
+
+
+def _session_page(session):
+    return f'session-{quote(session["id"], safe="")}.html'
+
+
+def _sections(text):
+    """Split a generated call page into its introduction and level-two sections."""
+    if text.startswith('# '):
+        text = text.partition('\n')[2]
+    intro, *sections = re.split(r'(?m)(?=^## .+$)', text)
+    return intro.strip(), [(block.partition('\n')[0][3:].strip(), block.strip()) for block in sections]
+
+
+def _problem_guidance(text):
+    """Separate the generated follow-up instructions from the findings above them."""
+    findings, guidance = [], []
+    number = ''
+    for line in text.splitlines():
+        if match := re.match(r'^(\d+\.) ', line):
+            number = match[1]
+        if line.startswith('   -> '):
+            guidance.append(f'{number} {line[6:]}'.strip())
+        else:
+            findings.append(line)
+    return '\n'.join(findings), '\n'.join(guidance)
+
+
+def _result_table(section, header, rows):
+    """Explain omissions in the human-facing readings, including old saved switching calls."""
+    switching = section.lower().startswith('switching (')
+    single = switching and section.endswith(', one map each)')
+    if switching and len(header) == 2 and header[0].lower() == 'reading':
+        header = [*header, 'basis']
+    if len(header) < 2 or header[0].lower() != 'reading':
+        return header, rows
+    reason = 'Not recorded for this reading.'
+    if single:
+        reason = 'Descriptive. One map per condition.'
+    for row in rows:
+        row.extend([''] * (len(header) - len(row)))
+        if not row[1]:
+            row[1] = 'Not computed. The result records no value for this reading.'
+        if single and row[0].startswith('switched against each ') and row[1].endswith(' among themselves'):
+            row[1] += ': not computed (only one reference map)'
+        if len(header) == 3 and not row[2]:
+            row[2] = reason
+    return header, rows
+
+
+def _resolution_list(value):
+    if not re.fullmatch(r'\d+(?:,\d+)*', value):
+        return escape(value)
+    items = ''.join(f'<li>{int(bp):,}</li>' for bp in value.split(','))
+    return f'<ul class="resolutions" role="list">{items}</ul>'
 
 
 def _problem_list(calls):
@@ -208,7 +270,7 @@ class Pages:
             self.files[path] = quote(destination.relative_to(self.target).as_posix())
         return self.files[path]
 
-    def prose(self, path, *, skip_heading=False):
+    def prose(self, path, text=None, *, paths=False, prepare_table=None):
         def resolve(link, image):
             if link.startswith('#') and not image:
                 return link
@@ -218,7 +280,9 @@ class Pages:
             if path_in_work is None and self.history.artifact_root != self.work:
                 path_in_work = local(self.history.artifact_root, candidate, moved=raw.is_absolute())
             if path_in_work is None and path.parent.is_relative_to(self.work / 'sessions'):
-                path_in_work = local(self.work, path.parent / raw.name)
+                # an answer names work folder paths (queries/<name>/RESULT.md) as the agent saw them
+                path_in_work = (local(self.work, self.work / raw) if not raw.is_absolute() else None) \
+                    or local(self.work, path.parent / raw.name)
             if path_in_work and path_in_work.is_file():
                 suffix = path_in_work.suffix.lower()
                 if suffix in SCRIPTS and self.script_root and not path_in_work.is_relative_to(self.script_root):
@@ -227,10 +291,14 @@ class Pages:
                     return self.asset(path_in_work)
             return None
 
-        text = read_text(path)
-        if skip_heading and text.startswith('# '):
-            text = text.partition('\n')[2]
-        return '<div class="prose">' + markdown.render(text, resolve) + '</div>'
+        def autolink(path_text):
+            if Path(path_text).suffix.lower() in DOWNLOADS and not path_text.startswith('//'):
+                return resolve(quote(path_text), False)
+            return None
+
+        text = read_text(path) if text is None else text
+        return '<div class="prose">' + markdown.render(
+            text, resolve, autolink=autolink if paths else None, prepare_table=prepare_table) + '</div>'
 
     def gallery(self, paths):
         figures = []
@@ -287,15 +355,17 @@ class Pages:
     def home(self, sessions, groups):
         out = ['<h1>Run history</h1>']
         out.append('<section><h2>Sessions</h2>')
-        for index, session in sessions:
+        for session in sessions:
             calls = session['items']
             title = escape(_session_title(session))
-            summary = next((line.lstrip('# ').strip() for line in self.history.answer(session).splitlines()
-                            if line.strip()), '')
+            latest, turn = self.history.latest_answer(session)
+            summary = answer_summary(latest)
+            if summary and turn > 1:
+                summary = f'Follow-up {turn - 1}: {summary}'
             info = ' · '.join(filter(None, [str(session.get('agent') or ''), _date(session.get('started')),
                                             _duration(session), f'{len(calls)} calls', _cost(session)]))
             flags = _problem_list(calls)
-            out.append(f'<article class="panel"><div class="heading"><h3><a href="session-{index}.html">{title}</a>'
+            out.append(f'<article class="panel"><div class="heading"><h3><a href="{quote(_session_page(session))}">{title}</a>'
                        f'</h3>{status(session.get("status") or "unknown")}</div>'
                        f'<p class="meta">{escape(info)}</p>')
             if summary:
@@ -325,7 +395,7 @@ class Pages:
                   f'{escape(path.relative_to(self.work).as_posix())}</a></li>' for path in scripts]
         return '<section><h2>Scripts written outside the library</h2><ul>' + ''.join(labels) + '</ul></section>' if labels else ''
 
-    def session(self, index, session, calls):
+    def session(self, filename, session, calls):
         title = _session_title(session) if session else 'Calls outside a session'
         out = ['<p class="crumb"><a href="index.html">← Run history</a></p>',
                f'<h1>{escape(title)}</h1>']
@@ -333,12 +403,25 @@ class Pages:
             info = ' · '.join(filter(None, [str(session.get('agent') or ''), str(session.get('model') or ''),
                                             _date(session.get('started')), _duration(session), _cost(session)]))
             out.append(f'<p class="meta">{escape(info)} · {status(session.get("status") or "unknown")}</p>')
+            if session.get('error'):
+                out.append(f'<p class="status failed">{escape(str(session["error"]))}</p>')
             if ambiguous := session.get('ambiguous_calls'):
                 calls_text = ', '.join(map(str, ambiguous))
                 out.append(f'<p class="warn">Calls {calls_text} have ambiguous attribution in overlapping session records.</p>')
             answer = local(session['directory'], session.get('answer') or 'answer.md')
-            if answer:
-                out.append('<section><h2>Answer</h2><article class="panel">' + self.prose(answer) + '</article></section>')
+            answer_text = read_text(answer)
+            if answer_text.strip():
+                out.append('<section><h2>Answer</h2><article class="panel">'
+                           + self.prose(answer, answer_body(answer_text), paths=True) + '</article></section>')
+            events = []
+            for kind, value in trajectory(session, answer_text):
+                if kind == 'command':
+                    events.append(f'<li><pre><code>{escape(value)}</code></pre></li>')
+                else:
+                    events.append('<li>' + self.prose(session['directory'] / 'transcript.jsonl', value, paths=True) + '</li>')
+            if events:
+                out.append('<section><h2>Agent activity</h2><div class="panel"><ol class="trajectory">'
+                           + ''.join(events) + '</ol></div></section>')
         export_link = '<a href="#export">Export run</a>' if self.export_instructions else ''
         out.append('<section><div class="heading"><h2>Call timeline</h2>' + export_link + '</div>'
                    '<div class="panel">' + self.timeline(calls) + '</div></section>')
@@ -359,9 +442,9 @@ class Pages:
                    '<p>Run this command where HiCAgent recorded the analysis. The bundle includes results and a '
                    'recipe replay with digest checks.</p><pre><code>'
                    f'{escape(shlex.join(["hic", "export", source, "./run-bundle", "--zip"]))}</code></pre></div></section>')
-        self.page(f'{"session" if session else "outside"}-{index}.html', title, ''.join(out))
+        self.page(filename, title, ''.join(out))
 
-    def call(self, call, parent):
+    def call(self, call, parent, conclusion=''):
         title = call['name']
         path = call['path']
         subtitle = f'{call["kind"].capitalize()} · {_call_time(call)}'
@@ -370,33 +453,60 @@ class Pages:
         out = [f'<p class="crumb"><a href="{parent}">← Run timeline</a></p>',
                f'<div class="heading"><h1>{escape(title)}</h1>{status(call["status"])}</div>',
                f'<p class="meta">{escape(subtitle)}</p>']
-        if path:
-            out.append('<article class="panel">' + self.prose(path, skip_heading=True) + '</article>')
-            for name in ('REPORT.md', 'CARD.md'):
-                other = local(self.work, path.with_name(name))
-                if other:
-                    label = 'Full report' if name == 'REPORT.md' else 'Call card'
-                    out.append(f'<details class="panel"><summary>{label}</summary>{self.prose(other)}</details>')
-        elif call['result']:
+        intro, sections = _sections(read_text(path))
+        lead = {heading: block for heading, block in sections if heading in {'Problems', 'Result'}}
+        if problems := lead.get('Problems'):
+            findings, guidance = _problem_guidance(problems.partition('\n')[2])
+            out.append('<article class="panel"><h2>Problems</h2>' + self.prose(path, findings, paths=True))
+            if guidance:
+                out.append('<details><summary>How to handle these problems</summary>'
+                           + self.prose(path, guidance, paths=True) + '</details>')
+            out.append('</article>')
+        if result := lead.get('Result'):
+            body = self.prose(path, result.partition('\n')[2], prepare_table=_result_table)
+            summary = '<p class="conclusion">' + markdown.inline(conclusion, lambda *_: None) + '</p>' if conclusion else ''
+            out.append('<article class="panel"><h2>Result</h2>' + summary + body + '</article>')
+        if not path and call['result']:
             out.append(f'<p class="panel">{escape(call["result"])}</p>')
         paths = sorted(set(self.artifacts(call)))
-        tables = [path for path in paths if path.suffix.lower() in TABLES]
-        if tables:
-            out.append('<section><h2>Tables</h2>')
-            for table in tables:
-                with table.open(encoding='utf-8', errors='replace', newline='') as handle:
-                    rows = list(islice(csv.reader(handle, delimiter='\t' if table.suffix.lower() == '.tsv' else ','), 7))
-                out.append(f'<article class="panel"><div class="heading"><h3>{escape(table.name)}</h3>'
-                           f'<a download="{escape(table.name)}" href="{self.asset(table)}">Download</a></div>'
-                           + (markdown.table(rows[0], rows[1:]) if rows else '<p class="meta">Empty table</p>')
-                           + '</article>')
-            out.append('</section>')
         figures = self.gallery(path for path in paths if path.suffix.lower() in IMAGES)
         pdfs = [f'<li><a href="{self.asset(p)}" download>{escape(p.name)}</a></li>'
                 for p in paths if p.suffix.lower() == '.pdf']
         if figures or pdfs:
             out.append('<section><h2>Figures</h2>' + figures + ('<ul>' + ''.join(pdfs) + '</ul>' if pdfs else '')
                        + '</section>')
+        if path:
+            remaining = '\n\n'.join(part for part in [intro, *(block for heading, block in sections if heading not in lead)]
+                                    if part)
+            if remaining:
+                out.append('<article class="panel">' + self.prose(path, remaining) + '</article>')
+            report = local(self.work, path.with_name('REPORT.md'))
+            published = {heading for heading, _ in sections}
+            if report and report.is_file():
+                _, report_sections = _sections(read_text(report))
+                extra = '\n\n'.join(block for heading, block in report_sections if heading not in published)
+                out.append('<details class="panel"><summary>Full report</summary>'
+                           f'<p><a href="{self.asset(report)}">Open REPORT.md</a></p>'
+                           + self.prose(report, extra) + '</details>')
+            card = local(self.work, path.with_name('CARD.md'))
+            if card and card.is_file():
+                card_intro, card_sections = _sections(read_text(card))
+                extra = '\n\n'.join([card_intro, *(block for heading, block in card_sections
+                                                     if heading not in published)])
+                out.append('<details class="panel"><summary>Call card</summary>'
+                           f'<p><a href="{self.asset(card)}">Open CARD.md</a></p>'
+                           + self.prose(card, extra) + '</details>')
+        tables = [path for path in paths if path.suffix.lower() in TABLES]
+        if tables:
+            out.append(f'<details class="panel"><summary>Tables ({len(tables)})</summary>')
+            for table in tables:
+                with table.open(encoding='utf-8', errors='replace', newline='') as handle:
+                    rows = list(islice(csv.reader(handle, delimiter='\t' if table.suffix.lower() == '.tsv' else ','), 7))
+                out.append(f'<details><summary>{escape(table.name)}</summary>'
+                           f'<p><a download="{escape(table.name)}" href="{self.asset(table)}">Download</a></p>'
+                           + (markdown.table(rows[0], rows[1:]) if rows else '<p class="meta">Empty table</p>')
+                           + '</details>')
+            out.append('</details>')
         self.page(f'call-{call["number"]}.html', title, ''.join(out))
 
     def catalog(self, groups):
@@ -429,8 +539,10 @@ class Pages:
             dataset = data.Dataset(name, path)
             rows = dataset.table()
             fields = ('sample', 'condition', 'replicate', 'resolutions', 'unit', 'features')
-            table = markdown.table([key.replace('_', ' ').capitalize() for key in fields],
-                                   ([row.get(key, '') for key in fields] for row in rows))
+            headings = ['Resolutions (bp)' if key == 'resolutions' else key.capitalize() for key in fields]
+            table = markdown.table(headings, ([row.get(key, '') for key in fields] for row in rows),
+                                   render_cell=lambda i, cell: _resolution_list(cell) if fields[i] == 'resolutions'
+                                   else escape(cell))
             info = ' · '.join(filter(None, [str(dataset.assembly or ''), f'{len(rows)} samples']))
             out.append(f'<article class="panel"><h2>{escape(name)}</h2><p class="meta">{escape(info)}</p>{table}</article>')
         if not records:
@@ -465,22 +577,30 @@ def build(history, target, sessions=None, calls=None, datasets=None, *, transfor
         wanted = {call['number'] for call in calls}
         groups = [[call for call in group if call['number'] in wanted] for group in groups]
         groups = [group for group in groups if group]
-    sessions = list(enumerate(sessions, 1))
+    sessions = list(sessions)
     groups = list(enumerate(groups, 1))
     pages.home(sessions, groups)
     parents = {}
-    for index, session in sessions:
-        pages.session(index, session, session['items'])
-        parents.update({call['number']: f'session-{index}.html' for call in session['items']})
+    conclusions = {}
+    for session in sessions:
+        filename = _session_page(session)
+        items = session['items']
+        pages.session(filename, session, items)
+        parents.update({call['number']: quote(filename) for call in items})
+        if session.get('agent') == 'hic demo' and len(items) == 1:
+            conclusions[items[0]['number']] = answer_summary(history.answer(session))
     for index, group in groups:
-        pages.session(index, None, group)
-        parents.update({call['number']: f'outside-{index}.html' for call in group})
+        filename = f'outside-{index}.html'
+        pages.session(filename, None, group)
+        parents.update({call['number']: filename for call in group})
     for call in history.calls if calls is None else calls:
-        pages.call(call, parents.get(call['number'], 'index.html'))
+        number = call['number']
+        pages.call(call, parents.get(number, 'index.html'), conclusions.get(number, ''))
     pages.datasets(datasets)
 
 
 LOCAL = {'127.0.0.1', 'localhost', '::1'}
+PORT_TRIES = 20      # hic ui takes the next free port when the one asked for is in use
 
 
 def _local_request(headers):
@@ -508,10 +628,18 @@ def serve(work, port, artifact_root=None):
             def do_GET(self):
                 nonlocal current, signature
                 records = [work / name for name in ('RUNLOG.md', 'ledger.jsonl', '.problems.json')]
-                records += list((work / 'sessions').glob('*/session.json'))
+                for name in ('session.json', 'transcript.jsonl', 'answer.md'):
+                    records.extend((work / 'sessions').glob(f'*/{name}'))
                 records += list(data.datasets().values())
                 records.append(settings.db_path())
                 new_signature = [(path, path.stat().st_mtime_ns) for path in records if path.is_file()]
+                for path in (work / 'sessions').glob('*/session.json'):    # a running session whose process ended
+                    try:
+                        record = json.loads(path.read_text())
+                    except (OSError, ValueError):
+                        continue
+                    if record.get('status') == 'running':
+                        new_signature.append((path, _gone(record)))
                 if signature != new_signature:
                     updated = directory / ('b' if current == directory / 'a' else 'a')
                     updated.mkdir(exist_ok=True)
@@ -565,7 +693,20 @@ def serve(work, port, artifact_root=None):
                 self.send_error(404)
                 return None
 
-        with HTTPServer(('127.0.0.1', port), Handler) as server:
+        server = None
+        for candidate in range(port, min(port + PORT_TRIES, 65536)) if port else [0]:
+            try:
+                server = HTTPServer(('127.0.0.1', candidate), Handler)
+                break
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+        if server is None:
+            raise OSError(f'ports {port} to {port + PORT_TRIES - 1} on 127.0.0.1 are all in use: hic ui --port <another>')
+        with server:
+            if port and server.server_port != port:
+                print(f'Port {port} is in use (another program, or another hic ui): using {server.server_port}',
+                      flush=True)
             port = server.server_port
             print(f'HiCAgent history at http://127.0.0.1:{port}/ (settings: /settings.html)', flush=True)
             if os.environ.get('SSH_CONNECTION'):

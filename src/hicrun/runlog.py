@@ -116,6 +116,27 @@ _SESSION = contextvars.ContextVar('hicrun_session', default=None)
 CALLS = '.calls'
 
 
+CHAT_POINTER = '.open'      # <work>/sessions/.open: the last session of `hic session` (hicrun.setup.session)
+CHAT_OPEN_HOURS = 12
+
+
+def chat_session(work=None):
+    """The id of the session whose question `hic session start` or `ask` opened in this work folder and no answer has
+    closed yet, asked less than CHAT_OPEN_HOURS ago; else None."""
+    try:
+        pointer = json.loads((Path(work or config.work()) / 'sessions' / CHAT_POINTER).read_text())
+        fresh = time.time() - float(pointer['asked']) < CHAT_OPEN_HOURS * 3600
+        return str(pointer['id']) if pointer.get('open') and fresh else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def session_id():
+    """The session a call started now belongs to: the one it runs in (in_session: hic demo), the one of its process
+    (HICRUN_SESSION_ID: hic ask), else the open question of a chat (hic session), else None."""
+    return _SESSION.get() or os.environ.get(SESSION_ENV) or chat_session()
+
+
 @contextlib.contextmanager
 def in_session(session_id):
     token = _SESSION.set(session_id)
@@ -147,7 +168,7 @@ class Running:
         self.lock = threading.Lock()
         self.file = config.work() / CALLS / f'{ledger.new_id()[:6]}.json'
         self.ledger_id = None
-        self.record = {'session_id': _SESSION.get() or os.environ.get(SESSION_ENV), 'id': self.file.stem, 'pid': os.getpid(), 'host': os.uname().nodename, 'kind': kind,
+        self.record = {'session_id': session_id(), 'id': self.file.stem, 'pid': os.getpid(), 'host': os.uname().nodename, 'kind': kind,
                        'name': name, 'label': label, 'argv': sys.argv[1:],
                        'started': datetime.now().astimezone().isoformat(timespec='seconds'), 'state': 'running',
                        'step': '', 'jobs_total': 0, 'jobs_done': 0}

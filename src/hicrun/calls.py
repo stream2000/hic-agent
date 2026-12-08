@@ -181,7 +181,7 @@ def _short(text, n=70):
 
 def items(work=None):
     """[(moment, line)] oldest first: each session of `hic ask` (and of `hic demo`) and each call made outside one."""
-    from hicrun.ui.history import History, when
+    from hicrun.ui.history import History, last_activity, when
     h = History(Path(work or config.work()))
     out = []
     for s in h.sessions:
@@ -189,7 +189,7 @@ def items(work=None):
         last = s['items'][-1]['result'] if s.get('items') else ''
         where = answer if answer.is_file() else (last or s['directory'])
         calls = len(s.get('items') or [])
-        out.append((when(s.get('started')),
+        out.append((last_activity(s),
                     f'{_local(when(s.get("started")))}  session {s["id"]} ({s.get("agent") or "?"}, '
                     f'{s.get("status")}, {calls} call{"s" * (calls != 1)}): "{_short(s.get("question"))}" — {where}'))
     for group in h.outside:

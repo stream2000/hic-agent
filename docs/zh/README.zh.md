@@ -1,10 +1,10 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob b4fc688f7715)"
+source: "README.md (git blob d697305d6979)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob b4fc688f7715，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob d697305d6979，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
@@ -16,7 +16,7 @@ HiCAgent 是一个命令行工具 `hic`，加上一套供 AI 编码 agent 调用
 - 代码：`git clone --recurse-submodules https://hicagent.japaneast.cloudapp.azure.com/git/hic-agent.git`（只读；分析库是
   `assets/` 子模块，在同目录的 `hic-agent-assets.git`）。GitHub 仓库在论文发表时公开。
 
-HiCAgent 在 Linux 上测试过。安装器也支持 macOS（用 Docker Desktop），但 macOS 还没有测试。
+HiCAgent 在 Linux 上测试过。macOS 上安装器用 Docker Desktop；之前让 `hic demo` 在那里跑不通的问题（Docker 的 containerd 镜像存储下找不到镜像）已经修好，还要在 Mac 上实测。
 
 ## 安装
 
@@ -30,7 +30,7 @@ curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
 curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash -s -- --edition full --yes
 ```
 
-**要求。** 普通用户账号，加一个容器引擎：Apptainer、Docker 或 Podman。在 Linux 上，Apptainer 和 Docker 都把每个分析从头到尾跑过；Podman 还没有。macOS 上用 Docker Desktop。一个引擎都没有时，`hic doctor` 给出一条把 Apptainer 装进家目录的命令。主机上不另装别的：分析软件都在镜像里，某个作业第一次用到某个镜像时才下载。
+**要求。** 普通用户账号，加一个容器引擎：Apptainer、Docker 或 Podman。在 Linux 上，Apptainer 和 Docker 都把每个分析从头到尾跑过；Podman 还没有。macOS 上用 Docker Desktop。Docker 的 containerd 镜像存储（Docker Desktop 和 Docker Engine 29 的默认）不用另外设置；`~/.docker/config.json` 里写了、但 PATH 上没有的凭证助手（比如残留的 `"credsStore": "desktop"`），`hic doctor` 会报出来。一个引擎都没有时，`hic doctor` 给出一条把 Apptainer 装进家目录的命令。主机上不另装别的：分析软件都在镜像里，某个作业第一次用到某个镜像时才下载。
 
 **轻量版或完整版。** `--edition` 决定分析在哪些镜像里跑：
 
@@ -50,6 +50,8 @@ hic demo          # 一个公开的小鼠 Micro-C 例子，从头到尾
 
 `hic demo` 下载两张小鼠 ES 细胞的 Micro-C 接触图（chr1 和 chr12，RAD21 降解前和加生长素后；Hsieh 等 2022，GEO GSE178982），登记后跑一个组合分析（composite analysis）：去掉黏连蛋白后 A/B 区室有没有变？第一次运行要下载接触图（0.4 GB）、轻量镜像（1.4 GB）、UCSC 的 mm10 基因组（0.9 GB，用来做给区室特征向量定向的 GC 表），以及计算这张表的镜像（1.0 GB），都从项目门户下（接触图和基因组下不到时自动改从 OSF 和 UCSC 下）；家目录要留出约 6 GB。在 Linux 服务器的全新家目录里实测：第一次 9.5 分钟（其中下载 3 分钟），之后约 20 秒。`hic demo --plan` 告诉你它还要下载什么。它打印结果页和一句话的答案。
 
+命令因已知原因失败时（下载、容器引擎、被拒的调用），只打印一行原因和该怎么办；`--debug`（或 `HICRUN_DEBUG=1`）显示完整的 traceback。
+
 ## 问你自己的数据
 
 在存放接触图的文件夹里打开 Claude Code 或 Codex，像问同事一样提问；agent 会找到对应的分析，用 `hic` 去跑。Claude Code 第一次会问一次要不要加载技能；之后分析类命令不再弹提示，而 `hic python`、`clean`、`setup`、`export` 和 `ask` 跟别的命令一样会问。也可以在终端里让 agent 无界面地答：
@@ -59,6 +61,8 @@ hic ask "Do TAD boundaries weaken after auxin?" --data untreated=untreated.mcool
 ```
 
 `hic ask` 登记这些文件，启动 agent（`--agent auto|claude|codex`），并把这次会话（问题、答案、对话记录、调用）记下来。接触图可以是 .mcool、.cool 或 Juicer .hic。Codex 的沙箱起不了 Apptainer，所以在用 Apptainer 的机器上用 Codex 时，`hic ask` 会请你同意一次完全访问（`--full-access`，或配置里写 `ask_full_access: true`），或者改用 `--agent claude`。
+
+在你自己的对话里，技能让 agent 用 `hic session start`（追问用 `hic session ask`）和 `hic session answer` 把每个问题框起来，于是问题、它的调用和答案像 `hic ask` 那样记成一个会话：`hic ui`、`hic history` 和 `hic export` 两种都能看到。
 
 ## agent 调用的是什么
 
@@ -88,7 +92,9 @@ hic export <session> <folder> [--zip]  # 一个不用 agent 就能重跑并核�
 hic clean --dry-run                    # hic 能腾出多少磁盘（只算它下载的、能再下载的）
 ```
 
-`hic ui` 只在 127.0.0.1 上服务；在远程机器上要转发端口（`ssh -L 8765:localhost:8765 <host>`），在共用服务器上要记得同一台机器的其他用户也能打开这个端口。`hic ui --build <folder>` 把这些页面写成静态网站，方便分享。
+`hic ui` 里一次调用的页面先给问题、结果和图；完整报告、调用卡片和每张表（各带下载链接）折叠在下面。一个会话的页面先给答案，再给 agent 对话记录里的命令和发言，然后是各次调用；它的地址是 `session-<id>.html`，会话增加时不变。
+
+`hic ui` 只在 127.0.0.1 上服务，端口 8765（设置 `ui_port`），被占时取下一个空端口，并打印实际地址；在远程机器上要转发端口（`ssh -L 8765:localhost:8765 <host>`），在共用服务器上要记得同一台机器的其他用户也能打开这个端口。`hic ui --build <folder>` 把这些页面写成静态网站，方便分享。
 
 导出的包里有结果页、`reproduce.sh`（用 `hic` 重跑这次运行记账里的每个作业：同一个分析库提交、镜像摘要和参数）、`verify.sh`（把输出和记录的摘要比对，Cooler 文件按内容比，有任何缺口就失败）、`environment.json` 和 `inputs.json`。接触图和参考文件列出它们的校验和与来源：有公开网址的会下载并核对，其余的由同事自己放好。重跑不需要 agent。
 

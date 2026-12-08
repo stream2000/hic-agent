@@ -747,9 +747,31 @@ def decision_of(entry, wanted=True):
 
 def is_decision(choice):
     """A choice PROBLEMS.md lists under the decisions the claims rest on: a parameter marked `decision:` (at its default
-    or changed by the caller), a library decision with its reason, an `auto` rule's choice. Defaults
-    resolved for the call and the runtime's own settings are not."""
-    return bool(choice.get('decision')) or choice.get('how') == 'rule'
+    or changed by the caller), a library decision with its reason, an `auto` rule's choice, a full-depth reading the
+    data put in question (depth_check_choice). Defaults resolved for the call and the runtime's own settings are not."""
+    return bool(choice.get('decision')) or choice.get('how') in ('rule', 'data')
+
+
+def depth_check_choice(check, ratio, param, value, default, on, what='', of=''):
+    """The Choices record of a reading made at full depth (`param` at `value`, its full-depth value) when the compared
+    maps differ in depth by at least the ratio its definition checks from: `check: {ratio, source}`, under a measure's
+    depth_sensitive or on a query's depth parameter, where the library has measured from which depth ratio the reading
+    moves with depth. Settled by the data: the line prints the ratio and the call that reads at equal depth. `what`
+    says which maps the ratio sets against each other when it is not the call's deepest over its shallowest; `of`
+    names the measure or query whose definition page holds the check's source. None below that ratio, or without a
+    check."""
+    if not check or not is_number(ratio) or float(ratio) <= 1 or float(ratio) < float(check.get('ratio') or 1):
+        return None
+    fact = (f'maps differ in depth: {g(ratio, 2)}×' + (f' ({what})' if what else '')
+            + f'; rerun with {param}={on} to read at equal depth')
+    mine = value != default
+    return {'param': param, 'value': value, 'how': 'changed' if mine else 'data', 'default': default, 'fact': fact,
+            'text': f'{param} = {value!r} (' + (given_text(default) if mine else 'default') + '; the data decide): '
+                    f'the compared maps differ {g(ratio, 2)}× in depth' + (f' ({what})' if what else '')
+                    + f', at or over the {g(check.get("ratio"))}× from which this reading moves with depth '
+                    f'(the evidence: hic describe {of or "<name>"} --detail); {param}={on} reads it at equal depth',
+            'decision': f'read at full depth although the compared maps differ {g(ratio, 2)}× in depth, at or over the '
+                        f'{g(check.get("ratio"))}× from which this reading moves with depth.'}
 
 
 # ------------------------------------------------------------------------------------------------------ readings

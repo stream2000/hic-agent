@@ -211,8 +211,9 @@ def gate_lines(gates, forks, full=False):
 def choices_line(choices):
     """The Choices section in one line: the values the caller set, then the decisions at their default."""
     mine = [c for c in choices if c.get('how') == 'changed']
+    data = [c for c in choices if c.get('how') == 'data']
     default = [c for c in choices if c.get('how') == 'default']
-    rest = [c for c in choices if c not in mine and c not in default]
+    rest = [c for c in choices if c not in mine and c not in data and c not in default]
     # a choice may carry one fact the call found that the decision turns on (`fact`: the maps' depth ratio beside
     # depth_draws=0), printed with it: the line is where the decision is read, REPORT.md has its full text
     val = lambda c: (c['value'] if isinstance(c['value'], str) else repr(c['value'])) \
@@ -220,6 +221,9 @@ def choices_line(choices):
     parts = []
     if mine:
         parts.append(', '.join(f'{c["param"]}={val(c)}' for c in mine) + ' (yours)')
+    if data:
+        # a default the data put in question (result.depth_check_choice): its fact says what to rerun
+        parts.append(', '.join(f'{c["param"]}={val(c)}' for c in data) + ' (default, the data decide)')
     if default:
         parts.append(', '.join(f'{c["param"]}={val(c)}' for c in default) + ' (default, a decision)')
     parts += [c['text'] for c in rest]

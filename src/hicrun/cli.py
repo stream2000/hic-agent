@@ -31,6 +31,8 @@ Setting up and starting (hicrun.setup; each takes --help):
   hic doctor [--disk]                         is everything ready: one line per item, with the command that fixes it
   hic guide                                   the full usage for agents and people (USAGE.md)
   hic ask "<question>" [--data files|dataset] [--agent auto|claude|codex]   answer with your coding agent, headless
+  hic session start "<question>" | ask "<follow-up>" | answer [--file F]   in an agent's own chat: record the
+                                              question, the calls and the answer as a session (hic ui, hic export)
   hic demo [--ask]                            download a small public dataset, register it, run one composite analysis
   hic setup config | agents [--remove]        write ~/.hicagent/config.yaml; link the skill into your agents
 
@@ -114,7 +116,8 @@ START = """HiCAgent: Hi-C analyses for AI agents. Start here:
   hic ui; hic export <session> <folder>     everything in the browser; a bundle that reruns without the agent
   hic doctor                                what is ready; hic --help lists every command"""
 
-SETUP = {'doctor': 'doctor', 'ask': 'ask', 'demo': 'demo', 'setup config': 'defaults', 'setup agents': 'agents'}
+SETUP = {'doctor': 'doctor', 'ask': 'ask', 'demo': 'demo', 'session': 'session', 'setup config': 'defaults',
+         'setup agents': 'agents'}
 
 
 def setup_command(argv):
@@ -126,8 +129,41 @@ def setup_command(argv):
     return None
 
 
+DEBUG_ENV = 'HICRUN_DEBUG'
+_debug = False     # set by main: --debug or HICRUN_DEBUG; the commands' own handlers then let the error through
+
+
+def known_errors():
+    """The failures that say what happened and what to do in their message (an image or a download that could not be
+    made ready, no usable engine, a call refused, a lost connection): printed as one line, not a traceback."""
+    import urllib.error
+    from hicrun import engine, fetch, result, settings
+    return (fetch.FetchError, engine.EngineError, result.MeasureError, result.AssetError, settings.SettingError,
+            urllib.error.URLError, ConnectionError, TimeoutError)
+
+
 def main(argv=None):
+    """`hic ...`. A known failure (known_errors) prints `hic <command>: <message>` and exits 1; `--debug` anywhere in
+    the arguments, or HICRUN_DEBUG=1, shows the whole traceback instead."""
+    import os
     argv = list(sys.argv[1:] if argv is None else argv)
+    debug = os.environ.get(DEBUG_ENV, '') not in ('', '0')
+    cut = argv.index('python') if 'python' in argv else len(argv)     # the user's script keeps its own arguments
+    if '--debug' in argv[:cut]:
+        argv, debug = [a for a in argv[:cut] if a != '--debug'] + argv[cut:], True
+    global _debug
+    _debug = debug
+    if debug:
+        return _main(argv)
+    try:
+        return _main(argv)
+    except known_errors() as exc:
+        command = ' '.join(argv[:2] if argv[:1] == ['setup'] else argv[:1])
+        print(f'hic {command}: {exc}\n(--debug or {DEBUG_ENV}=1 shows where it failed)', file=sys.stderr)
+        return 1
+
+
+def _main(argv):
     if not argv:
         from hicrun import calls
         last = calls.last_text()
@@ -180,7 +216,8 @@ def main(argv=None):
     p = sub.add_parser('ui', help='browse the work folder’s run history')
     p.add_argument('--work', help='the work folder to show (default: the configured one, `hic doctor` names it)')
     p.add_argument('--port', type=int, help='local port of the page (default the ui_port setting, 8765 unless hic '
-                   'settings changed it); on a remote machine forward it: ssh -L 8765:localhost:8765 <host>')
+                   'settings changed it; when it is in use, the next free one, said on the first line); on a remote '
+                   'machine forward it: ssh -L 8765:localhost:8765 <host>')
     p.add_argument('--build', metavar='DIRECTORY', help='write a static site to DIRECTORY instead of serving it')
     p = sub.add_parser('export', help='bundle a session or work folder for checked replay')
     p.add_argument('source', metavar='SESSION_OR_WORK', help='a session id (hic history lists them) or a work folder')
@@ -297,7 +334,9 @@ def main(argv=None):
                 from hicrun import calls
                 print(_table(calls.ledger_rows(args.kind)))
     except (hic.MeasureError, KeyError, OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
-        print(f'hic {args.cmd}: {exc}', file=sys.stderr)
+        if _debug:
+            raise
+        print(f'hic {args.cmd}: {exc}\n(--debug or {DEBUG_ENV}=1 shows where it failed)', file=sys.stderr)
         return 2
     return 0
 

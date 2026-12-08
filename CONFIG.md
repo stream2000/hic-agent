@@ -31,6 +31,13 @@ folders under `~/.hicagent/`: `images`, `references`, `registry` (what `hic regi
 names another interpreter (the installer sets it to the Python it found or made); that interpreter needs PyYAML.
 Each job runs in its image with the configured engine, which must be on `PATH`. A job's key holds the image's registered content (its `sha256` in `images.yaml`) whichever engine runs it, so a job finished under Apptainer is reused under Docker; only a Docker or Podman build from the image's Dockerfile is keyed apart. job.json and the ledger record the digest that ran (`image_digest`).
 
+Settings changed from `hic settings` or the Settings page of `hic ui` (kept in `settings.db` beside the config file) include
+`ui_port`, the port of `hic ui` (8765; `HICRUN_UI_PORT`). When it is in use, `hic ui` takes the next free one of
+the 19 ports after it and says so.
+
+`HICRUN_DEBUG=1`, or `--debug` anywhere on a `hic` command line, shows the whole traceback of a known failure (a
+download, the container engine, a refused call), which otherwise prints as one line with what to do.
+
 ## Disk
 
 Before a large download (an image, an assembly's genome) hic prints its size and the free space where it goes, and

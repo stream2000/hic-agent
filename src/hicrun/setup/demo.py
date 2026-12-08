@@ -66,7 +66,7 @@ def plan_text():
         registered = {}
     for name in images():
         rec = registered.get(name) or {}
-        if rec and not (config.images() / rec['local']).is_file():
+        if rec and not _have(name):
             parts.append(f'the {name} image ({rec.get("size", 0) / 1e9:.1f} GB, once)')
     # the mm10 tables the compartment calls read: the genome from UCSC, and its GC table, computed in the GC image
     from hicrun import fetch as fetches
@@ -75,11 +75,17 @@ def plan_text():
         if not (refs / 'genome.fa').is_file():
             parts.append(f'the {ASSEMBLY} genome ({GENOME_GZ / 1e9:.1f} GB, once)')
         rec = registered.get(fetches.GC_IMAGE) or {}
-        if rec and not (config.images() / rec['local']).is_file():
+        if rec and not _have(fetches.GC_IMAGE):
             parts.append(f'the {fetches.GC_IMAGE} image for its GC table ({rec.get("size", 0) / 1e9:.1f} GB, once)')
     said = ', '.join(parts[:-1]) + (' and ' if len(parts) > 1 else '') + parts[-1] if parts else ''
     fetch = f'; downloads {said}' if parts else ''
     return f'hic demo: {MINUTES} min the first time{fetch}; under a minute after'
+
+
+def _have(image):
+    """Whether the image is ready for the engine in use (a SIF file, or an image Docker or Podman holds)."""
+    from hicrun import fetch as fetches
+    return fetches.image_status(image)['present']
 
 
 def folder():
@@ -100,10 +106,7 @@ def fetch(out=say):
             out(f'  downloading {name} ({size / 1e6:.0f} MB) from {copy or url}'
                 + (f' (or {url} if that fails) ...' if copy else ' ...'))
             t = time.time()
-            try:
-                transfers.download_mirrored(url, target, size=size, md5=digest, progress=False)
-            except transfers.FetchError as exc:
-                raise SystemExit(f'hic demo: {exc}') from exc
+            transfers.download_mirrored(url, target, size=size, md5=digest, progress=False)   # FetchError: one line (cli)
             out(f'    {_took(t)}')
         else:
             out(f'  have {target} (MD5 checked)')
@@ -189,8 +192,11 @@ def main(argv=None):
     try:
         with runlog.in_session(session.id):
             result = hic.query('compartment_comparison', NAME, reference='UT', condition='IAA')
-    except BaseException:
+    except KeyboardInterrupt:
         session.end('stopped', '')
+        raise
+    except BaseException as exc:
+        session.end('failed', '', error=str(exc) or type(exc).__name__)
         raise
     said = conclusion(result)
     session.end('done', f'{said}\n\nThe page: {result.result_path}\n')
@@ -242,16 +248,17 @@ class Session:
         self.folder = self.work / 'sessions' / self.id
         self.folder.mkdir(parents=True)
         self.record = {'id': self.id, 'question': QUESTION, 'agent': 'hic demo', 'model': '', 'started': ask.now(),
+                       'pid': os.getpid(), 'host': os.uname().nodename,
                        'ended': None, 'status': 'running', 'data': [NAME], 'answer': 'answer.md', 'transcript': '',
                        'call_attribution': 'session_id', 'calls': [],
                        'command': ['hic', 'query', 'compartment_comparison', NAME, 'reference=UT', 'condition=IAA']}
         ask.write_session(self.folder, self.record)
 
-    def end(self, status, answer):
+    def end(self, status, answer, error=None):
         if answer:
             (self.folder / 'answer.md').write_text(answer)
         self.record.update(ended=self.ask.now(), status=status,
-                           calls=self.ask.session_folders(self.work, self.id))
+                           calls=self.ask.session_folders(self.work, self.id), **({'error': error} if error else {}))
         self.ask.write_session(self.folder, self.record)
 
 

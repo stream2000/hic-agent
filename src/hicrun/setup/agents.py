@@ -41,7 +41,7 @@ RECORD = 'installed-agents.json'
 # hic ask's Claude rules. The others stay under the agent's normal prompt: `hic python` runs any code, `hic ask` starts
 # an agent, `hic clean`, `hic setup` and `hic export` delete, install or send files.
 ANALYSIS_COMMANDS = ('list', 'describe', 'datasets', 'samples', 'query', 'measure', 'compare', 'ledger', 'problems',
-                     'wait', 'history', 'methods', 'guide', 'doctor', 'register')
+                     'wait', 'history', 'methods', 'guide', 'doctor', 'register', 'session')
 CLAUDE_RULES = ['Bash(hic)'] + [rule for c in ANALYSIS_COMMANDS for rule in (f'Bash(hic {c})', f'Bash(hic {c} *)')]
 
 
@@ -151,13 +151,24 @@ The way in is always the same three steps: `hic list [keyword]` (the registered 
 decisions, limits: read before calling). Prefer a registered query when one covers the question: its steps, decisions
 and readings are the accumulated, checked way to do it, and a rerun reuses every job already computed.
 
+## Record the conversation
+
+So that the user finds this conversation in `hic ui` and can export it (`hic export`), with the question, every call
+and your answer, two commands frame each question:
+- before your first `hic` call for a question of the user's: `hic session start "<the question, word for word>"`; for
+  a follow-up in the same conversation, `hic session ask "<the follow-up>"`;
+- after you have given your answer: the same text to `hic session answer`, on stdin (`hic session answer <<'EOF'`,
+  the answer, `EOF`) or from a file (`--file <file>`).
+The hic calls in between are the session's. `hic session` alone says which session is open.
+
 ## The user's data
 
 - `hic datasets` lists the registered datasets; `hic samples <dataset>` their samples, conditions and files.
 - Files the user names that are not registered (`.mcool`, `.cool`, `.hic`): register them first,
   `hic register <name> <file> ... --condition <file>=<label> ...` (`hic register --help`), then use `<name>`.
 - Results, the run log (`RUNLOG.md`) and the problems page (`PROBLEMS.md`) go to the work folder `hic doctor` names.
-  Report numbers from the call pages, with the problems that touch them.
+  Report numbers from the call pages, with the problems that touch them. Read each page whole (the call prints its
+  RESULT.md when it ends): not through head, tail or grep, as its problems, choices and readings are spread over it.
 
 ## Long calls
 

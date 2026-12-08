@@ -1,10 +1,10 @@
 ---
 title: "运行时配置"
 status: current
-source: "CONFIG.md (git blob 9b41cf8cb0c7)"
+source: "CONFIG.md (git blob 475a908ce077)"
 ---
 
-> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob 9b41cf8cb0c7，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob 475a908ce077，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 运行时配置
 
@@ -30,6 +30,10 @@ hicrun（`src/hicrun/config.py`）的设置先取自环境变量，再取自一�
 | plan_only | HICRUN_PLAN_ONLY | `true`（或 `1`）不跑任何新作业：调用照常检查、定键，做完的作业照常复用；要跑作业的调用改为记下来（`<work>/PLAN-CALLS.jsonl` 和它的运行日志一行），打印一小页说明，然后结束进程（退出码 0）。任何一处设了就开（环境变量、正在用的配置文件、`/etc/hicrun/config.yaml`）。默认：关。 |
 
 `bin/hic` 以 `src/` 加入 `PYTHONPATH` 运行 `python3 -m hicrun`。它使用 `/usr/bin/python3`，除非 `HICRUN_PYTHON` 指向另一个解释器（安装器把它设成找到或做出来的那个 Python）；该解释器需要 PyYAML。每个作业用配置的引擎在它的镜像里运行，引擎必须在 `PATH` 上。作业键里放的是镜像登记的内容（`images.yaml` 里的 `sha256`），不管哪个引擎运行它，所以在 Apptainer 下算完的作业在 Docker 下照样复用；只有 Docker 或 Podman 从镜像的 Dockerfile 构建的镜像单独定键。job.json 和记账记下实际运行的摘要（`image_digest`）。
+
+用 `hic settings` 或 `hic ui` 的 Settings 页改的设置（存在配置文件旁边的 `settings.db` 里）中有 `ui_port`，即 `hic ui` 的端口（8765；`HICRUN_UI_PORT`）。端口被占时，`hic ui` 在它之后的 19 个端口里取第一个空的，并说明这一点。
+
+`HICRUN_DEBUG=1`，或 `hic` 命令行里任意位置的 `--debug`，会显示已知失败（下载、容器引擎、被拒的调用）的完整 traceback；否则这类失败只打印一行，写明怎么办。
 
 ## 磁盘
 

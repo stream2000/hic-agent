@@ -187,6 +187,20 @@ a colleague.
 - **Sharing a run.** `hic export <session> <folder>` writes a bundle with the pages, the ledger's jobs and a
   `reproduce.sh` that reruns the recipe jobs and checks each output (Cooler files by content); any missing record
   or unchecked output makes the check fail. Maps and references are external inputs with their checksums and URLs.
+- **Chat sessions.** In an agent's own chat, `hic session start "<question>"` (`ask` for a follow-up) and
+  `hic session answer` frame a question, so `hic ui`, `hic history` and `hic export` show the question, its calls and
+  the answer as they show a `hic ask` session; the skill tells the agent to run them.
+- **Docker's containerd image store** (Docker Desktop, Docker Engine 29): an image loaded from a checked archive is
+  found by the ID the load gave and run by it. Downloads and pulls print one progress line. `hic doctor` reports a
+  credential helper in `~/.docker/config.json` that is not on PATH.
+- **Failures.** A known failure prints one line with what to do (`--debug` or `HICRUN_DEBUG=1` for the traceback); a
+  session that ends on an error, or whose process is gone, reads `failed`; `hic ui` takes the next free port.
+- **`hic ui` pages.** A call's page opens with its problems, result and figures, the report, card and tables folded
+  below; a session's page gives the answer, the agent's commands and messages from its transcript, then the calls, at
+  `session-<id>.html`.
+- **Depth as a choice the data decide.** Where the compared maps differ in depth by 2× or more, the compartment
+  queries' and `compartment_strength`'s own-E1 strength marks `depth_draws=0` as `(default, the data decide)` with the
+  ratio and the call to rerun at equal depth.
 
 ### For people who write assets
 

@@ -1243,6 +1243,20 @@ def _findings(result, rows, problems, run_choices, why, inputs_given, unit_sampl
                                     f'depth ({ratio_text}), because {spec["why_off"]}; depth_draws=1 redoes it',
                             'fact': f'maps differ in depth: {ratio_text}',
                             'decision': rs.first_sentence(f'not redone at equal depth because {spec["why_off"]}')})
+    elif ratio and spec.get('check') and not draws:
+        # a step of a query leaves this to the query, which reads the ratio between its conditions and knows whether
+        # it already reads at equal depth (its own depth parameter carries the check); otherwise:
+        # the library measured from which depth ratio this reading moves with depth (depth_sensitive `check`): at or
+        # over it the data decide and the Choices line says so; under it, or where no job's facts are those the check
+        # names (`facts`: compartment_strength on own-E1 corners only), the full-depth reading stands as it is
+        check = spec['check']
+        wanted = (check.get('facts') or {}).items()     # one job has to hold every fact the check names
+        named = any(all(str((getattr(j, 'facts', None) or {}).get(k)) == str(v) for k, v in wanted) for j in jobs)
+        step = (runlog._FRAME.get() or {}).get('step')
+        choice = rs.depth_check_choice(check, ratio['value'], 'depth_draws', 0, 0, 1, of=name) \
+            if named and not step else None
+        if choice:
+            run_choices.append(choice)
     elif ratio and spec:
         problems.append(rs.problem(
             'depth', name, f'The compared maps differ in depth ({ratio_text}) and the measure was not redone at equal '
@@ -3028,6 +3042,10 @@ class QueryResult:
     replaces: list = field(default_factory=list)      # step gates the query's own design replaces, each
                                                       # {'kind', 'object', 'items'}: not carried to its page (see
                                                       # _replaced); the step's own page keeps them
+    depth: dict = field(default_factory=dict)         # {'ratio': <deeper over shallower cis contacts of the maps
+                                                      # the query compares>, 'what': which maps}: with a depth
+                                                      # parameter that declares `check:`, the Choices line says when
+                                                      # the data put its full-depth value in question
 
     def report(self):
         return (self.folder / 'REPORT.md').read_text()
@@ -3130,6 +3148,16 @@ def _query_findings(out, spec, given, resolved, changed=None):
                      **rs.decision_of(e)}
                     for k, e in spec.items() if isinstance(e, dict) and e.get('decision')
                     and (k not in given or given[k] == e.get('default'))]
+    # a depth parameter whose definition checks from a depth ratio (`check: {ratio, rerun, source}`), left at a value that
+    # reads full depth, while the maps the query compares differ by at least that ratio (out.depth): the data decide
+    for k, e in spec.items():
+        check = e.get('check') if isinstance(e, dict) else None
+        if not check or resolved.get(k) == check.get('rerun'):
+            continue
+        choice = rs.depth_check_choice(check, (out.depth or {}).get('ratio'), k, resolved.get(k), e.get('default'),
+                                       check.get('rerun'), (out.depth or {}).get('what', ''), of=out.name)
+        if choice:
+            out.choices = [c for c in out.choices if c['param'] != k] + [choice]
     _page_findings(out, steps)
 
 

@@ -14,6 +14,7 @@ TOKEN = re.compile(
 )
 LIST = re.compile(r'^\s*([-+*]|\d+[.)])\s+(.+)')
 DIVIDER = re.compile(r'\s*:?-{3,}:?\s*$')
+LOCAL_PATH = re.compile(r'(?<![\w/])(?:\.{1,2})?/(?!/)[^\s<>"`|]+|\b[\w.-]+\.(?:md|tsv|csv|txt|json)\b')
 
 
 def _destination(text, start):
@@ -40,15 +41,32 @@ def _destination(text, start):
     return None
 
 
-def inline(text, resolve):
+def inline(text, resolve, autolink=None):
     out = []
     start = 0
+
+    def plain(value):
+        if autolink is None:
+            return escape(value)
+        parts = []
+        end = 0
+        for match in LOCAL_PATH.finditer(value):
+            path = match[0].rstrip('.,;:!?)]')
+            url = autolink(path)
+            if url:
+                parts.append(escape(value[end:match.start()]))
+                parts.append(f'<a href="{escape(url)}">{escape(path)}</a>')
+                end = match.start() + len(path)
+        return ''.join(parts) + escape(value[end:])
+
     while token := TOKEN.search(text, start):
         fields = token.groupdict()
-        out.append(escape(text[start:token.start()]))
+        out.append(plain(text[start:token.start()]))
         start = token.end()
         if fields['code'] is not None:
-            out.append(f'<code>{escape(fields["code"])}</code>')
+            code = f'<code>{escape(fields["code"])}</code>'
+            url = autolink(fields['code']) if autolink else None
+            out.append(f'<a href="{escape(url)}">{code}</a>' if url else code)
         elif equation := fields['paren_math'] or fields['dollar_math']:
             out.append(mathtext.render(equation))
         elif fields['label'] is not None:
@@ -72,31 +90,37 @@ def inline(text, resolve):
             else:
                 out.append(f'<a href="{escape(url)}">{inline(label, resolve)}</a>')
         elif fields['bold'] is not None:
-            out.append(f'<strong>{inline(fields["bold"], resolve)}</strong>')
+            out.append(f'<strong>{inline(fields["bold"], resolve, autolink)}</strong>')
         else:
-            out.append(f'<em>{inline(fields["emphasis"] or fields["underscore"], resolve)}</em>')
-    out.append(escape(text[start:]))
+            out.append(f'<em>{inline(fields["emphasis"] or fields["underscore"], resolve, autolink)}</em>')
+    out.append(plain(text[start:]))
     return ''.join(out)
 
 
 def cells(line):
-    return [cell.strip().replace(r'\|', '|') for cell in re.split(r'(?<!\\)\|', line.strip().strip('|'))]
+    line = line.strip().removeprefix('|')
+    if line.endswith('|') and not line.endswith(r'\|'):
+        line = line[:-1]
+    return [cell.strip().replace(r'\|', '|') for cell in re.split(r'(?<!\\)\|', line)]
 
 
-def table(header, rows, render=escape):
+def table(header, rows, render=escape, *, render_cell=None):
     headings = ''.join(f'<th scope="col">{render(str(cell))}</th>' for cell in header)
-    body = ''.join('<tr>' + ''.join(f'<td>{render(str(cell))}</td>' for cell in row) + '</tr>' for row in rows)
+    render_cell = render_cell or (lambda _, cell: render(cell))
+    body = ''.join('<tr>' + ''.join(f'<td>{render_cell(index, str(cell))}</td>' for index, cell in enumerate(row))
+                   + '</tr>' for row in rows)
     return f'<div class="table-scroll"><table><thead><tr>{headings}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
-def render(text, resolve=None):
+def render(text, resolve=None, *, autolink=None, prepare_table=None):
     resolve = resolve or (lambda target, image: target if target.startswith('#') and not image else None)
     lines = text.splitlines()
     blocks = []
     paragraph = []
+    section = ''
 
     def inline_text(text):
-        return inline(text, resolve)
+        return inline(text, resolve, autolink)
 
     def flush():
         if paragraph:
@@ -122,6 +146,7 @@ def render(text, resolve=None):
         elif heading:
             flush()
             level = len(heading[1])
+            section = heading[2]
             blocks.append(f'<h{level}>{inline_text(heading[2])}</h{level}>')
         elif item:
             flush()
@@ -138,7 +163,10 @@ def render(text, resolve=None):
             while i < len(lines) and '|' in lines[i]:
                 rows.append(cells(lines[i]))
                 i += 1
-            blocks.append(table(cells(line), rows, inline_text))
+            header = cells(line)
+            if prepare_table:
+                header, rows = prepare_table(section, header, rows)
+            blocks.append(table(header, rows, inline_text))
         elif re.fullmatch(r'\s*(?:-{3,}|\*{3,}|_{3,})\s*', line):
             flush()
             blocks.append('<hr>')

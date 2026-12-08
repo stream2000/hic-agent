@@ -50,7 +50,18 @@ def test_history_groups_session_lines_and_old_calls_in_a_relocated_folder(tmp_pa
         '4. 13:00:00 measure D: ok — /previous/hic/measure/D/RESULT.md\n')
     session = work / 'sessions' / 'test'
     session.mkdir(parents=True)
-    (session / 'answer.md').write_text('**Answer**')
+    (session / 'answer.md').write_text(
+        '# Answer\n\nI ran the measure on both samples.\n\n## Conclusion\n\nContact depth increased. '
+        'The difference is small. See /previous/hic/measure/C/RESULT.md for the readings.')
+    (session / 'transcript.jsonl').write_text('\n'.join(map(json.dumps, [
+        {'type': 'assistant', 'message': {'content': [
+            {'type': 'text', 'text': 'I will look up the available measures.'},
+            {'type': 'tool_use', 'name': 'Bash', 'id': 't1', 'input': {'command': 'hic list | head'}},
+        ]}},
+        {'type': 'assistant', 'message': {'content': [
+            {'type': 'tool_use', 'name': 'Bash', 'id': 't2', 'input': {'command': 'hic measure C'}},
+        ]}},
+    ])))
     export.dump(session / 'session.json', {
         'id': 'test', 'question': 'What changed?', 'started': '2026-12-08T10:00:00+00:00',
         'status': 'done', 'agent': 'mock', 'runlog_from': 5, 'runlog_to': 5,
@@ -63,9 +74,46 @@ def test_history_groups_session_lines_and_old_calls_in_a_relocated_folder(tmp_pa
     target = tmp_path / 'site'
     target.mkdir()
     build(history, target, datasets={})
-    assert 'session-1.html' in (target / 'index.html').read_text()
-    assert '<strong>Answer</strong>' in (target / 'session-1.html').read_text()
-    assert (target / 'call-3.html').is_file()
+    index = (target / 'index.html').read_text()
+    assert 'session-test.html' in index
+    assert '<p>Contact depth increased.</p>' in index
+    assert 'The difference is small.' not in index
+    page = (target / 'session-test.html').read_text()
+    assert page.count('>Answer</') == 1
+    assert page.index('I will look up') < page.index('hic list | head') < page.index('hic measure C')
+    assert '<a href="files/' in page and '">/previous/hic/measure/C/RESULT.md</a>' in page
+    assert 'href="session-test.html"' in (target / 'call-3.html').read_text()
+
+
+def test_call_highlights_findings_and_folds_report_and_table_previews(tmp_path):
+    folder = tmp_path / 'queries' / 'C'
+    folder.mkdir(parents=True)
+    result = folder / 'RESULT.md'
+    original = ('# Call\n\n## Problems\n1. One map per condition.\n   -> Add biological replicates.\n'
+                '\n## Choices\nNo draws.\n\n## Result\n'
+                '### switching (UT -> IAA, one map each)\n'
+                '| reading | value |\n|---|---|\n| switched against each UT map (criterion) | '
+                'IAA 7.5% vs UT among themselves |\n| switched, all bins ||\n')
+    result.write_text(original)
+    (folder / 'REPORT.md').write_text(original + '\n## Steps\nStep C\n')
+    (folder / 'profiles.png').write_bytes(b'figure')
+    (folder / 'values.tsv').write_text('sample\tcount\nIAA\t2\n')
+    (tmp_path / 'RUNLOG.md').write_text(f'# Run log\n\n1. 09:01:00 query C: ok — {result}\n')
+    target = tmp_path / 'site'
+    target.mkdir()
+    build(History(tmp_path), target, datasets={})
+    page = (target / 'call-1.html').read_text()
+    headings = ('Problems', 'Result', 'Figures', 'Choices')
+    assert all(page.count(f'<h2>{heading}</h2>') == 1 for heading in headings)
+    assert [page.index(f'<h2>{heading}</h2>') for heading in headings] == sorted(
+        page.index(f'<h2>{heading}</h2>') for heading in headings)
+    assert '<details class="panel"><summary>Full report</summary>' in page and 'Open REPORT.md' in page
+    assert '<details class="panel"><summary>Tables (1)</summary><details><summary>values.tsv</summary>' in page
+    assert 'not computed (only one reference map)' in page
+    assert 'Descriptive. One map per condition.' in page
+    assert '<details><summary>How to handle these problems</summary>' in page
+    assert 'Not computed. The result records no value for this reading.' in page
+    assert result.read_text() == original
 
 
 def test_export_replays_bound_jobs_and_checks_inputs_and_output_digests(tmp_path, monkeypatch, capsys):
@@ -192,7 +240,7 @@ def test_ui_keeps_links_to_archived_companion_tables(tmp_path):
     target = tmp_path / 'site'
     assert main(['ui', '--work', str(archive), '--build', str(target)]) == 0
     download, = (target / 'files').glob('*-spatial.tsv')
-    assert f'href="files/{download.name}"' in (target / 'session-1.html').read_text()
+    assert f'href="files/{download.name}"' in (target / 'session-example.html').read_text()
     assert download.read_text() == 'bin\tcount\n1\t2\n'
 
 
@@ -474,3 +522,28 @@ def test_query_pages_on_different_registrations_have_distinct_paths(tmp_path, mo
     monkeypatch.setattr(api.catalog, 'query_code', lambda _: query)
     first, second = (api.query('q', SimpleNamespace(name=name, assembly='test')) for name in ('first', 'second'))
     assert first.read_text() == 'first' and second.read_text() == 'second'
+
+
+def test_ui_takes_the_next_free_port_and_says_so(tmp_path, monkeypatch, capsys):
+    import socket
+    import threading
+    from hicrun import ui
+
+    taken = socket.socket()
+    taken.bind(('127.0.0.1', 0))
+    taken.listen()
+    port = taken.getsockname()[1]
+    served = {}
+
+    class Server(ui.HTTPServer):
+        def serve_forever(self, *a, **k):
+            served['port'] = self.server_port
+            raise KeyboardInterrupt
+    monkeypatch.setattr(ui, 'HTTPServer', Server)
+    try:
+        ui.serve(tmp_path, port)
+    finally:
+        taken.close()
+    out = capsys.readouterr().out
+    assert served['port'] != port and f'Port {port} is in use' in out
+    assert f'http://127.0.0.1:{served["port"]}/' in out

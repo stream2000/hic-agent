@@ -1,10 +1,10 @@
 ---
 title: "验证过的 Hi-C 分析：`hic` 与 `import hicrun`"
 status: current
-source: "src/hicrun/USAGE.md (git blob 6196d5e36e25)"
+source: "src/hicrun/USAGE.md (git blob 757c1c064475)"
 ---
 
-> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 6196d5e36e25，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 757c1c064475，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 验证过的 Hi-C 分析：`hic` 与 `import hicrun`
 
@@ -21,10 +21,10 @@ source: "src/hicrun/USAGE.md (git blob 6196d5e36e25)"
    - `hic describe <name> ...` — 选资产（每个回答什么、不回答什么；查询包含哪些步骤）。已有验证查询覆盖所需部分时优先用查询。
    - `hic describe <name> --detail` — 调用前必读（参数、默认值/来源、决策点、读数、局限、输出表）。给了几个名字时，各页在约 6,000 token 以内整页印出；其余的只点名，并给出单独印出每一页的命令。同一次输出里上面某页已逐字印过的文字只点名（`as on <page> above`）；决策点和 Read first 每页都印。
    - `hic describe --api` — `import hicrun` 的调用约定：函数签名、各参数能取的值、数据集、样本和结果的字段与方法，从代码生成。每个输入的 Python 形式在 `--detail` 的 Inputs 下；参数错误会给出这些形式和一个能用的调用。
-2. **用数字前先读这次调用的页面（`RESULT.md`）**。每次调用（量、`compare`、查询）都在自己的文件夹里写 `RESULT.md`，结束时印在 stdout，并在 `$HICRUN_WORK/RUNLOG.md` 追加一行。页面依次有四节：
+2. **用数字前先读这次调用的页面（`RESULT.md`）**。每次调用（量、`compare`、查询）都在自己的文件夹里写 `RESULT.md`，结束时印在 stdout，并在 `$HICRUN_WORK/RUNLOG.md` 追加一行。整页读完，不要用 `head`、`tail` 或 `grep` 截着读：问题、选择和读数分散在整页里。页面依次有四节：
    - **标题和状态**：`ok`、`<g> problem(s)`（调用有未决分岔时加 `, <f> open fork(s)`，数据选定了一种读法时加 `, <s> settled`）或 `failed`。运行日志那一行给出同样的状态，并点名每个问题和每个未决分岔。
    - **Problems**：只放门（gate），每个属于一种硬类别（作业失败、被排除、平衡、分辨率、深度、有效性、设计）。门表示某个读数不能照原样读，或者需要你采取行动：每个门写出这次调用发现了什么（带数字）、意味着什么（整句），以及 `->` 可以做什么（一个登记过的参数值、列或调用）。照它去做，或者把它连同数字带进回答。有两种设计门只由登记的设计产生：`one unit a condition`（调用含两个及以上条件、其中有的条件只有一个单位：它们之间的差别是这几张图之间的差别，还不是条件之间的差别；每页一个门）；以及比较的两侧没有共有批次时的 `<batch> and condition`（各行只作描述；在同时含两个条件的批次内比较，或者说明这个差别是条件和批次合在一起的）。
-   - **Choices**：一行。你改过的参数（`(yours)`），标为决策点、停在默认值的参数（`(default, a decision)`：`hic describe <name> --detail` 写了为什么取这个值、另一个值会怎样、什么时候该改），`auto` 选出的值和运行时的选择。依据这次调用的某个事实定下的决策，把这个事实写在方括号里（`depth_draws=0 [maps differ in depth: depth ratio 12.7, …] (default, a decision)`）。任何参数都可以改，但要说明理由。
+   - **Choices**：一行。你改过的参数（`(yours)`），标为决策点、停在默认值的参数（`(default, a decision)`：`hic describe <name> --detail` 写了为什么取这个值、另一个值会怎样、什么时候该改），`auto` 选出的值和运行时的选择。依据这次调用的某个事实定下的决策，把这个事实写在方括号里（`depth_draws=0 [maps differ in depth: depth ratio 12.7, …] (default, a decision)`）。这次调用的数据让某个默认值成了问题时，它排在你改过的参数之后，标 `(default, the data decide)`，方括号里写事实和该补跑的调用：`depth_draws=0 [maps differ in depth: 3.8× (median cis contacts of UT and IAA); rerun with depth_draws=1 to read at equal depth] (default, the data decide)`。在把结论建立在这个读数上之前，先跑那个调用。任何参数都可以改，但要说明理由。
    - **Result**：先是一行可选的设计行（比较时：每个条件的单位数、分层、配对，以及每个对比中两侧各落在哪里、主检验剔除了哪些单位、主检验读的是什么），然后每节一张表：`reading | value | basis or range`。第三列写这个值依据什么（一个区间以及它跨的是什么，例如 `within one map`；一个检验和它的 p；一个份额背后的计数），或者指向下面的分岔。区间的一端落在中性值上（0；比值为 1；二选一的份额为 0.5），或离中性值不到区间宽度的几个百分点，就当作压在中性值上：照实说压线，不要说它排除了或包含了中性值（块的另一次抽样可能让那一端越过去）。库不判断方向，只印出配方算出的数。资产声明了一个值要对着哪个数读（同一条件各图之间的同一读数、什么都没变时的本底）时，这个数印在值自己的那句里：`0.41 vs WT among themselves 0.38`。每一行的名字用资产作者的话说明它读的是什么：`<reading> (main: <它回答什么>)`、`<reading> (<它回答什么>)` 或 `<reading> (differs by <choice>)`。比较页的 `not compared` 一节列出量的哪些读数 compare 没有跑，以及它们各回答什么。读数以四种方式出现：
      - **并排**：同一节里的两行，就同一件事回答不同的问题；每行的名字说明是哪个问题（`<reading> (differs by <choice>)`）。两行都要读；报问题所问的那一行，或两行都报。比较中，主检验旁边的行（不控制批次的全部单位、全部配对）也属于这一种。
      - 第三列里的 **`opposite sign to <reading>`**：一条事实，不是判定，也不是分岔。这一行与它作为另一种读法所对应的那个读数符号相反（多行时：`in k of N rows: <rows> (sign_differs.tsv)`）。这个差别要不要紧，由你根据两行的值和它们的依据来判断。
@@ -52,6 +52,7 @@ hic compare <table.tsv> <dataset> --value <col> --reference '<cond>' [--units re
 hic register <name> <file> ... [--condition <file>=<label>] [--url <file>=<url>]   # 把用户自己的接触图登记成数据集
 hic wait [<call id>|<number>] [--max 9m]   # 在后台跑的调用：每分钟一行，最后给出它的 RESULT.md
 hic history                             # 本工作目录的会话和调用，本地时间
+hic session start "<question>" | ask "<follow-up>" | answer [--file F]   # 在你自己的对话里：把问题、调用和你的答案记成一个会话
 hic ledger [kind] [--json]              # 本工作目录已计算的全部记录（接管道时输出 JSON 行）
 hic methods [<session>|<number>] [--bib]   # 从那次运行的记账起草方法段落
 hic python <script> [args]              # 运行你自己的脚本，可以 `import hicrun`

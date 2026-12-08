@@ -386,7 +386,8 @@ def test_the_demo_checks_each_download_and_registers_the_pair(home, tmp_path, mo
     digest = hashlib.md5(src.read_bytes()).hexdigest()
     monkeypatch.setattr(demo, 'FILES', {'UT': ('UT', 'ut.mcool', src.as_uri(), digest, 400),
                                         'IAA': ('IAA', 'iaa.mcool', src.as_uri(), '0' * 32, 400)})
-    with pytest.raises(SystemExit):
+    from hicrun import fetch
+    with pytest.raises(fetch.FetchError):             # a known failure: cli prints it as one line
         demo.fetch(out=lambda *a, **k: None)
     assert (home / '.hicagent' / 'demo' / 'ut.mcool').is_file() and not (home / '.hicagent' / 'demo' / 'iaa.mcool').exists()
     monkeypatch.setitem(demo.FILES, 'IAA', ('IAA', 'iaa.mcool', src.as_uri(), digest, 400))
@@ -500,3 +501,111 @@ def test_demo_migrates_only_the_exact_previous_format(home, tmp_path, monkeypatc
     target.write_text('# Written by hic demo.\n' + yaml.safe_dump(legacy, sort_keys=False, width=110))
     demo.register(paths, out=lambda msg: None)
     assert target.read_text() == current
+
+
+# ---- failure paths and the Docker setup (the macOS walkthrough of 12-08) ---------------------------------------------
+
+def _docker(monkeypatch, path='/d'):
+    from hicrun import engine
+    monkeypatch.setattr(engine, 'detect', lambda: {'engine': 'docker', 'version': '29.1', 'path': path,
+                                                   'chosen_by': 'auto', 'others': {}})
+
+
+@pytest.mark.parametrize('driver, said', [
+    ('overlayfs [["driver-type","io.containerd.snapshotter.v1"]]', 'containerd image store (handled'),
+    ('overlay2 [["Backing Filesystem","extfs"]]', None)])
+def test_doctor_names_the_containerd_image_store_as_handled(home, monkeypatch, driver, said):
+    docker = fake_command(home, 'docker', f"echo '{driver}'")
+    _docker(monkeypatch, str(docker))
+    state, _, text, fix = doctor.check_engine()
+    assert state == 'ok' and not fix and ((said in text) if said else 'containerd' not in text)
+
+
+def test_doctor_warns_of_a_credential_helper_that_is_not_there(home, monkeypatch):
+    _docker(monkeypatch)
+    config_json = home / '.docker' / 'config.json'
+    assert doctor.check_docker_config() is None                        # no Docker config: nothing to say
+    config_json.parent.mkdir()
+    config_json.write_text(json.dumps({'auths': {}, 'credsStore': 'desktop'}))
+    state, label, text, fix = doctor.check_docker_config()
+    assert state == 'warn' and 'docker-credential-desktop' in text and 'error getting credentials' in text
+    assert f'cp {config_json} {config_json}.bak' in fix and '"credsStore"' in fix
+    fake_command(home, 'docker-credential-desktop')
+    assert doctor.check_docker_config() is None                        # the helper is there: fine
+    from hicrun import engine
+    monkeypatch.setattr(engine, 'detect', lambda: {'engine': 'apptainer', 'path': '/a', 'others': {}})
+    assert doctor.check_docker_config() is None                        # Docker is not the engine
+
+
+def test_a_known_failure_is_one_line_and_debug_shows_the_traceback(home, monkeypatch, capsys):
+    from hicrun import fetch
+    from hicrun.setup import demo as demo_module
+
+    def fails(argv):
+        raise fetch.FetchError('image hicagent-assets: the download failed. Retry with hic setup images hicagent-assets')
+    monkeypatch.setattr(demo_module, 'main', fails)
+    assert cli.main(['demo']) == 1
+    err = capsys.readouterr().err
+    assert err.splitlines()[0] == ('hic demo: image hicagent-assets: the download failed. Retry with hic setup images '
+                                   'hicagent-assets') and 'Traceback' not in err and '--debug' in err
+    with pytest.raises(fetch.FetchError):
+        cli.main(['demo', '--debug'])
+    monkeypatch.setenv(cli.DEBUG_ENV, '1')
+    with pytest.raises(fetch.FetchError):
+        cli.main(['demo'])
+
+
+def test_debug_reaches_a_command_whose_own_handler_prints_one_line(home, capsys):
+    from hicrun import fetch
+    assert cli.main(['setup', 'images', 'no-such-image']) == 2
+    err = capsys.readouterr().err
+    assert "no image 'no-such-image'" in err and '--debug' in err and 'Traceback' not in err
+    with pytest.raises(fetch.FetchError):
+        cli.main(['setup', 'images', 'no-such-image', '--debug'])
+
+
+def test_doctor_names_only_the_registry_whose_helper_is_missing(home, monkeypatch):
+    _docker(monkeypatch)
+    config_json = home / '.docker' / 'config.json'
+    config_json.parent.mkdir()
+    config_json.write_text(json.dumps({'credHelpers': {'gcr.io': 'gcloud', 'ghcr.io': 'here'}}))
+    fake_command(home, 'docker-credential-here')
+    state, _, text, fix = doctor.check_docker_config()
+    assert state == 'warn' and 'docker-credential-gcloud' in text
+    assert '"gcr.io" inside "credHelpers"' in fix and 'ghcr.io' not in fix
+
+
+def test_a_demo_that_raises_is_failed_with_its_error_and_ctrl_c_stopped(home, tmp_path, monkeypatch):
+    import hicrun
+    from hicrun import fetch
+    from hicrun.ui.history import History
+    defaults.write(given={'work': str(tmp_path / 'work'), 'registry': str(tmp_path / 'registry')})
+    monkeypatch.setattr(demo, 'fetch', lambda: {})
+    monkeypatch.setattr(demo, 'register', lambda paths: None)
+    for error, status in ((fetch.FetchError('the image is not ready'), 'failed'), (KeyboardInterrupt(), 'stopped')):
+        def query(*a, **k):
+            raise error
+        monkeypatch.setattr(hicrun, 'query', query)
+        before = {s['id'] for s in History(tmp_path / 'work').sessions} if (tmp_path / 'work').is_dir() else set()
+        with pytest.raises(type(error)):
+            demo.main([])
+        newest, = [s for s in History(tmp_path / 'work').sessions if s['id'] not in before]
+        assert newest['status'] == status
+        assert newest.get('error') == ('the image is not ready' if status == 'failed' else None)
+
+
+def test_a_running_session_whose_process_is_gone_reads_as_failed(tmp_path):
+    import subprocess
+    from hicrun.calls import history_text
+    from hicrun.ui.history import History
+    gone = subprocess.Popen(['true'])
+    gone.wait()
+    for sid, pid in (('alive', os.getpid()), ('gone', gone.pid)):
+        folder = tmp_path / 'sessions' / sid
+        folder.mkdir(parents=True)
+        (folder / 'session.json').write_text(json.dumps({
+            'id': sid, 'question': sid, 'started': '2026-12-08T10:00:00+00:00', 'status': 'running', 'pid': pid,
+            'host': os.uname().nodename, 'call_attribution': 'session_id'}))
+    states = {s['id']: s['status'] for s in History(tmp_path).sessions}
+    assert states == {'alive': 'running', 'gone': 'failed'}
+    assert '(?, failed, 0 calls): "gone"' in history_text(work=tmp_path)

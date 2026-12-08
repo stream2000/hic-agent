@@ -1,10 +1,10 @@
 ---
 title: "资产集怎样设计量"
 status: current
-source: "assets/MEASURE-DESIGN.md (git blob 29078b842cb2)"
+source: "assets/MEASURE-DESIGN.md (git blob 94dab9bffe6d)"
 ---
 
-> 中文镜像，以英文原文 `assets/MEASURE-DESIGN.md` 为准（git blob 29078b842cb2，2026-12-07 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/MEASURE-DESIGN.md` 为准（git blob 94dab9bffe6d，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 资产集怎样设计量
 
@@ -208,7 +208,9 @@ depth_sensitive:
 
 **服务的目标。** 正确和可复现。agent 不用记着去对齐深度或留出数据，每次运行拿到的都是同一个稳健性读数。
 
-**怎么保证，以及要说实话的地方。** 14 个量声明了 `depth_sensitive`，抽样由运行时完成。`robust` 一行是旧写法：只有四个不做比较的量还带着它（`hic_to_cool`、`contact_map`、`contact_correlation_map`、`compartment_profiles`）；其余每个量都在 `readings:`（3.15）里说，运行时会带上这次调用的数值把它印出来。这类主张背后的证据强弱不一，也没有任何审计：
+**全深度仍是默认时，由数据说什么时候该抽稀。** 深度按构造不改其期望值的读数，保持全深度并写 `why_off`。只在深度差超过某个倍数后才移动的读数，改写 `check: {ratio, source}`：被比较的图深度比到了或超过这个比值，Choices 一行把 `depth_draws=0` 标成由数据定的默认值，带上比值和该跑的调用（`depth_draws=1`）。第一个是在每张图自己的 E1 上读的鞍图强度（`compartment_strength` 带 `facts: {grouping: own}`，以及 `compartment_comparison`、`compartment_segregation` 的 `depth_draws`），从 2 倍起。比值来自库自己的运行：在 13 道区室题的等深调用里，等深变化离全深变化移动了多少，随这一对的深度比上升（1.5 倍以下中位 7%，1.5–2 倍 17%，2–3 倍 37%，3–4 倍 97%），而固定类别从 1.5 倍起每档都在两成上下（一次抽样的噪声），所以只查 own-E1 读数。默认仍是全深度，因为三方证据不一致：做深度匹配的论文无条件抽到最浅，工具和实验室流程（CustardPy）都不抽。
+
+**怎么保证，以及要说实话的地方。** 15 个量声明了 `depth_sensitive`，抽样由运行时完成。`robust` 一行是旧写法：只有四个不做比较的量还带着它（`hic_to_cool`、`contact_map`、`contact_correlation_map`、`compartment_profiles`）；其余每个量都在 `readings:`（3.15）里说，运行时会带上这次调用的数值把它印出来。这类主张背后的证据强弱不一，也没有任何审计：
 
 - **按构造成立。** held-out 读数不可能复用当初选出这些位置的噪声。这包括 held-out 的 `boundary_insulation_change` 和 `compartment_split_half`。这类选择偏差是教科书结论（Kriegeskorte et al. 2009，量里引用了）。loop 的读数没有 held-out 列：一组 loop 带着它是在哪些图上挑出来的（`selected_on`），读数同时读了挑过它的图和没挑过它的图时出一个门，整组和每一类各按自己的来源判；出路是独立来源的集合、所有被读图的叫环的并集，或者在每张图的一半上挑类、在另一半上读（`map_halves`）。
 - **有数字支撑。** 例如，在每个条件只有一张图的稀疏数据上，运行记录发现，用这张图自己的特征向量读出的 saddle 强度明显高于 held-out 强度（在最稀疏的图上约为两倍）。`compartment_split_half` 正是因此而建。

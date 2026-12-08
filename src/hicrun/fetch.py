@@ -19,6 +19,13 @@ outputs were shown equal in content in both images. With the setting prefer_ligh
 listed measure whose image is <name> runs in the declaring image instead (substitute). Its key is that image's own:
 a substitute's cache is not the named image's.
 
+Docker and Podman. A `docker` source runs by its pinned reference. A loaded archive runs by the ID the engine gives
+it: the classic Docker store and Podman name it by its configuration digest (`oci_image`); the containerd image store
+(Docker Engine 29 and Docker Desktop by default) by the digest of the manifest it writes when it loads the archive, which
+images.yaml cannot know. After loading a checked archive, hic asks the engine for the ID of each image the load names
+and keeps the IDs that are not the configuration digest in <images root>/.<name>.oci-loaded.json; an image counts as
+present when the engine has the configuration digest or one of those IDs. The identity recorded stays `oci_image`.
+
 Apptainer keeps SIF files under the images root (config `images:`): the registered file name (`local:`). A file there
 is the registered one when it has the registered size (a download is checked by sha256 before it is put there) or,
 for a converted `docker` source, when `<local>.origin.json` beside it names the registered digest. Any other file there
@@ -171,8 +178,10 @@ def image_status(name):
         if src.get('docker'):
             out['path'] = src['docker']
         elif src.get('oci_url'):
-            out['path'] = out['identity'].removeprefix('sha256:')
             out['size'] = src.get('oci_size')
+            ref = _oci_reference(name, found['path'], out['identity'])
+            out['path'], out['present'] = ref or out['identity'].removeprefix('sha256:'), bool(ref)
+            return out
         else:
             out['path'] = f'hicagent/{name}:{out["identity"][6:18]}'
         out['present'] = subprocess.run([found['path'], 'image', 'inspect', out['path']],
@@ -192,6 +201,51 @@ def image_status(name):
             out['note'] = (f'{path} is not the registered image (size {size}, registered {rec.get("size")}): move it '
                            f'away, then hic setup images {name}')
     return out
+
+
+def _loaded_ids(name):
+    return config.images() / f'.{name}.oci-loaded.json'
+
+
+def _engine_id(exe, ref):
+    """The engine's ID of image `ref` as 64 hex digits (Docker says sha256:<hex>, Podman <hex>), or None."""
+    got = subprocess.run([exe, 'image', 'inspect', '--format', '{{.Id}}', ref], capture_output=True, text=True)
+    found = got.stdout.strip().removeprefix('sha256:')
+    return found if got.returncode == 0 and re.fullmatch(r'[0-9a-f]{64}', found) else None
+
+
+def _oci_reference(name, exe, image):
+    """The ID (64 hex digits) that runs the loaded archive of image `name`, whose registered configuration digest is
+    `image`, or None when the engine does not have it (see the module text: the classic store and Podman have it under
+    `image`, the containerd store under an ID hic recorded when it loaded the checked archive)."""
+    try:
+        known = json.loads(_loaded_ids(name).read_text())
+    except (OSError, ValueError):
+        known = {}
+    recorded = known.get('ids', []) if known.get('oci_image') == image else []
+    for candidate in [image, *recorded]:
+        wanted = candidate.removeprefix('sha256:')
+        if _engine_id(exe, wanted) == wanted:
+            return wanted
+    return None
+
+
+def _record_loaded(name, exe, image, said):
+    """After `<engine> load` of the checked archive of `name`: keep the ID of each image the load names ('Loaded
+    image: <ref>' in its output `said`) when it is not the configuration digest `image` (the containerd store)."""
+    ids = set()
+    for ref in re.findall(r'^Loaded image(?: ID)?: (\S+)', said, re.M):
+        found = _engine_id(exe, ref)
+        if found and found != image.removeprefix('sha256:'):
+            ids.add(f'sha256:{found}')
+    if ids:
+        try:
+            known = json.loads(_loaded_ids(name).read_text())
+        except (OSError, ValueError):
+            known = {}
+        if known.get('oci_image') == image:
+            ids |= set(known.get('ids', []))
+        _loaded_ids(name).write_text(json.dumps({'oci_image': image, 'ids': sorted(ids)}) + '\n')
 
 
 def _say(text, progress=True):
@@ -331,7 +385,8 @@ def ensure_image(name, progress=True):
                     _fetch(name, record(name), kind, exe, status, progress, (lock.fileno(), maintenance.fileno()))
         status = image_status(name)
         if not status['present']:
-            raise FetchError(f'image {name}: fetched, but it is still not ready ({status["note"] or status["path"]})')
+            raise FetchError(f'image {name}: fetched, but {kind} does not show it ({status["note"] or status["path"]}). '
+                             f'hic doctor checks the engine; hic setup images {name} fetches it again')
     return Path(status['path']) if kind == 'apptainer' else status['path']
 
 
@@ -341,8 +396,8 @@ def _fetch(name, rec, kind, exe, status, progress, locks):
         _say(f'image {name} is not here yet: pulling {src["docker"]} ({_gb(status["size"])}) with {kind}, once', progress)
         _oci_space(kind, exe, size, progress=progress)
         argv = [exe, 'pull', src['docker']]
-        if size and size >= LARGE_DOWNLOAD and progress:
-            _native_pull(argv, size, locks)
+        if size and progress:      # one progress line, not the engine's per-layer lines
+            _native_pull(argv, size, locks, f'image {name}')
         else:
             _run(argv, f'{kind} pull', locks=locks)
     elif kind != 'apptainer' and src.get('oci_url'):
@@ -353,11 +408,12 @@ def _fetch(name, rec, kind, exe, status, progress, locks):
         _say(f'image {name} is not here yet: downloading the archive ({_gb(status["size"])}) '
              f'and loading it with {kind}, once', progress)
         _oci_space(kind, exe, size, archive, progress)
-        download(src['oci_url'], archive, checksum, progress, size=size, setting=_MOVE_IMAGES)
+        download(src['oci_url'], archive, checksum, progress, size=size, setting=_MOVE_IMAGES, label=f'image {name}')
         try:
-            _run([exe, 'load', '--input', str(archive)], f'{kind} load', locks=locks)
+            said = _run([exe, 'load', '--input', str(archive)], f'{kind} load', locks=locks, capture=True)
         finally:
             archive.unlink(missing_ok=True)
+        _record_loaded(name, exe, identity(name), said)
     elif kind != 'apptainer' and src.get('build'):
         _say(f'image {name} is not here yet: building it from {src["build"]} with {kind} as {where}, once', progress)
         _run([exe, 'build', '-f', str(config.assets() / src['build']), '-t', where, str(config.assets())],
@@ -365,7 +421,7 @@ def _fetch(name, rec, kind, exe, status, progress, locks):
     elif kind == 'apptainer' and src.get('url'):
         _say(f'image {name} is not here yet: downloading {src["url"]} ({_gb(rec.get("size"))}) into {where}, once',
              progress)
-        download(src['url'], Path(where), rec['sha256'], progress, size=size, setting=_MOVE_IMAGES)
+        download(src['url'], Path(where), rec['sha256'], progress, size=size, setting=_MOVE_IMAGES, label=f'image {name}')
         Path(f'{where}.origin.json').write_text(json.dumps({'identity': identity(name), 'url': src['url'],
                                                             'size': Path(where).stat().st_size}) + '\n')
     elif kind == 'apptainer' and src.get('docker'):
@@ -393,13 +449,57 @@ def _fetch(name, rec, kind, exe, status, progress, locks):
 
 _LAYER_PROGRESS = re.compile(
     r'([0-9a-f]{12,64}): Downloading.*?([\d.]+)\s*([KMGT]?i?B)\s*/\s*[\d.]+\s*[KMGT]?i?B', re.I)
+_LAYER_STATUS = re.compile(r'^[0-9a-f]{12,64}: ')
+_ANSI = re.compile(r'\x1b\[[\d;?]*[A-Za-z]')
 
 
-def _native_pull(argv, total, locks):
+class Progress:
+    """The one progress line of a transfer: `<label>: 45% of 1.0 GB, 12.3 MB/s, about 40 s left`. On a terminal it is
+    rewritten in place (at most once a second) and ended by done(); elsewhere (a log file, an agent's shell) it is
+    printed once at each tenth. The rate counts the bytes of this run only (a resumed download starts at `have`)."""
+
+    def __init__(self, label, total, have=0, show=True):
+        self.label, self.total, self.show = label, total, show and bool(total)
+        self.start = self.last = time.monotonic()
+        self.mark, self.tenth, self.drawn = have, (have * 10 // total if total else 0), False
+        self.tty = sys.stderr.isatty()
+
+    def update(self, have):
+        if not self.show:
+            return
+        now = time.monotonic()
+        tenth = min(have * 10 // self.total, 10)
+        if self.tty:
+            if now - self.last < 1 and have < self.total:
+                return
+        elif tenth <= self.tenth:
+            return
+        self.tenth, self.last = tenth, now
+        rate = (have - self.mark) / (now - self.start) if now > self.start else 0
+        text = f'  {self.label}: {min(100, have * 100 // self.total)}% of {_gb(self.total)}'
+        if rate > 0:
+            text += f', {rate / 1e6:.1f} MB/s'
+            if have < self.total:
+                left = max(1, round((self.total - have) / rate))
+                text += f', about {left} s left' if left < 120 else f', about {round(left / 60)} min left'
+        if self.tty:
+            print(f'\rhicrun: {text}\033[K', end='', file=sys.stderr, flush=True)
+            self.drawn = True
+        else:
+            _say(text)
+
+    def done(self):
+        """End the line on a terminal (before any other output, and at the end)."""
+        if self.drawn:
+            print(file=sys.stderr, flush=True)
+            self.drawn = False
+
+
+def _native_pull(argv, total, locks, label='image pull'):
     # Docker emits byte counts only when stdout is a terminal. Podman can still report native layer status.
     master, terminal = os.openpty()
-    start = last = time.monotonic()
     have = {}
+    shown = Progress(label, total)
     try:
         with subprocess.Popen(argv, stdout=terminal, pass_fds=locks) as child:
             os.close(terminal)
@@ -408,28 +508,26 @@ def _native_pull(argv, total, locks):
                 master = None
                 try:
                     for line in stream:
-                        line = re.sub(r'\[[\d;?]*[A-Za-z]', '', line).strip()
+                        line = _ANSI.sub('', line).strip()     # Docker moves the cursor between layer lines
                         if layer := _LAYER_PROGRESS.search(line):
                             amount, unit = layer[2], layer[3].upper()
                             power = ' KMGT'.find(unit[0]) if unit != 'B' else 0
                             have[layer[1]] = float(amount) * (1024 if 'I' in unit else 1000) ** power
-                            now = time.monotonic()
-                            done = sum(have.values())
-                            if now - last >= 3 and 0 < done < total:
-                                _eta('image pull', done, total, done / (now - start))
-                                last = now
-                        elif line and 'Extracting' not in line:
+                            shown.update(min(int(sum(have.values())), total))
+                        elif line and not _LAYER_STATUS.match(line):    # per-layer states are what the line sums
+                            shown.done()
                             _say(f'  {line}')
                 except OSError as exc:
                     if exc.errno != errno.EIO:
                         raise
             code = child.wait()
     finally:
+        shown.done()
         for fd in (master, terminal):
             if fd is not None:
                 os.close(fd)
     if code:
-        raise FetchError(f'container pull failed (exit {code}): {" ".join(argv)}')
+        raise FetchError(f'container pull failed (exit {code}): {" ".join(argv)}. {_ENGINE_HINT}')
 
 
 def _cached_bytes(cache):
@@ -442,30 +540,34 @@ def _cached_bytes(cache):
     return total
 
 
-def _eta(label, have, total, rate):
-    eta = max(1, round((total - have) / rate))
-    _say(f'  {label}: {_gb(have)} of {_gb(total)}, {rate / 1e6:.1f} MB/s, about {eta}s left')
+_ENGINE_HINT = 'hic doctor checks the engine and its settings'
 
 
-def _run(argv, what, env=None, locks=(), transfer=None):
-    if transfer is None:
+def _run(argv, what, env=None, locks=(), transfer=None, capture=False):
+    """Run an engine command; with capture its output (stdout and stderr) is returned instead of shown."""
+    said = ''
+    if capture:
+        got = subprocess.run(argv, env=env, pass_fds=locks, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors='replace')
+        code, said = got.returncode, got.stdout
+    elif transfer is None:
         code = subprocess.run(argv, env=env, pass_fds=locks).returncode
     else:
         cache, total = transfer
-        start, initial = time.monotonic(), _cached_bytes(cache)
-        last = initial
+        shown = Progress(what, total, _cached_bytes(cache))
         with subprocess.Popen(argv, env=env, pass_fds=locks) as child:
             while True:
                 try:
                     code = child.wait(timeout=3)
                     break
                 except subprocess.TimeoutExpired:
-                    have = _cached_bytes(cache)
-                    if last < have < total:
-                        _eta(what, have, total, (have - initial) / (time.monotonic() - start))
-                        last = have
+                    shown.update(min(_cached_bytes(cache), total))
+        shown.done()
     if code:
-        raise FetchError(f'{what} failed (exit {code}): {" ".join(map(str, argv))}')
+        tail = ' '.join(said.strip().splitlines()[-3:])
+        raise FetchError(f'{what} failed (exit {code}): {" ".join(map(str, argv))}' + (f': {tail}' if tail else '')
+                         + f'. {_ENGINE_HINT}')
+    return said
 
 
 class _Redirects(urllib.request.HTTPRedirectHandler):
@@ -499,8 +601,9 @@ def file_digest(path, algorithm):
 
 
 def download(url, dest, sha256=None, progress=True, *, size=None, md5=None, overhead=0,
-             setting='Choose a larger destination.'):
-    """Resume through dest.part and check the transfer size and supplied checksum before promoting the file."""
+             setting='Choose a larger destination.', label=None):
+    """Resume through dest.part and check the transfer size and supplied checksum before promoting the file. The
+    progress line names `label` (default the file name)."""
     part = dest.with_name(dest.name + '.part')
     have = part.stat().st_size if part.exists() else 0
     if (size or 0) + overhead >= LARGE_DOWNLOAD:
@@ -530,20 +633,14 @@ def download(url, dest, sha256=None, progress=True, *, size=None, md5=None, over
             _space(dest.parent, total, total - have + overhead, setting, progress)
         if answer.status != 206:
             have = 0
-        start, mark = time.monotonic(), have
-        last_eta = start
-        shown = have * 10 // total if total else 0
-        with open(part, 'ab' if have else 'wb') as out:
-            while block := answer.read(1 << 22):
-                have += out.write(block)
-                now = time.monotonic()
-                if progress and total and total + overhead >= LARGE_DOWNLOAD and now - last_eta >= 3 and have < total:
-                    rate = (have - mark) / (now - start)
-                    _eta(dest.name, have, total, rate)
-                    last_eta = now
-                if total and have * 10 // total > shown:
-                    shown = have * 10 // total
-                    _say(f'  {dest.name}: {have * 100 // total}% of {_gb(total)}', progress)
+        shown = Progress(label or dest.name, total, have, progress)
+        try:
+            with open(part, 'ab' if have else 'wb') as out:
+                while block := answer.read(1 << 22):
+                    have += out.write(block)
+                    shown.update(have)
+        finally:
+            shown.done()
     if total is not None and have != total:
         if have > total:
             part.unlink()

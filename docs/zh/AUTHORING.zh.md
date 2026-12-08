@@ -1,10 +1,10 @@
 ---
 title: "写一个量（measure）"
 status: current
-source: "assets/AUTHORING.md (git blob 1282c9755145)"
+source: "assets/AUTHORING.md (git blob f6c57a5ddc1b)"
 ---
 
-> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob 1282c9755145，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob f6c57a5ddc1b，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 写一个量（measure）
 
@@ -92,6 +92,7 @@ depth_sensitive:                  # 可选：数字随测序深度变化（计�
   draws: 1                        # 被比较的深度不同时，默认做等深度抽样（0 = 仅在被要求时）
   source: <为什么：工具文档或方法论文>
   why_off: <draws 为 0 时：为什么默认用全深度>
+  check: {ratio: <x>, facts: {<fact>: <value>}, source: <校准>}   # draws 为 0 时：被比较的图深度比到多少起，全深度读数会随深度移动；到了或超过它，Choices 一行说由数据定
 p_counts: {<p or q column>: <它数的是什么：单位、bin、基因、区域、环形移位>}   # 当数的不是单位时
 depth_line: false                 # 可选：不加 Depth 行（map_depth、map_draw 本身）
 balanced_trans: [<参数条件>, ...]   # 可选：true，或用图的平衡权重读 trans 接触的那些调用（一个条件成立即可）
@@ -175,6 +176,7 @@ readings:
 - **库定的、并有 agent 该看到的理由**：只有当这个参数取错值在记录过的分析里改变过结论时，才加 `decision:`（一两句：为什么是这个值，另一个值对数字有什么影响，什么时候换）。页面在 Choices 里列成 `<param>=<value> (default, a decision)`；理由只在定义页上，不在每次调用里印。
 - **数据定的**：在定义里写出区分各种情况的规则，同一件事只用一种形式：
   - 有已发表的规则时：`default: auto` 加一个 `auto:` 块：规则 `rule`、出处 `source`、它读的输入（`needs`：这个量的数据输入或参照，不能是比较结果或条件）、缺了某个输入时退回的值 `fallback` 和这意味着什么（`fallback_means`），以及范围 `scope`（逐区域、逐样本）。`needs` 只写输入和参照；规则同时读的参数（site_pair_contacts 的 `motif_class` 除了 `genome` 还读 `strand_column`）写在 `rule` 里。配方执行规则，把选了什么写成事实：`facts.choices.<parameter> = {value: auto, rule, chosen: {<value>: <count>}, of: <对象个数>, unit: <对象是什么>, fallback: true|false, reason: <为什么退回，每张图同一句>, table: <列出每个对象的文件>}`。运行时把它印在 Choices 里，并把退回变成一条有效性问题；
+  - 全深度读数从被比较的图的某个深度比起随深度移动：在 `depth_sensitive` 下写 `check: {ratio, facts, source}`（量；`facts` 把它限在 facts 相符的作业上，比如 `{grouping: own}`），或在查询的深度参数上写 `check: {ratio, rerun, source}`（查询传 `QueryResult(depth={'ratio': <比值>, 'what': <比的是什么>})`）。到了或超过这个比值，运行时印 `depth_draws=0 [maps differ in depth: R×; rerun with depth_draws=1 to read at equal depth] (default, the data decide)`，PROBLEMS.md 列出它；不到就什么都不印。`source` 写定出这个比值的校准；
   - 页面上某个读数不能照原样读、或 agent 要去做某件事时：一个门，`problems:`（见下）；
   - 库已经按数据选好、页面上的读数就是该读的那个时：一条 `on these data` 事实（`facts.on_these_data`），或者在查询里，一个 settled 分岔。
 - **两种都给**：两种都站得住的读数并排给出，配方能写两种时出自同一个作业。`readings:` 点出主读数（领域通常的读法，带出处）和其余的读数，每个写它回答什么问题；是同一件事另一种读法的并排读数写出它差在哪个选择（`differs_by`），它读的是某个并排读数而不是主读数时，再写那个读数的列（`of: <column>`；例如合并的外部计数的近端和远端分段）。读数可以是一张表里部分行的一列（`where: {reading: vs_flanks}`，`'vs *'` 匹配前缀）。`compare` 对被比较读数的其他读法用同一设计各比一次。`readings:` 取代 `robust` 一行。

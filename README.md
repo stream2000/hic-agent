@@ -13,7 +13,8 @@ results; every call is recorded and can be replayed without the agent.
   the analysis library is the submodule at `assets/`, `hic-agent-assets.git` beside it). The GitHub repositories
   become public when the paper is published.
 
-HiCAgent is tested on Linux. The installer also supports macOS with Docker Desktop, which is not yet tested.
+HiCAgent is tested on Linux. On macOS, the installer uses Docker Desktop; the problem that stopped `hic demo` there
+(images not found under Docker's containerd image store) is fixed, and a run on a Mac is still to come.
 
 ## Install
 
@@ -32,7 +33,9 @@ curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash -s --
 ```
 
 **Requirements.** An ordinary user account and a container engine: Apptainer, Docker or Podman. On Linux, Apptainer
-and Docker have run every analysis end to end; Podman has not yet. On macOS, use Docker Desktop. With no engine,
+and Docker have run every analysis end to end; Podman has not yet. On macOS, use Docker Desktop. Docker's containerd image store (the default of Docker Desktop and of
+Docker Engine 29) needs no setting, and `hic doctor` reports a credential helper named in `~/.docker/config.json`
+(such as a leftover `"credsStore": "desktop"`) that is not on your PATH. With no engine,
 `hic doctor` prints the one command that installs Apptainer in your home. Nothing else is installed on the host: the
 analysis software is in the images, each downloaded the first time a job needs it.
 
@@ -64,6 +67,9 @@ home. Measured on a Linux server in a fresh home: 9.5 minutes the first time (3 
 seconds after. `hic demo --plan` says what it still has to download. It prints the result page and a one-line
 answer.
 
+When a command fails for a known reason (a download, the container engine, a refused call), it prints one line
+with the reason and what to do; `--debug` (or `HICRUN_DEBUG=1`) shows the whole traceback.
+
 ## Ask about your own data
 
 In Claude Code or Codex, opened in the folder that holds your maps, ask as you would ask a colleague; the agent finds
@@ -79,6 +85,10 @@ hic ask "Do TAD boundaries weaken after auxin?" --data untreated=untreated.mcool
 answer, transcript, calls). Maps can be .mcool, .cool or Juicer .hic. Codex's sandbox cannot start Apptainer, so with
 Codex on an Apptainer host `hic ask` asks you once to allow full access (`--full-access`, or `ask_full_access: true`
 in the config) or to use `--agent claude`.
+
+In your own chat the skill has the agent frame each question with `hic session start` (or `hic session ask` for a
+follow-up) and `hic session answer`, so the question, its calls and the answer are recorded as a session, as
+`hic ask` records one: `hic ui`, `hic history` and `hic export` show both kinds.
 
 ## What the agent calls
 
@@ -115,7 +125,13 @@ hic export <session> <folder> [--zip]  # a bundle that reruns and verifies the r
 hic clean --dry-run                    # how much disk hic can free (only what it fetched and can fetch again)
 ```
 
-`hic ui` serves on 127.0.0.1 only; on a remote machine, forward the port (`ssh -L 8765:localhost:8765 <host>`), and on
+A call's page in `hic ui` opens with its problems, the result and the figures; the full report, the call card and
+every table (each with a download link) are folded below. A session's page gives the answer, then the agent's
+commands and messages from its transcript, then the calls; its address is `session-<id>.html`, which stays the same
+as sessions are added.
+
+`hic ui` serves on 127.0.0.1 only, on port 8765 (the `ui_port` setting), or the next free one when that is taken; it
+prints the address. On a remote machine, forward the port (`ssh -L 8765:localhost:8765 <host>`), and on
 a shared server remember that other users of that machine can open the port too. `hic ui --build <folder>` writes the
 pages as a static site to share.
 

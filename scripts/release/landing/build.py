@@ -32,12 +32,13 @@ def highlights(groups):
     )
 
 
-def landing(target, install_url, groups, figure, source_url):
+def landing(target, install_url, groups, figure, source_url, session_page):
+    run = 'example/' + session_page
     command = escape(f'curl -fsSL {shlex.quote(install_url)} | bash')
     preview = ''
     if figure:
         url = 'example/files/' + quote(figure.name)
-        preview = (f'<figure><a href="example/session-1.html"><img src="{url}" '
+        preview = (f'<figure><a href="{run}"><img src="{url}" '
                    'alt="Compartment profiles from the public Micro-C demo"></a></figure>')
     source = f'<p class="meta"><a href="{escape(source_url)}">Public dataset and study</a></p>' if source_url else ''
     text = f"""<!doctype html>
@@ -52,7 +53,7 @@ def landing(target, install_url, groups, figure, source_url):
 </head>
 <body>
 <header class="top"><nav aria-label="Main"><a class="brand" href="index.html">HiCAgent</a>
-<a href="example/catalog.html">Catalog</a><a href="example/session-1.html">Example run</a></nav></header>
+<a href="example/catalog.html">Catalog</a><a href="{run}">Example run</a></nav></header>
 <main>
 <header class="intro">
 <h1>Ask questions about<br class="desktop"> your Hi-C data</h1>
@@ -88,7 +89,7 @@ def landing(target, install_url, groups, figure, source_url):
 <section class="panel example" aria-labelledby="example-heading">
 <div><h2 id="example-heading">A real Micro-C run</h2>
 <p>Compare A/B compartments before and after cohesin depletion in mouse embryonic stem cells.</p>
-<a class="cta" href="example/session-1.html">See a run →</a>
+<a class="cta" href="{run}">See a run →</a>
 {source}</div>
 {preview}
 </section>
@@ -139,7 +140,7 @@ def main():
         ui.build(work, example, [session], session['items'], {args.registry.stem: args.registry},
                  transform=redact, export_instructions=False, catalog_groups=groups)
         figure = next(iter(sorted((example / 'files').glob('*-profiles.png'))), None)
-        landing(stage, args.install_url, groups, figure, args.source_url)
+        landing(stage, args.install_url, groups, figure, args.source_url, ui._session_page(session))
         shutil.copyfile(args.installer, stage / 'install.sh')
         os.replace(stage, target)
     print(target / 'index.html')

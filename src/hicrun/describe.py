@@ -25,6 +25,15 @@ class _Seen:
         return at if at != self.page else None
 
 
+def check_text(check, param):
+    """A `check:` block (hicrun.result.depth_check_choice) in one sentence: from which depth ratio of the compared maps a
+    full-depth reading is put in question, on which facts, and its source."""
+    facts = ', '.join(f'{k} {v}' for k, v in (check.get('facts') or {}).items())
+    return (f'Checked by the data: where the compared maps differ in depth by {check.get("ratio")}× or more'
+            + (f' ({facts})' if facts else '') + f', the Choices line of a call at full depth gives the ratio and '
+            f'{param}={check.get("rerun", 1)} (source: {check.get("source", "")})')
+
+
 def _param_lines(spec, keys, seen=None, asset=None):
     """Each parameter of `keys` once: its default and choices, its decision (why this value, what the other would do,
     when to change it) and auto rule when it has them, then its meaning, source and the text of each other value. With
@@ -45,6 +54,8 @@ def _param_lines(spec, keys, seen=None, asset=None):
                                'reads it, and its Choices say so', '      '))
         if raw.get('decision'):
             lines.append(_para(raw['decision'], '      '))
+        if isinstance(raw.get('check'), dict):
+            lines.append(_para(check_text(raw['check'], key), '      '))
         auto = raw.get('auto')
         if auto:
             needs = ', '.join(auto.get('needs') or [])
@@ -331,7 +342,9 @@ def _describe(name, seen=None):
                             + (' (when the compared depths differ, every map is drawn to the lowest cis contacts and the '
                                'measure redone beside full depth)' if draws else '')
                             + f'; source: {depth.get("source", "")}'
-                            + (f'; off because {depth["why_off"]}' if depth.get('why_off') else '')), '']
+                            + (f'; off because {depth["why_off"]}' if depth.get('why_off') else '')
+                            + (f'. {check_text(depth["check"], "depth_draws")}' if isinstance(depth.get('check'), dict)
+                               else '')), '']
         if r.get('p_counts'):
             lines += [_para('p and q count: ' + '; '.join(f'{k} = {v}' for k, v in r['p_counts'].items())), '']
     if rest:

@@ -91,11 +91,49 @@ def engine_info():
             or 'no Apptainer, Docker or Podman on PATH'}
 
 
+def docker_store(path):
+    """'containerd' when Docker keeps images in the containerd image store (Docker Engine 29 and Docker Desktop by
+    default: `docker info` reports driver-type io.containerd.snapshotter.v1), else its storage driver, or ''."""
+    out = run_text([path, 'info', '--format', '{{.Driver}} {{json .DriverStatus}}'], timeout=20)
+    driver, _, status = out.partition(' ')
+    return 'containerd' if 'io.containerd.snapshotter' in status else driver if re.fullmatch(r'[\w.-]+', driver) else ''
+
+
 def check_engine():
     info = engine_info()
     if not info.get('name'):
         return 'fail', 'Engine', info.get('why') or 'no container engine', APPTAINER_INSTALL
-    return 'ok', 'Engine', f'{info["name"]} {info.get("version", "")} {info.get("path", "")}'.strip(), ''
+    text = f'{info["name"]} {info.get("version", "")} {info.get("path", "")}'.strip()
+    if info['name'] == 'docker' and docker_store(info['path']) == 'containerd':
+        # hic finds an image loaded there by the ID the load gave it (fetch: .<name>.oci-loaded.json)
+        text += '; containerd image store (handled: nothing to change)'
+    return 'ok', 'Engine', text, ''
+
+
+def check_docker_config():
+    """A Docker client config whose credsStore or credHelpers name a helper that is not on PATH (a Docker Desktop left
+    behind: credsStore "desktop"): every `docker pull` then fails with "error getting credentials"."""
+    if engine.detect().get('engine') != 'docker':
+        return None
+    path = Path(os.environ.get('DOCKER_CONFIG') or Path.home() / '.docker') / 'config.json'
+    try:
+        conf = json.loads(path.read_text())
+    except OSError:
+        return None
+    except ValueError as exc:
+        return 'warn', 'Docker config', f'{path} is not JSON ({exc}): docker may refuse to start', \
+            f'fix {path}, or move it away (mv {path} {path}.bak)'
+    helpers = ([('credsStore', conf['credsStore'])] if conf.get('credsStore') else []) + \
+        [(f'credHelpers {host}', name) for host, name in (conf.get('credHelpers') or {}).items()]
+    missing = [(key, name) for key, name in helpers if not shutil.which(f'docker-credential-{name}')]
+    if not missing:
+        return None
+    said = ', '.join(f'{key}: "{name}"' for key, name in missing)
+    return ('warn', 'Docker config', f'{path} names a credential helper that is not on PATH ({said}, looked for '
+            f'docker-credential-{missing[0][1]}): docker pull fails with "error getting credentials"',
+            f'cp {path} {path}.bak, then delete from {path} '
+            + ', '.join(f'the "{key}" entry' if key == 'credsStore' else f'"{key.split()[1]}" inside "credHelpers"'
+                        for key, _ in missing) + ' (hic does not edit it)')
 
 
 def check_images():
@@ -230,10 +268,10 @@ def check_disk():
 def checks(disk=False):
     rows = [check_python(), check_yaml(), check_config(), check_assets()]
     if rows[-1][0] == 'ok':
-        rows += [check_engine(), check_images(), check_light_images(), check_references(), check_registry(),
-                 check_work()]
+        rows += [check_engine(), check_docker_config(), check_images(), check_light_images(), check_references(),
+                 check_registry(), check_work()]
     else:
-        rows += [check_engine(), check_work()]
+        rows += [check_engine(), check_docker_config(), check_work()]
     if disk:
         rows += check_disk()
     rows.append(('ok', 'CPU budget', config.cores_text(), ''))

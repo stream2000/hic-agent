@@ -14,7 +14,9 @@ transcript; Ctrl-C stops the agent and marks the session stopped. At the end the
 that show the session (`hic ui`) and export it (`hic export`).
 
 The session record, <work>/sessions/<id>/session.json (read by `hic ui` and `hic export`): id, question, agent,
-agent_version, model, started, ended, status (running, done, failed, stopped), data, answer (answer.md), transcript
+agent_version, model, started, ended, status (running, done, failed, stopped), error (why it failed, when hic
+caught it), pid and host (of the hic process that runs it: a `running` session whose process is gone reads as failed),
+data, answer (answer.md), transcript
 (transcript.jsonl), call_attribution (session_id), calls (the call folders,
 relative to the work folder), command (the agent's argv; the prompt went on stdin and is prompt.md), access, usage,
 cost_usd, exit_code.
@@ -131,7 +133,9 @@ def prompt_text(question, datasets, files, work, folder, own_code=True):
 
 Use the `hic` command (HiCAgent: verified Hi-C analyses) for the analysis. Run `hic guide` first and read it whole;
 then find the analysis: `hic list` → `hic describe <name>` → `hic describe <name> --detail`, and run it with
-`hic query`, `hic measure` or `hic compare`. A call that outlasts your shell call: start it with your shell tool's
+`hic query`, `hic measure` or `hic compare`. Read each call's page (its RESULT.md, which the call prints when it ends)
+whole too: do not cut it or a hic command's output with head, tail or grep, as its problems, choices and readings
+are spread over the whole page. A call that outlasts your shell call: start it with your shell tool's
 background mode (not a trailing `&`, which is refused here), then `hic wait` (a line a minute; run it again until the
 call ends).
 hic writes its results and its run log to {work} (RUNLOG.md, PROBLEMS.md). Write any file of your own only in this
@@ -306,6 +310,7 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
     first = len(runlog_lines(work)) + 1
     record = {'id': sid, 'question': question, 'agent': chosen['name'], 'agent_version': chosen['version'],
               'model': model or '', 'started': now(), 'ended': None, 'status': 'running',
+              'pid': os.getpid(), 'host': os.uname().nodename,
               'data': datasets + [p for _, p in files], 'answer': 'answer.md', 'transcript': 'transcript.jsonl',
               'call_attribution': 'session_id', 'calls': [], 'command': argv, 'access': note,
               'usage': {}, 'cost_usd': None, 'exit_code': None}
@@ -340,6 +345,11 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
             out('\n  stopping the agent ...')
             _stop(proc)
             status = 'stopped'
+        except BaseException as exc:
+            _stop(proc)
+            record.update(ended=now(), status='failed', error=str(exc) or type(exc).__name__)
+            write_session(folder, record)
+            raise
     for s, handler in previous.items():
         signal.signal(s, handler)
     answer = folder / 'answer.md'
@@ -347,6 +357,11 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
         answer.write_text(follower.final.rstrip() + '\n')
     if status == 'done' and not (answer.is_file() and answer.read_text().strip()):
         status = 'failed'
+    stderr = folder / 'agent.stderr'
+    tail = stderr.read_text(errors='replace').strip().splitlines()[-5:] if stderr.is_file() else []
+    if status == 'failed':     # what the Session page shows later: the exit and the agent's last lines on stderr
+        record['error'] = ((f'the agent exited with {proc.returncode}' if proc.returncode
+                            else 'the agent ended without an answer') + (': ' + ' / '.join(tail) if tail else ''))
     record.update({'ended': now(), 'status': status, 'calls': session_folders(work, sid),
                    'usage': follower.usage, 'cost_usd': follower.cost, 'exit_code': proc.returncode,
                    'model': model or follower.model or ''})
@@ -355,7 +370,6 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
     if answer.is_file() and answer.read_text().strip():
         out('\n' + answer.read_text().rstrip() + '\n')
     elif status == 'failed':
-        tail = (folder / 'agent.stderr').read_text(errors='replace').strip().splitlines()[-5:]
         out('  the agent gave no answer' + (':\n    ' + '\n    '.join(tail) if tail else ''))
     out(f'See it: hic ui      Export it: hic export {sid} <folder>      Session: {folder}')
     return record
