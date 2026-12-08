@@ -48,8 +48,10 @@ GENOME_GZ = 870_141_360               # mm10.fa.gz at UCSC, made into the mm10 t
 # measured on fresh homes: 5 min 41 s with the image present (16 cores); 8 min 21 s cold, the image, mm10 tables and
 # maps downloaded on a fast link (40 cores); 12 min 36 s cold on a server other users were loading (12-08: downloads
 # 4.5 min, the composite analysis 8 min), 21 s again; 16 min 16 s from the new portal (downloads 9 min: the maps
-# from OSF 3.6 min, the genome from UCSC 5 min, both slower that time; the composite analysis 6 min)
-MINUTES = '10 to 20'
+# from OSF 3.6 min, the genome from UCSC 5 min, both slower that time; the composite analysis 6 min); 9 min 34 s with
+# the maps and the genome from the portal's copies (MIRRORS; downloads 3 min, the composite analysis 6 min on a
+# server at load 30 of 40)
+MINUTES = 'about 10'
 QUESTION = 'Do the A/B compartments change when cohesin is removed (IAA) compared with untreated cells (UT)?'
 
 
@@ -71,13 +73,13 @@ def plan_text():
     refs = config.references() / ASSEMBLY
     if not (refs / f'gc.{GC_BIN}.parquet').is_file():
         if not (refs / 'genome.fa').is_file():
-            parts.append(f'the {ASSEMBLY} genome from UCSC ({GENOME_GZ / 1e9:.1f} GB, once)')
+            parts.append(f'the {ASSEMBLY} genome ({GENOME_GZ / 1e9:.1f} GB, once)')
         rec = registered.get(fetches.GC_IMAGE) or {}
         if rec and not (config.images() / rec['local']).is_file():
             parts.append(f'the {fetches.GC_IMAGE} image for its GC table ({rec.get("size", 0) / 1e9:.1f} GB, once)')
     said = ', '.join(parts[:-1]) + (' and ' if len(parts) > 1 else '') + parts[-1] if parts else ''
     fetch = f'; downloads {said}' if parts else ''
-    return f'hic demo: {MINUTES} min the first time, mostly downloading{fetch}; under a minute after'
+    return f'hic demo: {MINUTES} min the first time{fetch}; under a minute after'
 
 
 def folder():
@@ -94,10 +96,12 @@ def fetch(out=say):
             free = shutil.disk_usage(folder()).free
             if free < size * 1.2:
                 raise SystemExit(f'hic demo: {folder()} has {free / 1e6:.0f} MB free; {name} needs {size / 1e6:.0f} MB')
-            out(f'  downloading {name} ({size / 1e6:.0f} MB) from {url} ...')
+            copy = transfers.MIRRORS.get(url, (None,))[0]
+            out(f'  downloading {name} ({size / 1e6:.0f} MB) from {copy or url}'
+                + (f' (or {url} if that fails) ...' if copy else ' ...'))
             t = time.time()
             try:
-                transfers.download(url, target, size=size, md5=digest, progress=False)
+                transfers.download_mirrored(url, target, size=size, md5=digest, progress=False)
             except transfers.FetchError as exc:
                 raise SystemExit(f'hic demo: {exc}') from exc
             out(f'    {_took(t)}')

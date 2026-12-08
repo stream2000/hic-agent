@@ -560,6 +560,50 @@ def download(url, dest, sha256=None, progress=True, *, size=None, md5=None, over
     return dest
 
 
+# Copies of public upstream files on the project portal, tried first because the upstream servers are slow at times (the
+# demo's maps from OSF, the mm10 genome from UCSC: 4 minutes apart between two clean-home runs, 12-08). The bytes are
+# the upstream's, checked by the md5 given here; an unreachable or wrong copy falls back to the upstream URL, and records
+# (registrations, reference.yaml) keep naming the upstream.
+PORTAL_DATA = 'https://hicagent.japaneast.cloudapp.azure.com/data'
+UCSC = 'https://hgdownload.soe.ucsc.edu/goldenPath'
+MIRRORS = {   # upstream url: (copy on the portal, md5)
+    f'{UCSC}/mm10/bigZips/mm10.fa.gz': (f'{PORTAL_DATA}/ucsc/mm10/mm10.fa.gz', 'db005b65828db31735f384e4c5787be5'),
+    f'{UCSC}/mm10/database/gap.txt.gz': (f'{PORTAL_DATA}/ucsc/mm10/gap.txt.gz', '83194c1efe4d65e89c919bf06e0f7900'),
+    'https://osf.io/u75pd/download': (f'{PORTAL_DATA}/demo/dRAD21_UT.mm10.mapq_30.mcool',
+                                      '2ff91a7def1a9dd3e1f9b62d89d579a7'),
+    'https://osf.io/5xaut/download': (f'{PORTAL_DATA}/demo/dRAD21_IAA.mm10.mapq_30.mcool',
+                                      '40087388c443aae19110fdf099738c06'),
+}
+
+
+def download_mirrored(url, dest, progress=True, *, md5=None, **kwargs):
+    """download(url, dest, ...) from its copy on the portal (MIRRORS) when there is one, else, or when the copy fails,
+    from url itself. A copy is checked by md5 (the caller's, or the one MIRRORS pins)."""
+    copy, pinned = MIRRORS.get(url, (None, None))
+    if copy and (md5 or pinned):
+        try:
+            return download(copy, dest, progress=progress, md5=md5 or pinned, **kwargs)
+        except (FetchError, OSError) as exc:
+            _say(f'{copy} failed ({exc}); downloading from {url} instead', progress)
+    return download(url, dest, progress=progress, md5=md5, **kwargs)
+
+
+def read_mirrored(url):
+    """The bytes at url, from its copy on the portal first (MIRRORS; md5-checked when one is pinned)."""
+    copy, pinned = MIRRORS.get(url, (None, None))
+    for source in ([copy] if copy else []) + [url]:
+        try:
+            with urllib.request.urlopen(source, timeout=_timeout()) as answer:
+                body = answer.read()
+        except OSError:
+            if source == url:
+                raise
+            continue
+        if source == url or not pinned or hashlib.md5(body).hexdigest() == pinned:
+            return body
+    raise FetchError(f'{url}: unreachable')   # not reached: the upstream raises or returns
+
+
 def setup_images(names=None, dry_run=False, progress=True):
     """`hic setup images`: make the named images (all when none) ready, or with dry_run list them (state, size,
     source) and fetch nothing. Returns the listing."""
@@ -582,7 +626,6 @@ def setup_images(names=None, dry_run=False, progress=True):
 
 # ------------------------------------------------------------------------------------------------------ references
 
-UCSC = 'https://hgdownload.soe.ucsc.edu/goldenPath'
 # the assemblies prepared on first use: the UCSC genome FASTA and the centromere intervals the arms are cut at,
 # (species, url, kind, pad): 'models' = the span of a chromosome's UCSC centromere model rows, 'gap' = the centromere
 # rows of the UCSC gap table, widened by pad bases per side. hg38 is the model span widened by 1 Mb (the centromere
@@ -718,14 +761,15 @@ def ensure_references(assembly, progress=True, *, require_fasta=False):
         if not fasta.is_file() or not Path(f'{fasta}.fai').is_file():
             _say(f'references for {assembly} are not here yet: making them in {root}, once', progress)
             raw = root / '.source.fa.gz'
-            expected = _fasta_md5(fasta_url)
+            expected = MIRRORS.get(fasta_url, (None, None))[1] or _fasta_md5(fasta_url)
             setting = 'Set references: in the hicrun config or HICRUN_REFERENCES to a folder with more room.'
             if raw.is_file() and file_digest(raw, 'md5') != expected:
                 raw.unlink()
             if raw.is_file():
                 _space(root, raw.stat().st_size, FASTA_SPACE[assembly], setting, progress)
             else:
-                download(fasta_url, raw, md5=expected, progress=progress, overhead=FASTA_SPACE[assembly], setting=setting)
+                download_mirrored(fasta_url, raw, md5=expected, progress=progress, overhead=FASTA_SPACE[assembly],
+                                  setting=setting)
             _say(f'unpacking the main chromosomes into {fasta.name} (a minute or two, no progress lines)', progress)
             try:
                 _main_fasta(raw, fasta)
@@ -738,8 +782,8 @@ def ensure_references(assembly, progress=True, *, require_fasta=False):
         sizes = {f[0]: int(f[1]) for f in (line.split('\t') for line in Path(f'{fasta}.fai').read_text().splitlines())}
         (root / 'chrom.tsv').write_text('chrom\tstart\tend\tname\n' + ''.join(f'{c}\t0\t{n}\t{c}\n'
                                                                             for c, n in sizes.items()))
-        with urllib.request.urlopen(cen_url, timeout=_timeout()) as answer:
-            rows = arms(sizes, centromere_intervals(gzip.decompress(answer.read()).decode().splitlines(), kind), pad)
+        rows = arms(sizes, centromere_intervals(gzip.decompress(read_mirrored(cen_url)).decode().splitlines(), kind),
+                    pad)
         receipt.update(made=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
                        nuclear_chromosomes=[c for c in sizes if c != 'chrM'])
         marker_part = root / 'reference.yaml.part'

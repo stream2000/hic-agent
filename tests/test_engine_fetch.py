@@ -346,6 +346,24 @@ def test_references_are_made_from_ucsc_once(tmp_path, monkeypatch, served):
     assert fetch.prepare_references('hg38', ['arms']) == [] and len(served.requests) == n
 
 
+def test_a_portal_copy_is_used_first_and_the_upstream_when_the_copy_is_missing_or_wrong(tmp_path, monkeypatch, served):
+    body = b'the upstream file'
+    (served.root / 'upstream').write_bytes(body)
+    upstream, copy, md5 = f'{served.url}/upstream', f'{served.url}/copy', hashlib.md5(body).hexdigest()
+    monkeypatch.setitem(fetch.MIRRORS, upstream, (copy, md5))
+    for case, served_copy in (('present', body), ('missing', None), ('wrong', b'other bytes here!')):
+        if served_copy is not None:
+            (served.root / 'copy').write_bytes(served_copy)
+        else:
+            (served.root / 'copy').unlink(missing_ok=True)
+        served.requests.clear()
+        dest = tmp_path / case
+        assert fetch.download_mirrored(upstream, dest, progress=False).read_bytes() == body
+        assert fetch.read_mirrored(upstream) == body
+        paths = [path for path, _ in served.requests]          # files served (a 404 is not listed)
+        assert paths == {'present': ['/copy', '/copy'], 'missing': ['/upstream', '/upstream'],
+                         'wrong': ['/copy', '/upstream', '/copy', '/upstream']}[case]
+
 def test_a_folder_made_otherwise_or_a_plan_only_session_is_left_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'references', lambda: tmp_path / 'refs')
     (tmp_path / 'refs' / 'hg19').mkdir(parents=True)                        # the user's own folder

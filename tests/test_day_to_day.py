@@ -223,4 +223,4 @@ def test_the_demo_plan_names_the_downloads_it_still_needs(tmp_path, monkeypatch)
     monkeypatch.setattr(config, 'images', lambda: tmp_path)
     monkeypatch.setattr(demo, 'folder', lambda: tmp_path)
     line = demo.plan_text()
-    assert line.startswith('hic demo: 10 to 20 min the first time') and 'GB of maps' in line and ' image (' in line
+    assert line.startswith('hic demo: about 10 min the first time') and 'GB of maps' in line and ' image (' in line

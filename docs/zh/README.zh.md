@@ -1,10 +1,10 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob dc3c82908109)"
+source: "README.md (git blob b4fc688f7715)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob dc3c82908109，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob b4fc688f7715，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
@@ -16,7 +16,7 @@ HiCAgent 是一个命令行工具 `hic`，加上一套供 AI 编码 agent 调用
 - 代码：`git clone --recurse-submodules https://hicagent.japaneast.cloudapp.azure.com/git/hic-agent.git`（只读；分析库是
   `assets/` 子模块，在同目录的 `hic-agent-assets.git`）。GitHub 仓库在论文发表时公开。
 
-HiCAgent 只在 Linux 和 macOS 上测试过。
+HiCAgent 在 Linux 上测试过。安装器也支持 macOS（用 Docker Desktop），但 macOS 还没有测试。
 
 ## 安装
 
@@ -48,7 +48,7 @@ hic doctor        # hic 需要的每一样各一行；没准备好的那行末�
 hic demo          # 一个公开的小鼠 Micro-C 例子，从头到尾
 ```
 
-`hic demo` 下载两张小鼠 ES 细胞的 Micro-C 接触图（chr1 和 chr12，RAD21 降解前和加生长素后；Hsieh 等 2022，GEO GSE178982），登记后跑一个组合分析（composite analysis）：去掉黏连蛋白后 A/B 区室有没有变？第一次运行要下载接触图（0.4 GB）、轻量镜像（1.4 GB）、UCSC 的 mm10 基因组（0.9 GB，用来做给区室特征向量定向的 GC 表），以及计算这张表的镜像（1.0 GB）；家目录要留出约 6 GB。在 Linux 服务器的全新家目录里实测两次：第一次 12 分钟和 16 分钟，其中下载 5 到 9 分钟（主要是从 OSF 下接触图、从 UCSC 下基因组，速度时快时慢），之后约 20 秒。`hic demo --plan` 告诉你它还要下载什么。它打印结果页和一句话的答案。
+`hic demo` 下载两张小鼠 ES 细胞的 Micro-C 接触图（chr1 和 chr12，RAD21 降解前和加生长素后；Hsieh 等 2022，GEO GSE178982），登记后跑一个组合分析（composite analysis）：去掉黏连蛋白后 A/B 区室有没有变？第一次运行要下载接触图（0.4 GB）、轻量镜像（1.4 GB）、UCSC 的 mm10 基因组（0.9 GB，用来做给区室特征向量定向的 GC 表），以及计算这张表的镜像（1.0 GB），都从项目门户下（接触图和基因组下不到时自动改从 OSF 和 UCSC 下）；家目录要留出约 6 GB。在 Linux 服务器的全新家目录里实测：第一次 9.5 分钟（其中下载 3 分钟），之后约 20 秒。`hic demo --plan` 告诉你它还要下载什么。它打印结果页和一句话的答案。
 
 ## 问你自己的数据
 

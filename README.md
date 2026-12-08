@@ -13,7 +13,7 @@ results; every call is recorded and can be replayed without the agent.
   the analysis library is the submodule at `assets/`, `hic-agent-assets.git` beside it). The GitHub repositories
   become public when the paper is published.
 
-HiCAgent is tested only on Linux and macOS.
+HiCAgent is tested on Linux. The installer also supports macOS with Docker Desktop, which is not yet tested.
 
 ## Install
 
@@ -57,11 +57,11 @@ hic demo          # a public mouse Micro-C example, end to end
 
 `hic demo` downloads two Micro-C maps of mouse ES cells (chr1 and chr12, RAD21 degron untreated and after auxin;
 Hsieh et al. 2022, GEO GSE178982), registers them and runs one composite analysis: do A/B compartments change when
-cohesin is removed? The first time, it downloads the maps (0.4 GB), the light image (1.4 GB), the mm10 genome from
-UCSC (0.9 GB, for the GC table that orients the compartment eigenvector) and the image that computes that table
-(1.0 GB); it needs about 6 GB free in your home. Measured twice on a Linux server in a fresh home: 12 and 16 minutes
-the first time, 5 to 9 of them downloading (mostly the maps from OSF and the genome from UCSC, whose speed varies), and
-about 20 seconds after. `hic demo --plan` says what it still has to download. It prints the result page and a one-line
+cohesin is removed? The first time, it downloads the maps (0.4 GB), the light image (1.4 GB), UCSC's mm10 genome
+(0.9 GB, for the GC table that orients the compartment eigenvector) and the image that computes that table (1.0 GB),
+all from the project portal (the maps and the genome fall back to OSF and UCSC); it needs about 6 GB free in your
+home. Measured on a Linux server in a fresh home: 9.5 minutes the first time (3 of them downloading), about 20
+seconds after. `hic demo --plan` says what it still has to download. It prints the result page and a one-line
 answer.
 
 ## Ask about your own data
