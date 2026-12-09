@@ -4,7 +4,12 @@ POST, the list of jobs as JSON, and the MCP endpoint (hicrun.serve.mcp_http).
 Everything is on 127.0.0.1 unless `hic serve --bind` says otherwise, reached from a laptop with `ssh -L`; there is no
 account system (an optional `--auth user:password` asks for HTTP basic authentication)."""
 import json
+import re
+import shutil
+import tempfile
+import threading
 from html import escape
+from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from hicrun import data
@@ -102,6 +107,10 @@ color:var(--surface);cursor:pointer}.job{border-top:1px solid var(--line);paddin
     return pages.html('Submit', css + content, 'submit')
 
 
+EXPORT_PATH = re.compile(r'^/export-([A-Za-z0-9][A-Za-z0-9_.-]*)\.zip$')
+EXPORT_LOCK = threading.Lock()
+
+
 class App:
     """What `hic serve` adds to the history server: routes the handler asks before it serves a page."""
 
@@ -128,7 +137,28 @@ class App:
         if path == '/api/jobs':
             self._send(handler, 200, json.dumps(jobs.listing(), indent=1), 'application/json')
             return True
+        if match := EXPORT_PATH.match(path):
+            self.download(handler, match.group(1))
+            return True
         return False
+
+    def download(self, handler, sid):
+        """The run bundle of a session (`hic export <session> <folder> --zip`: results, scripts, recorded inputs, replay
+        recipe): what to take home to look at with one's own tools. One is built at a time; the zip is made fresh."""
+        from hicrun import export
+        with EXPORT_LOCK, tempfile.TemporaryDirectory(prefix='hic-download-') as scratch:
+            try:
+                archive = export.create(sid, str(Path(scratch) / 'bundle'), zipped=True, quiet=True)
+            except ValueError as exc:
+                self._send(handler, 404, str(exc), 'text/plain; charset=utf-8')
+                return
+            handler.send_response(200)
+            handler.send_header('Content-Type', 'application/zip')
+            handler.send_header('Content-Length', str(archive.stat().st_size))
+            handler.send_header('Content-Disposition', f'attachment; filename="hic-run-{sid}.zip"')
+            handler.end_headers()
+            with archive.open('rb') as body:
+                shutil.copyfileobj(body, handler.wfile)
 
     def post(self, handler):
         path = urlsplit(handler.path).path

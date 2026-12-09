@@ -20,7 +20,7 @@ source: "docs/zh/MIRRORS.tsv"
 | [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md) | `CONTRIBUTING.md` | 怎么贡献 |
 | [TESTING.zh.md](TESTING.zh.md) | [docs/TESTING.md](../TESTING.md) | 测试档 |
 | [interaction-design.zh.md](interaction-design.zh.md) | [docs/interaction-design.md](../interaction-design.md) | 交互设计：运行日志、回答块、检查点 |
-| [AUTHORING.zh.md](AUTHORING.zh.md) | 资产集 `assets/sets/light/AUTHORING.md` | 量、查询、配方怎么写 |
-| [MEASURE-DESIGN.zh.md](MEASURE-DESIGN.zh.md) | 资产集 `assets/sets/light/MEASURE-DESIGN.md` | 量为什么这样设计 |
+| [AUTHORING.zh.md](AUTHORING.zh.md) | 资产集 `assets/AUTHORING.md` | 量、查询、配方怎么写 |
+| [MEASURE-DESIGN.zh.md](MEASURE-DESIGN.zh.md) | 资产集 `assets/MEASURE-DESIGN.md` | 量为什么这样设计 |
 
 资产集的两份读的是 `assets` 子模块里核心库钉住的那个版本。

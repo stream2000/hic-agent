@@ -9,8 +9,9 @@ import shlex
 import shutil
 import sys
 import tempfile
+import threading
 from html import escape
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import HTTPServer, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import islice
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -511,7 +512,10 @@ class Pages:
             out.append('<section id="export"><h2>Export run</h2><div class="panel">'
                    '<p>Run this command where HiCAgent recorded the analysis. The bundle includes results and a '
                    'recipe replay with digest checks.</p><pre><code>'
-                   f'{escape(shlex.join(["hic", "export", source, "./run-bundle", "--zip"]))}</code></pre></div></section>')
+                   f'{escape(shlex.join(["hic", "export", source, "./run-bundle", "--zip"]))}</code></pre>'
+                   + (f'<p><a href="export-{quote(session["id"])}.zip">Download the bundle as a zip</a> '
+                      '(built when you ask; a long run takes a while).</p>' if self.submit and session else '')
+                   + '</div></section>')
         self.refresh = 5 if session and session.get('status') in ('queued', 'running') else 0
         self.page(filename, title, ''.join(out))
         self.refresh = 0
@@ -753,6 +757,7 @@ def serve(work, port, artifact_root=None, *, serving=False, bind='127.0.0.1', au
         directory = Path(temporary)
         current = None
         signature = None
+        rebuild = threading.Lock()      # hic serve answers requests in threads: one rebuilds the pages at a time
         app = None
         if serving:
             from hicrun.serve import web
@@ -779,28 +784,29 @@ def serve(work, port, artifact_root=None, *, serving=False, bind='127.0.0.1', au
                     return
                 if app and _local_ok(self) and app.get(self):
                     return
-                records = [work / name for name in ('RUNLOG.md', 'ledger.jsonl', '.problems.json')]
-                for name in ('session.json', 'transcript.jsonl', 'answer.md'):
-                    records.extend((work / 'sessions').glob(f'*/{name}'))
-                records += list(data.datasets().values())
-                records.append(settings.db_path())
-                new_signature = [(path, path.stat().st_mtime_ns) for path in records if path.is_file()]
-                for path in (work / 'sessions').glob('*/session.json'):    # a running session whose process ended
-                    try:
-                        record = json.loads(path.read_text())
-                    except (OSError, ValueError):
-                        continue
-                    if record.get('status') == 'running':
-                        new_signature.append((path, _gone(record)))
-                if signature != new_signature:
-                    updated = directory / ('b' if current == directory / 'a' else 'a')
-                    updated.mkdir(exist_ok=True)
-                    build(History(work, artifact_root), updated, settings_token=token, submit=serving)
-                    if current:
-                        shutil.rmtree(current)
-                    current = updated
-                    signature = new_signature
-                self.directory = str(current)
+                with rebuild:
+                    records = [work / name for name in ('RUNLOG.md', 'ledger.jsonl', '.problems.json')]
+                    for name in ('session.json', 'transcript.jsonl', 'answer.md'):
+                        records.extend((work / 'sessions').glob(f'*/{name}'))
+                    records += list(data.datasets().values())
+                    records.append(settings.db_path())
+                    new_signature = [(path, path.stat().st_mtime_ns) for path in records if path.is_file()]
+                    for path in (work / 'sessions').glob('*/session.json'):    # a running session whose process ended
+                        try:
+                            record = json.loads(path.read_text())
+                        except (OSError, ValueError):
+                            continue
+                        if record.get('status') == 'running':
+                            new_signature.append((path, _gone(record)))
+                    if signature != new_signature:
+                        updated = directory / ('b' if current == directory / 'a' else 'a')
+                        shutil.rmtree(updated, ignore_errors=True)    # the folder before the one being read now
+                        updated.mkdir()
+                        build(History(work, artifact_root), updated, settings_token=token, submit=serving)
+                        current = updated
+                        signature = new_signature
+                    shown = current
+                self.directory = str(shown)
                 super().do_GET()
 
             def do_POST(self):
@@ -858,7 +864,7 @@ def serve(work, port, artifact_root=None, *, serving=False, bind='127.0.0.1', au
         server = None
         for candidate in range(port, min(port + PORT_TRIES, 65536)) if port else [0]:
             try:
-                server = HTTPServer((bind, candidate), Handler)
+                server = (ThreadingHTTPServer if serving else HTTPServer)((bind, candidate), Handler)
                 break
             except OSError as exc:
                 if exc.errno != errno.EADDRINUSE:

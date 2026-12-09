@@ -14,6 +14,7 @@ by design. A session whose answer is never recorded has its calls and no
 report."""
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -24,6 +25,7 @@ from hicrun.setup import ask as asked
 
 ALLOWED = ('query', 'measure', 'compare')
 LIMIT = 3000
+PAGE_LIMIT = 24000          # a result page is read whole: the length of a definition page (hicrun.describe.PAGES_BUDGET)
 COMMAND = [sys.executable, '-m', 'hicrun']        # what runs `hic` here; a test swaps it
 _RUNS = {}                                       # (session id, run number) -> Popen, of this server process
 _LOCK = threading.Lock()
@@ -40,6 +42,33 @@ def cut(text, limit=LIMIT, rest='hic_result has the whole page'):
             head = head[:at]
             break
     return head.rstrip() + f'\n…(cut; {rest})'
+
+
+def part(text, start=0, limit=PAGE_LIMIT):
+    """(the part of `text` from character `start`, cut at a blank line when it is longer than `limit`, the character to
+    go on from or None): a long answer is read in parts with `hic_job from=`."""
+    chunk = text[start:start + limit]
+    if start + limit >= len(text):
+        return chunk, None
+    for sep in ('\n\n', '\n'):
+        at = chunk.rfind(sep)
+        if at > limit // 2:
+            chunk = chunk[:at]
+            break
+    end = start + len(chunk)
+    while text[end:end + 1] in ('\n', ' '):          # the next part starts at its first word
+        end += 1
+    return chunk.rstrip(), end
+
+
+def page_of(text):
+    """The result page a call printed when it ended (it starts at its `# query|measure|compare ...` line, after the lines
+    the steps printed as they started), or None."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r'# (query|measure|compare) \S', line):
+            return '\n'.join(lines[i:])
+    return None
 
 
 def _folder(sid):
@@ -103,7 +132,12 @@ def output(sid, number, wait=0):
     session = json.loads((folder / 'session.json').read_text())
     session['ended'] = ended
     asked.write_session(folder, session)
-    return f'{head}: {state}\n\n{cut(text)}'
+    page = page_of(text)
+    if page is not None:             # the steps' progress lines are in the log; the agent reads the page
+        body = cut(page, PAGE_LIMIT, 'hic_result has the rest of the page')
+    else:                            # a refusal or a failure: the end of the output says why
+        body = text if len(text) <= LIMIT else '…' + text[-LIMIT:]
+    return f'{head}: {state}\n\n{body}'
 
 
 def record_answer(sid, text):

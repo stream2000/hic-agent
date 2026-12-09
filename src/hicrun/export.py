@@ -511,7 +511,7 @@ def _archive(source, destination):
                 shutil.copyfileobj(body, member)
 
 
-def create(source, destination, *, zipped=False):
+def create(source, destination, *, zipped=False, quiet=False):
     candidate = Path(source).expanduser()
     session_id = None
     if candidate.is_dir():
@@ -579,9 +579,10 @@ def create(source, destination, *, zipped=False):
         os.replace(staging, destination)
         if zipped:
             os.link(Path(scratch) / 'bundle.zip', archive)
-    for issue in dict.fromkeys(bundle.issues):
-        print(f'Export gap: {issue}')
-    print(f'{len(bundle.jobs)} distinct recipe job(s), {sum(len(job["outputs"]) for job in bundle.jobs)} output digest(s)')
+    if not quiet:
+        for issue in dict.fromkeys(bundle.issues):
+            print(f'Export gap: {issue}')
+        print(f'{len(bundle.jobs)} distinct recipe job(s), {sum(len(job["outputs"]) for job in bundle.jobs)} output digest(s)')
     return archive if zipped else destination
 
 

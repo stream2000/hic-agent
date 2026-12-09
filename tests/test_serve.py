@@ -3,6 +3,7 @@
 records only; no agent, engine or network: the queue's child process and the agent's detection are faked."""
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -258,13 +259,13 @@ def test_a_finished_job_reads_back_with_its_answer_and_what_it_rests_on(queue_en
 def test_the_server_serves_the_submit_page_and_refuses_a_bad_submission(queue_env, monkeypatch):
     monkeypatch.setattr(ui, 'build', lambda *a, **k: None)
     server = {}
-    real_server = ui.HTTPServer
+    real_server = ui.ThreadingHTTPServer
 
     class Server(real_server):
         def __init__(self, address, handler):
             super().__init__(('127.0.0.1', 0), handler)
             server['it'] = self
-    monkeypatch.setattr(ui, 'HTTPServer', Server)
+    monkeypatch.setattr(ui, 'ThreadingHTTPServer', Server)
     threading.Thread(target=ui.serve, args=(queue_env, 0), kwargs={'serving': True}, daemon=True).start()
     while 'it' not in server:
         pass
@@ -483,3 +484,151 @@ def test_the_remote_agent_records_its_answer_and_the_session_shows_it(work, monk
     record = json.loads((folder / 'session.json').read_text())
     assert record['turns'][-1]['answered'] and record['status'] == 'done'
     assert mcp_http.call('hic_run', {'answer': 'x'})[1] and mcp_http.call('hic_run', {'session': sid, 'answer': ' '})[1]
+
+
+def test_a_call_that_waits_does_not_hold_up_the_other_requests(queue_env, monkeypatch):
+    """hic serve answers in threads: hic_run waiting 3 s, hic_datasets answers at once (one command's stdout at a time)."""
+    import time
+    monkeypatch.setattr(ui, 'build', lambda *a, **k: None)
+    _fake_hic(monkeypatch, 'import time; time.sleep(4); print("late")')
+    server = {}
+
+    class Server(ui.ThreadingHTTPServer):
+        def __init__(self, address, handler):
+            super().__init__(('127.0.0.1', 0), handler)
+            server['it'] = self
+    monkeypatch.setattr(ui, 'ThreadingHTTPServer', Server)
+    threading.Thread(target=ui.serve, args=(queue_env, 0), kwargs={'serving': True}, daemon=True).start()
+    while 'it' not in server:
+        time.sleep(0.01)
+    port = server['it'].server_port
+
+    def post(name, arguments):
+        body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments}})
+        request = urllib.request.Request(f'http://127.0.0.1:{port}/mcp', body.encode(), {'Content-Type': 'application/json'})
+        return json.loads(urllib.request.urlopen(request).read())['result']['content'][0]['text']
+
+    waiting = threading.Thread(target=post, args=('hic_run', {'argv': ['query', 'x'], 'wait': 3}))
+    waiting.start()
+    time.sleep(0.7)
+    started = time.time()
+    with ThreadPoolExecutor(4) as pool:                       # several at once: their captured output must not mix
+        texts = list(pool.map(lambda _: post('hic_datasets', {}), range(4)))
+    assert time.time() - started < 2.5          # not queued behind the 3 s wait
+    assert len(set(texts)) == 1 and 'registered' in texts[0]
+    assert waiting.is_alive()                                 # the waiting call is still waiting
+    waiting.join()
+    server['it'].shutdown()
+
+
+def test_hic_run_returns_the_result_page_not_the_progress_lines(work, monkeypatch):
+    body = ('import sys\nfor i in range(80): print("hic:   step measure m of query q started: " + "x" * 60)\n'
+            'print("# query q: 2 problems\\n\\n## Problems\\n- gate one\\n\\n## Choices\\n- depth_draws=0\\n\\n## Result\\nrows")\n')
+    _fake_hic(monkeypatch, body)
+    text, error = mcp_http.call('hic_run', {'argv': ['query', 'q', 'd']})
+    assert not error and 'finished' in text and '## Problems\n- gate one' in text and '## Choices' in text
+    assert 'step measure' not in text                                   # the progress lines are in the log, not in the reply
+    _fake_hic(monkeypatch, 'print("hic query: error: unrecognized arguments: --data")')
+    text, _ = mcp_http.call('hic_run', {'argv': ['query', 'q', '--data', 'd']})
+    assert 'unrecognized arguments' in text                            # a failure shows its message
+
+
+def _call_with_files(work, monkeypatch):
+    _two_calls(work, monkeypatch)
+    folder = sorted((work / 'queries').glob('q-*'))[0]
+    (folder / 'values.tsv').write_text('sample\tvalue\n' + ''.join(f's{i}\t{i}.5' + 'x' * 40 + '\n' for i in range(1, 1201)))
+    (folder / 'note.md').write_text('line one\nline two\n')
+    (folder / 'plot.png').write_bytes(b'\x89PNG\r\n\x1a\n' + b'0' * 20)
+    (folder / 'matrix.cool').write_bytes(b'0' * 10)
+    return folder
+
+
+def test_hic_result_lists_what_a_call_wrote_and_reads_a_table_a_page_at_a_time(work, monkeypatch):
+    from hicrun import mcp
+    _call_with_files(work, monkeypatch)
+    files = mcp.result_text(1, 'files')
+    assert '- values.tsv' in files and '1200 rows' in files and '- plot.png' in files
+    page = mcp.result_text(1, 'result', 'values.tsv')
+    assert page.startswith('sample\tvalue\ns1\t1.5x') and '[values.tsv: rows 1 to ' in page and 'from_row=' in page
+    last = int(page.rsplit('rows 1 to ', 1)[1].split(' of ')[0])
+    assert last < 1200 and len(page) < mcp.PAGE_CHARS + 200
+    second = mcp.result_text(1, 'result', 'values.tsv', last + 1)
+    assert second.startswith(f'sample\tvalue\ns{last + 1}\t') and 'the end]' in mcp.result_text(1, 'result', 'values.tsv', 1190)
+    assert 'past the end' in mcp.result_text(1, 'result', 'values.tsv', 5000)
+    assert 'line one\nline two' in mcp.result_text(1, 'result', 'note.md')
+
+
+def test_hic_result_returns_a_figure_as_an_image_and_reads_nothing_outside_the_work_folder(work, monkeypatch):
+    from hicrun import mcp
+    _call_with_files(work, monkeypatch)
+    (work.parent / 'secret.tsv').write_text('a\tb\n1\t2\n')
+    content = mcp.result_text(1, 'result', 'plot.png')
+    assert content[0]['type'] == 'image' and content[0]['mimeType'] == 'image/png'
+    reply = mcp.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                        'params': {'name': 'hic_result', 'arguments': {'call': 1, 'file': 'plot.png'}}})
+    assert reply['result']['content'][0]['type'] == 'image'
+    for name in ('../../../secret.tsv', str(work.parent / 'secret.tsv')):
+        with pytest.raises(mcp.ToolError, match='outside the work folder'):
+            mcp.result_text(1, 'result', name)
+    with pytest.raises(mcp.ToolError, match='only tables, text and figures'):
+        mcp.result_text(1, 'result', 'matrix.cool')
+    with pytest.raises(mcp.ToolError, match='no file'):
+        mcp.result_text(1, 'result', 'nosuch.tsv')
+
+
+def test_a_job_lists_its_figures_and_returns_one_as_an_image_and_links_the_download(queue_env, monkeypatch):
+    folder = _two_calls(queue_env, monkeypatch)
+    figures = folder / 'report' / 'figures'
+    figures.mkdir(parents=True)
+    (figures / '01-decay.png').write_bytes(b'\x89PNG\r\n\x1a\n')
+    (figures / 'figures.json').write_text(json.dumps([{'name': 'decay', 'title': 'Decay curves', 'file': '01-decay.png'},
+                                                     {'name': 'bad', 'title': 'x', 'error': 'no'}]))
+    text = mcp_http.job_text('20261209-000000-abcd')
+    assert '/export-20261209-000000-abcd.zip' in text and '1. Decay curves' in text and 'figure=N' in text
+    content, error = mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 1})
+    assert not error and content[0]['type'] == 'image'
+    message, error = mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 2})
+    assert error and 'has 1 figure(s)' in message
+
+
+def test_the_server_gives_the_run_bundle_of_a_session_as_a_zip(queue_env, monkeypatch):
+    import zipfile, io
+    _two_calls(queue_env, monkeypatch)
+    monkeypatch.setattr(ui, 'build', lambda *a, **k: None)
+    server = {}
+    real_server = ui.ThreadingHTTPServer
+
+    class Server(real_server):
+        def __init__(self, address, handler):
+            super().__init__(('127.0.0.1', 0), handler)
+            server['it'] = self
+    monkeypatch.setattr(ui, 'ThreadingHTTPServer', Server)
+    threading.Thread(target=ui.serve, args=(queue_env, 0), kwargs={'serving': True}, daemon=True).start()
+    while 'it' not in server:
+        pass
+    port = server['it'].server_port
+    reply = urllib.request.urlopen(f'http://127.0.0.1:{port}/export-20261209-000000-abcd.zip')
+    assert reply.headers['Content-Type'] == 'application/zip' and 'hic-run-20261209-000000-abcd.zip' in reply.headers['Content-Disposition']
+    names = zipfile.ZipFile(io.BytesIO(reply.read())).namelist()
+    assert 'README.md' in names and 'replay.json' in names
+    with pytest.raises(urllib.error.HTTPError) as stop:
+        urllib.request.urlopen(f'http://127.0.0.1:{port}/export-nosuch.zip')
+    assert stop.value.code == 404
+    server['it'].shutdown()
+
+
+def test_a_long_answer_is_read_in_parts_with_from(queue_env, monkeypatch):
+    folder = _two_calls(queue_env, monkeypatch)
+    paragraphs = [f'Paragraph {i}. ' + 'word ' * 150 for i in range(60)]
+    (folder / 'answer.md').write_text('\n\n'.join(paragraphs))
+    seen, start = [], 0
+    while start is not None:
+        text = mcp_http.job_text('20261209-000000-abcd', start=start)
+        body = text.split('Answer:', 1)[-1] if not start else text.split(f'Answer, from character {start}:', 1)[1]
+        body = body.split('\n\nWhat it rests on')[0]
+        seen += [p.strip() for p in body.split('\n\n') if p.strip().startswith('Paragraph')]
+        import re
+        more = re.search(r'hic_job id=\S+ from=(\d+)', text)
+        start = int(more.group(1)) if more else None
+    assert [p.split('.')[0] for p in seen] == [f'Paragraph {i}' for i in range(60)]      # every paragraph once, in order
+    assert 'the answer goes on' not in mcp_http.job_text('20261209-000000-abcd', start=0).split('Answer:')[0]

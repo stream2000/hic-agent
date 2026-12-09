@@ -50,7 +50,7 @@ for people, an MCP endpoint for remote agents, and a queue of headless agents (C
 choice). Each submission is a session with its own work folder; the page shows the answer, what it rests on and the
 figures worth looking at when the run ends. A remote agent can instead run `hic query`, `hic measure` and `hic compare` on the server itself
 (`hic_run`) and read the results with the read-only tools; the calls are recorded as a session, the thread between them stays in that
-agent's own conversation. It binds to 127.0.0.1 and has no accounts: reach it through an SSH tunnel.
+agent's own conversation. It binds to 127.0.0.1 and has no accounts: reach it through an SSH tunnel. How to use it well from an agent (what to give as the question, how to wait, long answers, figures, the download): [docs/serve.md](docs/serve.md).
 
 ## What the agent calls
 

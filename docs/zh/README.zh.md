@@ -1,10 +1,10 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob 85a9858c5ad4)"
+source: "README.md (git blob 7cc67289aa0a)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob 85a9858c5ad4，2026-12-09 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob 7cc67289aa0a，2026-12-09 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
@@ -39,7 +39,7 @@ hic ask "Do TAD boundaries weaken after auxin?" --data untreated=untreated.mcool
 
 `hic ask` 登记文件（.mcool、.cool 或 Juicer .hic），启动 agent（`--agent auto|claude|codex`），并记下这次 session：问题、回答、对话记录和调用。Codex 的沙箱起不了 Apptainer，所以在 Apptainer 主机上用 Codex 时，`hic ask` 会问你一次是否允许完全访问，或改用 `--agent claude`。
 
-**在共用机器上当服务。** `hic serve` 在放数据的那台机器上跑一个进程：给人用的提交页、给远程 agent 用的 MCP 端点，和一个无头 agent 的队列（Claude Code 和 Codex；Agy 是实验性的；模型可选）。每次提交是一个 session，有自己的工作文件夹；运行结束时页面给出答案、答案靠什么成立和值得看的图。远程 agent 也可以自己在服务器上运行 `hic query`、`hic measure` 和 `hic compare`（`hic_run`），用只读工具读结果；这些调用记成一个 session，调用之间的串联留在那个 agent 自己的对话里。它只绑 127.0.0.1，没有账号：通过 SSH 隧道访问。
+**在共用机器上当服务。** `hic serve` 在放数据的那台机器上跑一个进程：给人用的提交页、给远程 agent 用的 MCP 端点，和一个无头 agent 的队列（Claude Code 和 Codex；Agy 是实验性的；模型可选）。每次提交是一个 session，有自己的工作文件夹；运行结束时页面给出答案、答案靠什么成立和值得看的图。远程 agent 也可以自己在服务器上运行 `hic query`、`hic measure` 和 `hic compare`（`hic_run`），用只读工具读结果；这些调用记成一个 session，调用之间的串联留在那个 agent 自己的对话里。它只绑 127.0.0.1，没有账号：通过 SSH 隧道访问。怎么在 agent 里用得顺（问题怎么给、怎么等、长答案、图、下载）见 [docs/zh/serve.zh.md](serve.zh.md)。
 
 ## agent 调用的是什么
 

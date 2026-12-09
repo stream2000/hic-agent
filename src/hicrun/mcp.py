@@ -18,6 +18,7 @@ import io
 import json
 import shlex
 import sys
+import threading
 from pathlib import Path
 
 SUPPORTED = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
@@ -53,10 +54,18 @@ TOOLS = [
                                                                      'default the history_lines setting'}}}},
     {'name': 'hic_result', 'title': "a call's result page",
      'description': "A call's result file as the run log names it: RESULT.md (what the call printed), or the card "
-                    '(CARD.md, for people) or the full report (REPORT.md) beside it. hic_history numbers the calls.',
+                    '(CARD.md, for people) or the full report (REPORT.md) beside it. hic_history numbers the calls. '
+                    'page=files lists the tables the call wrote; file=<name> reads one of them (a page of rows, '
+                    'from_row to go on) or returns a figure as an image. Contact matrices are not read this way.',
      'inputSchema': {'type': 'object', 'properties': {
          'call': {'type': ['integer', 'string'], 'description': 'the run log number, or "last"'},
-         'page': {'type': 'string', 'enum': ['result', 'card', 'report'], 'default': 'result'}},
+         'page': {'type': 'string', 'enum': ['result', 'card', 'report', 'files'], 'default': 'result',
+                  'description': '"files" lists what the call wrote (name, size, rows of a table)'},
+         'file': {'type': 'string', 'description': 'a table or text file of the call (a name from page=files, or a '
+                                                   'path under the work folder), read a page of rows at a time; a '
+                                                   'figure (.png) comes back as an image'},
+         'from_row': {'type': 'integer', 'description': 'with file: the first data row to read (1 is the first; the '
+                                                        'header line comes with every page)', 'default': 1}},
          'required': ['call']}},
     {'name': 'hic_problems', 'title': 'hic problems',
      'description': "Every problem of this work folder's calls, once (PROBLEMS.md), with the open forks and the "
@@ -125,11 +134,14 @@ def _fresh():
         f.cache_clear()
 
 
+_CAPTURE = threading.Lock()      # redirecting stdout is for the whole process: one command at a time (hic serve is threaded)
+
+
 def run_command(argv):
     """(exit code, text) of `hic <argv>` run in this process, its stdout and stderr captured."""
     from hicrun import cli
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    with _CAPTURE, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             code = cli.main(argv)
         except SystemExit as stop:          # argparse refusing an argument
@@ -138,26 +150,117 @@ def run_command(argv):
     return int(code or 0), text
 
 
-def result_text(call, page='result'):
-    """A call's result file (or its CARD.md, REPORT.md) as the run log line `call` (a number or 'last') names it."""
+def _entry(call):
     from hicrun import config, runlog
     entries = runlog.entries()
     if not entries:
         raise ToolError(f'no call recorded in {config.work()} (no RUNLOG.md)')
     if str(call).strip().lower() == 'last':
-        entry = entries[-1]
-    else:
-        try:
-            number = int(call)
-        except (TypeError, ValueError):
-            raise ToolError(f'call is a run log number or "last", not {call!r}') from None
-        entry = next((e for e in entries if e['number'] == number), None)
-        if entry is None:
-            raise ToolError(f'no call {number} in the run log (1 to {entries[-1]["number"]}; hic_history lists them)')
+        return entries[-1]
+    try:
+        number = int(call)
+    except (TypeError, ValueError):
+        raise ToolError(f'call is a run log number or "last", not {call!r}') from None
+    entry = next((e for e in entries if e['number'] == number), None)
+    if entry is None:
+        raise ToolError(f'no call {number} in the run log (1 to {entries[-1]["number"]}; hic_history lists them)')
+    return entry
+
+
+def _result_file(entry):
     where = Path(str(entry.get('result') or ''))
     if where.name != 'RESULT.md' or not where.is_file():
         raise ToolError(f'call {entry["number"]} ({entry["kind"]} {entry["name"]}: {entry["status"]}) has no result '
                         f'file: {entry.get("result")}')
+    return where
+
+
+PAGE_CHARS = 24000                      # one page of a table or text file
+TEXT_SUFFIXES = {'.tsv', '.csv', '.txt', '.md', '.json', '.log', '.yaml', '.yml', '.bed', '.bedpe'}
+IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}
+IMAGE_LIMIT = 4_000_000
+COUNT_LIMIT = 50_000_000                # a table larger than this is listed without its row count
+
+
+def files_text(entry):
+    folder = _result_file(entry).parent
+    lines = [f'Call {entry["number"]} ({entry["kind"]} {entry["name"]}) wrote, in {folder}:']
+    for path in sorted(p for p in folder.rglob('*') if p.is_file() and not p.name.startswith('.')):
+        size = path.stat().st_size
+        extra = ''
+        if path.suffix.lower() in {'.tsv', '.csv'} and size <= COUNT_LIMIT:
+            with path.open('rb') as handle:
+                extra = f', {max(sum(1 for _ in handle) - 1, 0)} rows'
+        lines.append(f'- {path.relative_to(folder).as_posix()} ({size} bytes{extra})')
+    lines.append('Read one with file=<name>; from_row goes on in a long table.')
+    return '\n'.join(lines)
+
+
+def read_file(entry, name, from_row=1):
+    """A page of a text file or table the call wrote (the header comes with every page), or a figure as an image
+    content block. Only files under the work folder are read."""
+    from hicrun import config
+    folder = _result_file(entry).parent
+    work = config.work().expanduser().resolve()
+    path = (folder / str(name)).resolve()
+    if not path.is_relative_to(work):
+        raise ToolError(f'{name!r} is outside the work folder; hic_result page=files lists what the call wrote')
+    if not path.is_file():
+        raise ToolError(f'no file {name!r} in the folder of call {entry["number"]}; page=files lists them')
+    suffix = path.suffix.lower()
+    if suffix in IMAGE_TYPES:
+        if path.stat().st_size > IMAGE_LIMIT:
+            raise ToolError(f'{path.name} is {path.stat().st_size} bytes, over {IMAGE_LIMIT}; the page of the run has it')
+        return image_content(path)
+    if suffix not in TEXT_SUFFIXES:
+        raise ToolError(f'{path.name}: only tables, text and figures are read here (a contact matrix or a Cooler stays '
+                        'on the server: hic_run a measure to get numbers from it)')
+    try:
+        first = max(int(from_row or 1), 1)
+    except (TypeError, ValueError):
+        raise ToolError(f'from_row is a row number, not {from_row!r}') from None
+    table = suffix in {'.tsv', '.csv'}
+    out, size, last, total = [], 0, 0, 0
+    with path.open(errors='replace') as handle:
+        if table:
+            header = handle.readline().rstrip('\n')
+            out.append(header)
+            size = len(header)
+        for number, line in enumerate(handle, 1):
+            total = number
+            if number < first or size >= PAGE_CHARS:
+                continue
+            line = line.rstrip('\n')
+            if len(line) > PAGE_CHARS:
+                line = line[:PAGE_CHARS] + ' ...'
+            if size + len(line) > PAGE_CHARS and last >= first:
+                size = PAGE_CHARS            # the page is full
+                continue
+            out.append(line)
+            size += len(line) + 1
+            last = number
+    unit = 'row' if table else 'line'
+    if total < first:
+        return f'{path.name} has {total} {unit}(s); from_row {first} is past the end.'
+    where = f'{unit}s {first} to {last} of {total}'
+    return '\n'.join(out) + f'\n[{path.name}: {where}; ' + (f'from_row={last + 1} reads on]' if last < total else 'the end]')
+
+
+def image_content(path):
+    import base64
+    return [{'type': 'image', 'data': base64.b64encode(Path(path).read_bytes()).decode(),
+             'mimeType': IMAGE_TYPES[Path(path).suffix.lower()]}]
+
+
+def result_text(call, page='result', file=None, from_row=1):
+    """A call's result file (or its CARD.md, REPORT.md) as the run log line `call` (a number or 'last') names it; with
+    page='files' what the call wrote; with `file` a page of one of its files (or a figure: a list of content blocks)."""
+    entry = _entry(call)
+    if file:
+        return read_file(entry, file, from_row)
+    if page == 'files':
+        return files_text(entry)
+    where = _result_file(entry)
     target = where.with_name({'result': 'RESULT.md', 'card': 'CARD.md', 'report': 'REPORT.md'}[page or 'result'])
     if not target.is_file():
         raise ToolError(f'call {entry["number"]} has no {target.name} (its result: {where})')
@@ -169,7 +272,7 @@ def call_tool(name, args):
     _fresh()
     try:
         if name == 'hic_result':
-            return result_text(args.get('call'), args.get('page') or 'result'), False
+            return result_text(args.get('call'), args.get('page') or 'result', args.get('file'), args.get('from_row') or 1), False
         code, text = run_command(_argv(name, args or {}))
     except ToolError as exc:
         return str(exc), True
@@ -216,7 +319,8 @@ def handle(message, backend=None):
             text, failed = backend.call(name, params.get('arguments') or {})
         else:
             text, failed = call_tool(name, params.get('arguments') or {})
-        return _ok(mid, {'content': [{'type': 'text', 'text': text}], 'isError': failed})
+        content = text if isinstance(text, list) else [{'type': 'text', 'text': text}]
+        return _ok(mid, {'content': content, 'isError': failed})
     return _error(mid, -32601, f'method not found: {method}')
 
 

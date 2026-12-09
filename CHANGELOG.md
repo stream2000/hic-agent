@@ -210,7 +210,7 @@ a colleague.
   settings" opens the form with a session's question. A remote agent can run `hic query`, `hic measure` and `hic compare` on the server
   itself with `hic_run` (the server owns the process, so no shell timeout of the agent ends a long call) and read the results with the
   read-only tools, and read the code behind an analysis with `hic describe <name> --code` (`hic_describe` with `code`); its calls are recorded as a chat session. An answer returned by `hic_job` is cut at a blank line, not inside a
-  problem. A headless agent may give a shell call up to 2 hours. It listens on 127.0.0.1 and has no accounts.
+  problem. `hic_run` returns the call's result page (not the lines the steps printed on the way). A headless agent may give a shell call up to 2 hours. `hic serve` answers requests in threads, so a call that waits (`wait=50`) does not hold up the others. A remote agent takes results home: `hic_result` `page=files` and `file` read the tables a call wrote a page at a time and return its figures as images, `hic_job` `figure=N` returns a job's figure, and `/export-<session>.zip` (linked from `hic_job` and the session page) downloads the run bundle. `hic_job` reads a long answer in parts (`from`), and the MCP instructions and `docs/serve.md` say how to use the service from an agent (what to give as the question, how to wait). It listens on 127.0.0.1 and has no accounts.
 - **Figures.** A new asset class: `assets/figures/` holds figure definitions (a script over the tables of a session's
   jobs) and `assets/reports/default.yaml` says which are drawn for which analyses; `hic figure list|render` and the
   report make them after the run, so nothing the agent reads changes. Three come with it: the decay curve, the
