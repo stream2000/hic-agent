@@ -30,6 +30,7 @@ you opt in, once with --full-access or for good with `ask_full_access: true` in 
 no such access. With no usable container engine hic ask refuses before the agent starts. The session's `access` says
 which mode ran. The prompt tells the agent to write only in its session folder and never to change the input files."""
 import argparse
+import getpass
 import json
 import os
 import re
@@ -45,6 +46,7 @@ from hicrun.setup import agents as agent_setup
 from hicrun.setup import repo, say
 
 HEADLESS = ('claude', 'codex')
+PROFILE_HARNESSES = ('claude', 'codex', 'agy')     # hic serve profiles may also name agy (not chosen by auto)
 CLAUDE_TOOLS = [*agent_setup.CLAUDE_RULES, 'Bash(ls *)', 'Bash(cat *)', 'Bash(head *)', 'Bash(tail *)', 'Bash(wc *)',
                 'Bash(grep *)', 'Read', 'Glob', 'Grep', 'Write', 'Edit', 'TodoWrite',
                 'Skill(hicagent)']      # the skill has allowed-tools, so loading it asks for approval otherwise
@@ -61,12 +63,12 @@ def new_id():
 
 # ---- choosing the agent ---------------------------------------------------------------------------------------------
 
-def choose_agent(wanted='auto'):
+def choose_agent(wanted='auto', allow_agy=False):
     """The agent to run: the one named, else `agent:` of the config file, else the first logged-in of claude, codex.
     Returns the detect() entry and why it was chosen; raises SystemExit with what to do when there is none."""
     found = {a['name']: a for a in agent_setup.detect()}
     if wanted and wanted != 'auto':
-        if wanted not in HEADLESS:
+        if wanted not in HEADLESS + (('agy',) if allow_agy else ()):
             raise SystemExit(f'hic ask runs {" or ".join(HEADLESS)}; for {wanted}, ask in its own chat (`hic setup '
                              'agents` installed the skill there)')
         if wanted not in found:
@@ -175,6 +177,10 @@ def agent_command(agent, folder, work, model=None, eng=None):
                 '--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--allowedTools', *CLAUDE_TOOLS]
         note = 'acceptEdits in the session and work folders; hic\'s analysis commands and reading commands allowed'
         return argv + (['--model', model] if model else []), note
+    if agent == 'agy':
+        # experimental: the prompt is the -p argument; only the final result event is read (see Follower)
+        argv = ['agy', '--output-format', 'stream-json', '--add-dir', str(work), '--mode', 'accept-edits', '--sandbox']
+        return argv + (['--model', model] if model else []), 'accept-edits mode in a sandbox; hic calls under its own approval'
     folders = [work, config.images(), config.references()]
     argv = ['codex', 'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', str(folder),
             '-o', str(folder / 'answer.md'), '-c', 'approval_policy="never"']
@@ -239,6 +245,12 @@ class Follower:
 
     def event(self, ev):
         kind = ev.get('type')
+        if self.agent == 'agy':
+            if ev.get('event') == 'result':
+                result = ev.get('result') or {}
+                self.final = result.get('response') or self.final
+                self.usage = result.get('usage') or {}
+            return
         if self.agent == 'codex':
             item = ev.get('item') or {}
             if item.get('type') == 'command_execution':
@@ -291,24 +303,45 @@ def write_session(folder, record):
     tmp.replace(folder / 'session.json')
 
 
-def ask(question, agent='auto', data_items=(), model=None, full_access=False, out=say):
+def ask(question, agent='auto', data_items=(), model=None, full_access=False, out=say, *, session=None, profile=None,
+        via='cli'):
+    """Run one question to its end and return the session record. `session` is the id of a session hic serve queued (its
+    folder and spec exist; the run takes it over); `profile` is the {name, harness, model, env} it runs under (env is
+    handed to the agent and never recorded); `via` says where the question came from (cli, web, mcp)."""
     work = config.work().expanduser().resolve()
-    chosen, why = choose_agent(agent)
+    chosen, why = choose_agent(agent, allow_agy=profile is not None)
     eng = check_access(chosen['name'], full_access)
     work.mkdir(parents=True, exist_ok=True)
-    sid = new_id()
-    folder = work / 'sessions' / sid
-    folder.mkdir(parents=True)
+    if session:
+        sid = session
+        folder = work / 'sessions' / sid
+        prior = json.loads((folder / 'session.json').read_text())
+    else:
+        sid = new_id()
+        folder = work / 'sessions' / sid
+        folder.mkdir(parents=True)
+        prior = {}
     out(f'hic ask: {chosen["name"]} {chosen["version"]} ({why}; {chosen["logged_in"] or "login not found"})')
     out(f'  session {sid}: {folder}')
     datasets, files = resolve_data(list(data_items), sid, out=out)
     prompt = prompt_text(question, datasets, files, work, folder, own_code=chosen['name'] != 'claude')
+    fixed = (prior.get('spec') or {}).get('parameters') or []
+    if fixed:       # only a run with parameters fixed at submit says so; every other prompt is unchanged
+        prompt += ('\nFixed for this run by the person who asked (hic applies them to every call that does not give '
+                   'the parameter; do not change them): '
+                   + '; '.join(f'{p["target"]}.{p["param"]}={p["value"]}' for p in fixed) + '.\n')
     (folder / 'prompt.md').write_text(prompt)
     argv, note = agent_command(chosen['name'], folder, work, model, eng)
     argv[0] = chosen['path']
     out(f'  access: {note}')
     first = len(runlog_lines(work)) + 1
+    spec = prior.get('spec') or {
+        'question': question, 'data': list(data_items),
+        'profile': {'name': (profile or {}).get('name') or chosen['name'], 'harness': chosen['name'],
+                    'model': model or ''},
+        'assets': {'ref': 'default'}, 'parameters': [], 'submitted_by': getpass.getuser(), 'via': via}
     record = {'id': sid, 'question': question, 'agent': chosen['name'], 'agent_version': chosen['version'],
+              'mode': 'interactive', 'spec': spec, 'queued_at': prior.get('queued_at'),
               'model': model or '', 'started': now(), 'ended': None, 'status': 'running',
               'pid': os.getpid(), 'host': os.uname().nodename,
               'data': datasets + [p for _, p in files], 'answer': 'answer.md', 'transcript': 'transcript.jsonl',
@@ -318,8 +351,16 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
     # Claude Code's shell calls stop at 2 minutes unless the agent asks for more: 10 minutes lets a call or a
     # `hic wait` (9 minutes) run in the foreground
     env = {'BASH_DEFAULT_TIMEOUT_MS': '600000', 'BASH_MAX_TIMEOUT_MS': '600000', **os.environ,
+           **((profile or {}).get('env') or {}), 'HICRUN_MODE': 'interactive',
            'HICRUN_WORK': str(work), runlog.SESSION_ENV: sid, 'HICRUN_PYTHON': sys.executable,
            'PATH': f'{repo() / "bin"}{os.pathsep}{os.environ.get("PATH", "")}'}
+    version = spec.get('assets') or {}
+    if version.get('ref') not in (None, 'default') and version.get('sha'):
+        from hicrun.serve import assets as asset_versions
+        env['HICRUN_ASSETS'] = str(asset_versions.snapshot(version['sha']))
+    if fixed:
+        env['HICRUN_JOB_PARAMS'] = json.dumps([{**p, 'by': spec.get('submitted_by') or getpass.getuser(),
+                                                'at': (record.get('queued_at') or now())[:10]} for p in fixed])
     follower = Follower(chosen['name'], work, first, sid, out=out)
     out('  working (Ctrl-C stops the agent); each hic call is shown as it starts:')
     status = 'failed'
@@ -327,10 +368,13 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
     # orphan in its own session and the record said `running` for ever
     previous = {s: signal.signal(s, _interrupt) for s in (signal.SIGTERM, signal.SIGHUP)}
     with open(folder / 'transcript.jsonl', 'w') as transcript, open(folder / 'agent.stderr', 'w') as err:
+        if chosen['name'] == 'agy':
+            argv = argv + ['-p', prompt]
         proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                 text=True, start_new_session=True)
         try:
-            proc.stdin.write(prompt)
+            if chosen['name'] != 'agy':
+                proc.stdin.write(prompt)
             proc.stdin.close()
             for raw in proc.stdout:
                 transcript.write(raw)
@@ -366,6 +410,7 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
                    'usage': follower.usage, 'cost_usd': follower.cost, 'exit_code': proc.returncode,
                    'model': model or follower.model or ''})
     write_session(folder, record)
+    _report(work, sid, folder, record, out)
     out(f'  {status}: {follower.hic_calls} hic command(s); {len(record["calls"])} call(s) in {runlog.path(work)}')
     if answer.is_file() and answer.read_text().strip():
         out('\n' + answer.read_text().rstrip() + '\n')
@@ -373,6 +418,20 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
         out('  the agent gave no answer' + (':\n    ' + '\n    '.join(tail) if tail else ''))
     out(f'See it: hic ui      Export it: hic export {sid} <folder>      Session: {folder}')
     return record
+
+
+def _report(work, sid, folder, record, out):
+    """An interactive session gets its report when it ends (hicrun.report); a failure to make it is recorded, and the
+    run's result stands."""
+    from hicrun import report
+    if record.get('mode') != 'interactive':
+        return
+    try:
+        record['report'] = str(report.build(work, sid).relative_to(folder))
+    except Exception as exc:
+        record['report_error'] = f'{type(exc).__name__}: {exc}'
+        out(f'  no report: {record["report_error"]}')
+    write_session(folder, record)
 
 
 def _interrupt(signum, frame):
@@ -393,14 +452,21 @@ def _stop(proc):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='hic ask', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('question')
+    p.add_argument('question', nargs='?')
     p.add_argument('--agent', default='auto', help='auto (default), claude or codex')
+    p.add_argument('--run-session', metavar='ID', help=argparse.SUPPRESS)      # hic serve starts a queued session
     p.add_argument('--data', nargs='+', default=[], metavar='DATA',
                    help='registered dataset names, or map files (path or condition=path); files become one dataset')
     p.add_argument('--model', help='the agent\'s model (its own names)')
     p.add_argument('--full-access', action='store_true',
                    help='let Codex run with no sandbox and no approvals, which Apptainer needs (see above)')
     args = p.parse_args(argv)
+    if args.run_session:
+        from hicrun.serve import jobs
+        record = jobs.run_queued(args.run_session)
+        return {'done': 0, 'stopped': 130}.get(record['status'], 1)
+    if not args.question:
+        p.error('give the question')
     record = ask(args.question, args.agent, args.data, args.model, args.full_access)
     return {'done': 0, 'stopped': 130}.get(record['status'], 1)
 

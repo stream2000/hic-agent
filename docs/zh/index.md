@@ -12,6 +12,8 @@ source: "docs/zh/MIRRORS.tsv"
 | 中文 | 英文原文 | 内容 |
 |---|---|---|
 | [README.zh.md](README.zh.md) | `README.md` | 安装和使用 |
+| [install.zh.md](install.zh.md) | `docs/install.md` | 安装细节：要求、轻量版和完整版、卸载、从克隆的仓库用 |
+| [assets.zh.md](assets.zh.md) | `docs/assets.md` | 改库：在分支上改定义和决策树、加新分析，用同一个问题再跑一遍对比 |
 | [USAGE.zh.md](USAGE.zh.md) | `src/hicrun/USAGE.md` | agent 读的使用说明 |
 | [CONFIG.zh.md](CONFIG.zh.md) | `CONFIG.md` | 配置 |
 | [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md) | `CONTRIBUTING.md` | 怎么贡献 |

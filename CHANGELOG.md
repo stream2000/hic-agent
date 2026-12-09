@@ -201,6 +201,20 @@ a colleague.
 - **Depth as a choice the data decide.** Where the compared maps differ in depth by 2× or more, the compartment
   queries' and `compartment_strength`'s own-E1 strength marks `depth_draws=0` as `(default, the data decide)` with the
   ratio and the call to rerun at equal depth.
+- **`hic serve`.** HiCAgent as a service on the machine that holds the data: a Submit page, an MCP endpoint
+  (`hic_submit`, `hic_job`, ...) through which a remote agent submits questions, and a queue of headless agents (Claude
+  Code, Codex; Agy experimental; the model is a choice) that each run a question as a session with a work folder of its
+  own. A running session shows a light page; a finished one gives the answer, what it rests on (decisions, problems to
+  handle, open forks) and the figures worth looking at, and a standalone report (`hic report`). A job can fix
+  parameters and take another library version the laboratory lists (`serve_asset_refs`); "Run again with other
+  settings" opens the form with a session's question. It listens on 127.0.0.1 and has no accounts.
+- **Figures.** A new asset class: `assets/figures/` holds figure definitions (a script over the tables of a session's
+  jobs) and `assets/reports/default.yaml` says which are drawn for which analyses; `hic figure list|render` and the
+  report make them after the run, so nothing the agent reads changes. Three come with it: the decay curve, the
+  insulation profile, the compartment saddle.
+- **Changing the library.** `docs/assets.md`: the library is a git repository; change it on a branch, check it with its
+  tests, run the same question with the branch, compare the two result pages.
+- **Speed.** The YAML of the definitions is read with libyaml where it is installed.
 
 ### For people who write assets
 

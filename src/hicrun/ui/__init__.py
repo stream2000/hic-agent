@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from hicrun import catalog, config, data, describe
-from hicrun.ui import markdown
+from hicrun.ui import blocks, markdown
 from hicrun.ui.history import History, _gone, answer_body, answer_summary, local, read_text, trajectory, when
 
 IMAGES = {'.png', '.jpeg', '.jpg', '.webp', '.svg', '.gif'}
@@ -77,6 +77,7 @@ th{background:var(--tint);white-space:nowrap}
 td{overflow-wrap:anywhere;min-width:5ch}
 figure{margin:0;border:1px solid var(--line);border-radius:8px;padding:9px;background:var(--surface);min-width:0}
 figure img{width:100%;height:auto}
+figure.seen{margin:12px 0}figure.seen figcaption{font-size:.92em;margin-top:6px}
 figcaption{padding-top:5px;font-size:.85rem;color:var(--muted);overflow-wrap:anywhere}
 .gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:12px}
 img{max-width:100%}
@@ -100,7 +101,14 @@ form.edit input,form.edit select{font:inherit;color:var(--ink);background:var(--
   border-radius:6px;padding:5px 8px;min-width:8rem}
 form.edit button{font:inherit;font-weight:650;border:0;border-radius:6px;padding:6px 14px;background:var(--accent);
   color:var(--surface);cursor:pointer}
-form.edit button.quiet{background:var(--tint);color:var(--accent)}\n@media(max-width:570px){nav{gap:.35rem}nav a{padding-inline:.33rem}.call{grid-template-columns:minmax(0,1fr) auto}.call time{grid-column:1/-1}}
+form.edit button.quiet{background:var(--tint);color:var(--accent)}
+.chip{display:inline-block;padding:1px 8px;border-radius:5px;font-size:.8rem;font-weight:650;background:var(--tint);color:var(--accent);white-space:nowrap}
+.chip.agent{background:#efe9fb;color:#5b3fa0}
+@media(prefers-color-scheme:dark){.chip.agent{background:#35294f;color:#cdb8ff}}
+.rests{margin:.2rem 0 .8rem;padding-left:1.2rem}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin:.4rem 0 0}
+.actions a{text-decoration:none;font-weight:650;border-radius:6px;padding:6px 14px;background:var(--tint)}
+.panel details{margin:.5rem 0}\n@media(max-width:570px){nav{gap:.35rem}nav a{padding-inline:.33rem}.call{grid-template-columns:minmax(0,1fr) auto}.call time{grid-column:1/-1}}
 """
 
 
@@ -189,12 +197,16 @@ def _resolution_list(value):
 
 
 def _problem_list(calls):
+    """The problems of the calls once each, with the calls that raised them (the same problem of two calls is one
+    entry), and a failed call by its status."""
     entries = []
+    for title, numbers in blocks.merged_problems(calls):
+        links = ', '.join(f'<a href="call-{number}.html">{number}</a>' for number in numbers)
+        entries.append(f'<li>{escape(title)} · {escape(blocks.calls_text(numbers).split(" ", 1)[0])} {links}</li>')
     for call in calls:
-        if call['problems'] or call['status'] == 'failed':
-            problem = call['problems'] or call['result'] or call['status']
+        if call['status'] == 'failed':
             entries.append(f'<li><a href="call-{call["number"]}.html">{escape(call["name"])}</a>'
-                           f' · {escape(problem)}</li>')
+                           f' · {escape(call["result"] or call["status"])}</li>')
     return '<ul>' + ''.join(entries) + '</ul>' if entries else ''
 
 
@@ -224,7 +236,8 @@ def script_files(work, session=None):
 
 
 class Pages:
-    def __init__(self, history, target, transform=None, export_instructions=True, script_root=None, settings_token=None):
+    def __init__(self, history, target, transform=None, export_instructions=True, script_root=None, settings_token=None,
+                 submit=False):
         self.settings_token = settings_token      # the live server's: the Settings pages and their forms
         self.history = history
         self.work = history.work
@@ -234,6 +247,9 @@ class Pages:
         self.export_instructions = export_instructions
         self.include_catalog = export_instructions
         self.script_root = script_root
+        self.bare = False         # a standalone page (the report): no links to the other pages
+        self.submit = submit      # hic serve: the Submit page, Cancel buttons
+        self.refresh = 0          # seconds after which the page reloads itself (a session that is still going)
 
     def page(self, name, title, content, current=None):
         (self.target / name).write_text(self.html(title, content, current), encoding='utf-8')
@@ -244,14 +260,18 @@ class Pages:
             links.append(('catalog.html', 'Catalog'))
         if self.settings_token:
             links.append(('settings.html', 'Settings'))
+        if self.submit:
+            links.insert(0, ('submit', 'Submit'))
         nav = ''.join(f'<a href="{path}"' + (' aria-current="page"' if current == path else '') + f'>{label}</a>'
-                      for path, label in links)
+                      for path, label in links) if not self.bare else ''
         html = ('<!doctype html><html lang="en"><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
                 '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
                 'img-src \'self\' file:; style-src \'unsafe-inline\'; base-uri \'none\'">'
+                + (f'<meta http-equiv="refresh" content="{self.refresh}">' if self.refresh else '') +
                 f'<title>{escape(title)} · HiCAgent</title><style>{CSS}</style>'
-                '<header class="top"><nav aria-label="Main"><a class="brand" href="index.html">HiCAgent</a>'
+                '<header class="top"><nav aria-label="Main"><a class="brand"'
+                + ('' if self.bare else ' href="index.html"') + '>HiCAgent</a>'
                 f'{nav}</nav></header><main>{content}</main></html>')
         return self.transform(html)
 
@@ -395,24 +415,84 @@ class Pages:
                   f'{escape(path.relative_to(self.work).as_posix())}</a></li>' for path in scripts]
         return '<section><h2>Scripts written outside the library</h2><ul>' + ''.join(labels) + '</ul></section>' if labels else ''
 
+    def html_body(self, path):
+        """The body of an HTML file a run wrote beside its Markdown one (answer.html, RESULT.html), shown as it is:
+        where there is HTML it is used, and the Markdown is rendered only when there is none. The page's own policy
+        (no script, no outside resource) applies to it."""
+        text = read_text(path)
+        text = re.sub(r'(?is)<(script|style|iframe|object|embed)\b.*?</\1\s*>', '', text)
+        body = re.search(r'(?is)<body[^>]*>(.*)</body>', text)
+        return '<div class="prose">' + (body[1] if body else text) + '</div>'
+
+    def answer_html(self, session):
+        """The session's answer: answer.html when the run has one, else answer.md rendered."""
+        html = local(session['directory'], 'answer.html')
+        if html and html.is_file() and read_text(html).strip():
+            return self.html_body(html)
+        answer = local(session['directory'], session.get('answer') or 'answer.md')
+        return self.prose(answer, answer_body(read_text(answer)), paths=True) if read_text(answer).strip() else ''
+
+    def session_info(self, session):
+        spec = session.get('spec') or {}
+        profile = (spec.get('profile') or {}).get('name') or ' '.join(filter(None, [str(session.get('agent') or ''),
+                                                                                  str(session.get('model') or '')]))
+        assets = spec.get('assets') or {}
+        assets_text = f'assets {assets.get("ref")} {str(assets.get("sha") or "")[:7]}'.strip() if assets else ''
+        return ' · '.join(filter(None, [
+            f'submitted by {spec["submitted_by"]}' if spec.get('submitted_by') else '', profile, assets_text,
+            ', '.join(str(x) for x in (spec.get('data') or [])),
+            _date(session.get('started') or session.get('queued_at')) if (session.get('started') or session.get('queued_at')) else '',
+            _duration(session), _cost(session)]))
+
     def session(self, filename, session, calls):
         title = _session_title(session) if session else 'Calls outside a session'
         out = ['<p class="crumb"><a href="index.html">← Run history</a></p>',
                f'<h1>{escape(title)}</h1>']
         if session:
-            info = ' · '.join(filter(None, [str(session.get('agent') or ''), str(session.get('model') or ''),
-                                            _date(session.get('started')), _duration(session), _cost(session)]))
-            out.append(f'<p class="meta">{escape(info)} · {status(session.get("status") or "unknown")}</p>')
+            out.append(f'<p class="meta">{escape(self.session_info(session))} · '
+                       f'{status(session.get("status") or "unknown")}</p>')
+            actions = []
+            if (session['directory'] / 'report' / 'report.html').is_file():
+                actions.append(f'<a href="{quote(self.report_link(session))}">Report</a>')
+            if self.submit and (session.get('spec') or {}).get('question'):
+                actions.append(f'<a href="/submit?again={quote(session["id"])}">Run again with other settings</a>')
+            if self.export_instructions and session.get('status') not in ('queued', 'running'):
+                actions.append('<a href="#export">Export run</a>')
+            if actions:
+                out.append('<div class="actions">' + ''.join(actions) + '</div>')
             if session.get('error'):
                 out.append(f'<p class="status failed">{escape(str(session["error"]))}</p>')
+            if session.get('status') in ('queued', 'running'):
+                out.append('<p class="meta">This page reloads itself while the run goes on. The answer and what it rests on '
+                           'appear when it ends.</p>')
+                if self.submit:
+                    out.append(f'<form method="post" action="/cancel" class="edit"><input type="hidden" name="id" '
+                               f'value="{escape(session["id"])}"><button class="quiet" type="submit">Cancel</button></form>')
             if ambiguous := session.get('ambiguous_calls'):
                 calls_text = ', '.join(map(str, ambiguous))
                 out.append(f'<p class="warn">Calls {calls_text} have ambiguous attribution in overlapping session records.</p>')
-            answer = local(session['directory'], session.get('answer') or 'answer.md')
-            answer_text = read_text(answer)
-            if answer_text.strip():
-                out.append('<section><h2>Answer</h2><article class="panel">'
-                           + self.prose(answer, answer_body(answer_text), paths=True) + '</article></section>')
+            answer_text = read_text(local(session['directory'], session.get('answer') or 'answer.md'))
+            answer = self.answer_html(session)
+            if answer:
+                out.append('<section><h2>Answer</h2><article class="panel">' + answer + '</article></section>')
+        else:
+            answer_text = ''
+        going = bool(session) and session.get('status') in ('queued', 'running')
+        if not going:       # while it runs the page is light: what the answer rests on is read when it has ended
+            out.append(blocks.section(session, calls, lambda name: asset_page(name) if self.include_catalog else None))
+        figures = self.gallery(path for call in calls for path in self.artifacts(call) if path.suffix.lower() in IMAGES)
+        if session:
+            own_figures = sorted(p for p in session['directory'].rglob('*')
+                                 if p.suffix.lower() in IMAGES and p.is_file() and local(self.work, p)
+                                 and 'report' not in p.relative_to(session['directory']).parts)
+            figures += self.gallery(own_figures)
+        if figures:
+            out.append('<section><h2>Figures</h2>' + figures + '</section>')
+        if session:
+            from hicrun import figures
+            drawn = session['directory'] / 'report' / 'figures'
+            out.append(blocks.figures_html(figures.read_entries(drawn), lambda name: self.asset(drawn / name)))
+        if session:
             events = []
             for kind, value in trajectory(session, answer_text):
                 if kind == 'command':
@@ -420,29 +500,68 @@ class Pages:
                 else:
                     events.append('<li>' + self.prose(session['directory'] / 'transcript.jsonl', value, paths=True) + '</li>')
             if events:
-                out.append('<section><h2>Agent activity</h2><div class="panel"><ol class="trajectory">'
-                           + ''.join(events) + '</ol></div></section>')
-        export_link = '<a href="#export">Export run</a>' if self.export_instructions else ''
-        out.append('<section><div class="heading"><h2>Call timeline</h2>' + export_link + '</div>'
-                   '<div class="panel">' + self.timeline(calls) + '</div></section>')
-        figures = self.gallery(path for call in calls for path in self.artifacts(call) if path.suffix.lower() in IMAGES)
-        if session:
-            own_figures = sorted(p for p in session['directory'].rglob('*')
-                                 if p.suffix.lower() in IMAGES and p.is_file() and local(self.work, p))
-            figures += self.gallery(own_figures)
-        if figures:
-            out.append('<section><h2>Figures</h2>' + figures + '</section>')
-        problems = _problem_list(calls)
-        if problems:
-            out.append('<section><h2>Flagged problems</h2><div class="panel">' + problems + '</div></section>')
+                out.append(f'<section><details><summary>How the agent got there ({len(events)} steps)</summary>'
+                           '<div class="panel"><ol class="trajectory">' + ''.join(events) + '</ol></div></details></section>')
+        if calls:
+            out.append(f'<section><details><summary>Call timeline ({len(calls)})</summary><div class="panel">'
+                       + self.timeline(calls) + '</div></details></section>')
         out.append(self._script_links(sorted(script_files(self.work, session))))
         source = session['id'] if session else str(self.work)
-        if self.export_instructions:
+        if self.export_instructions and not going:
             out.append('<section id="export"><h2>Export run</h2><div class="panel">'
                    '<p>Run this command where HiCAgent recorded the analysis. The bundle includes results and a '
                    'recipe replay with digest checks.</p><pre><code>'
                    f'{escape(shlex.join(["hic", "export", source, "./run-bundle", "--zip"]))}</code></pre></div></section>')
+        self.refresh = 5 if session and session.get('status') in ('queued', 'running') else 0
         self.page(filename, title, ''.join(out))
+        self.refresh = 0
+
+    def report(self, session, calls, audience='internal'):
+        """The report of a finished session as one standalone page (hicrun.report): the question, the answer, what the
+        answer rests on, the pictures, and how to reproduce it. `public` leaves out what only the lab needs (the agent's
+        steps, cost, paths). The page is made from the run's records; no part of it is written by a model."""
+        public = audience == 'public'
+        title = _session_title(session)
+        spec = session.get('spec') or {}
+        assets = spec.get('assets') or {}
+        info = ' · '.join(filter(None, [
+            ', '.join(str(x) for x in (spec.get('data') or session.get('data') or []) if not str(x).startswith('/')),
+            _date(session.get('started')), '' if public else str((spec.get('profile') or {}).get('name') or ''),
+            f'assets {assets.get("ref")} {str(assets.get("sha") or "")[:7]}'.strip() if assets else '']))
+        out = [f'<h1>{escape(title)}</h1>', f'<p class="meta">{escape(info)}</p>']
+        answer = self.answer_html(session)
+        if answer:
+            out.append('<section><h2>Answer</h2><article class="panel">' + answer + '</article></section>')
+        out.append(blocks.section(session, calls, None, link=False))
+        roots = [call['path'].parent for call in calls if call.get('path')]
+        images = [p for call in calls for p in self.artifacts(call) if p.suffix.lower() in IMAGES
+                  and (not public or any(p.is_relative_to(root) for root in roots))]
+        if images:
+            out.append('<section><h2>Figures</h2>' + self.gallery(images[:24])
+                       + (f'<p class="meta">{len(images) - 24} more in the run folder.</p>' if len(images) > 24 else '')
+                       + '</section>')
+        from hicrun import figures
+        entries = figures.render_session(self.history, calls, self.work, self.target / 'figures')
+        out.append(blocks.figures_html(entries, lambda name: f'figures/{quote(name)}'))
+        reproduce = [f'<p>Question, data, assets version and every parameter are recorded with the run; '
+                     f'<code>{escape(shlex.join(["hic", "export", session["id"], "./run-bundle", "--zip"]))}</code> '
+                     'bundles the results with a checked replay.</p>']
+        if assets:
+            reproduce.append(f'<p class="meta">Assets {escape(str(assets.get("ref")))} '
+                             f'{escape(str(assets.get("sha") or ""))}</p>')
+        out.append('<section><details><summary>Reproduce</summary><div class="panel">' + ''.join(reproduce)
+                   + '</div></details></section>')
+        self.bare = True
+        self.page('report.html', title, ''.join(out))
+
+    def report_link(self, session):
+        """Where a session's report is served from: its folder is copied beside the pages when they are built (its
+        pictures are relative to it)."""
+        name = 'report-' + re.sub(r'[^\w.-]', '_', session['id'])
+        destination = self.target / name
+        if not destination.exists():
+            shutil.copytree(session['directory'] / 'report', destination)
+        return f'{name}/report.html'
 
     def call(self, call, parent, conclusion=''):
         title = call['name']
@@ -455,6 +574,13 @@ class Pages:
                f'<p class="meta">{escape(subtitle)}</p>']
         intro, sections = _sections(read_text(path))
         lead = {heading: block for heading, block in sections if heading in {'Problems', 'Result'}}
+        rendered = local(self.work, path.with_name('RESULT.html')) if path else None
+        if rendered and rendered.is_file() and read_text(rendered).strip():
+            # the run wrote its result as HTML too: that page is used as it is, the Markdown is not rendered again
+            out.append('<article class="panel">' + self.html_body(rendered) + '</article>')
+            lead = {}
+            sections = []
+            intro = ''
         if problems := lead.get('Problems'):
             findings, guidance = _problem_guidance(problems.partition('\n')[2])
             out.append('<article class="panel"><h2>Problems</h2>' + self.prose(path, findings, paths=True))
@@ -555,11 +681,11 @@ def asset_page(name):
 
 
 def build(history, target, sessions=None, calls=None, datasets=None, *, transform=None, export_instructions=True,
-          catalog_groups=None, settings_token=None):
+          catalog_groups=None, settings_token=None, submit=False):
     """Render a complete history or an exported subset into an existing empty directory. With `settings_token` (the
     live server's), the Settings pages too (ui.settings_page), whose forms carry the token."""
     script_root = sessions[0]['directory'] if calls is not None and sessions and len(sessions) == 1 else None
-    pages = Pages(history, Path(target), transform, export_instructions, script_root, settings_token)
+    pages = Pages(history, Path(target), transform, export_instructions, script_root, settings_token, submit)
     if settings_token:
         from hicrun.ui import settings_page
         settings_page.build(pages, settings_token)
@@ -611,22 +737,48 @@ def _local_request(headers):
     return host in LOCAL and (origin is None or urlsplit(origin).hostname in LOCAL)
 
 
-def serve(work, port, artifact_root=None):
+def serve(work, port, artifact_root=None, *, serving=False, bind='127.0.0.1', auth=None):
     """Serve the pages on 127.0.0.1, rebuilt when the run records, the registrations or the settings change. The
     Settings forms post to /settings: a change needs the token of the pages this server built, a request that names
-    this machine and a reason; it goes through hicrun.settings.change, as `hic settings set` does."""
+    this machine and a reason; it goes through hicrun.settings.change, as `hic settings set` does. With `serving`
+    (hic serve) the Submit page, the cancel route and the MCP endpoint are added (hicrun.serve.web); `bind` is the
+    address (127.0.0.1 unless the lab opens it), `auth` an optional "user:password" for HTTP basic authentication."""
+    import base64
     from hicrun import settings
     from hicrun.ui import settings_page
     work = Path(work).resolve()
     token = secrets.token_urlsafe(24)
+    local_only = bind in LOCAL
     with tempfile.TemporaryDirectory(prefix='hic-ui-') as temporary:
         directory = Path(temporary)
         current = None
         signature = None
+        app = None
+        if serving:
+            from hicrun.serve import web
+            app = web.App(lambda: Pages(History(work, artifact_root), directory, settings_token=token, submit=True),
+                          local_only)
+
+        def authorised(handler):
+            if not auth:
+                return True
+            given = handler.headers.get('Authorization', '')
+            expected = 'Basic ' + base64.b64encode(auth.encode()).decode()
+            if secrets.compare_digest(given, expected):
+                return True
+            handler.send_response(401)
+            handler.send_header('WWW-Authenticate', 'Basic realm="HiCAgent"')
+            handler.send_header('Content-Length', '0')
+            handler.end_headers()
+            return False
 
         class Handler(SimpleHTTPRequestHandler):
             def do_GET(self):
                 nonlocal current, signature
+                if not authorised(self):
+                    return
+                if app and _local_ok(self) and app.get(self):
+                    return
                 records = [work / name for name in ('RUNLOG.md', 'ledger.jsonl', '.problems.json')]
                 for name in ('session.json', 'transcript.jsonl', 'answer.md'):
                     records.extend((work / 'sessions').glob(f'*/{name}'))
@@ -643,7 +795,7 @@ def serve(work, port, artifact_root=None):
                 if signature != new_signature:
                     updated = directory / ('b' if current == directory / 'a' else 'a')
                     updated.mkdir(exist_ok=True)
-                    build(History(work, artifact_root), updated, settings_token=token)
+                    build(History(work, artifact_root), updated, settings_token=token, submit=serving)
                     if current:
                         shutil.rmtree(current)
                     current = updated
@@ -652,6 +804,13 @@ def serve(work, port, artifact_root=None):
                 super().do_GET()
 
             def do_POST(self):
+                if not authorised(self):
+                    return
+                if app and urlsplit(self.path).path in ('/submit', '/cancel', '/mcp'):
+                    if not _local_ok(self):
+                        return self.send_error(403, 'this address is not allowed to post here')
+                    if app.post(self):
+                        return
                 if urlsplit(self.path).path != '/settings':
                     return self.send_error(404)
                 if not _local_request(self.headers):
@@ -693,10 +852,13 @@ def serve(work, port, artifact_root=None):
                 self.send_error(404)
                 return None
 
+        def _local_ok(handler):
+            return not local_only or _local_request(handler.headers)
+
         server = None
         for candidate in range(port, min(port + PORT_TRIES, 65536)) if port else [0]:
             try:
-                server = HTTPServer(('127.0.0.1', candidate), Handler)
+                server = HTTPServer((bind, candidate), Handler)
                 break
             except OSError as exc:
                 if exc.errno != errno.EADDRINUSE:
@@ -708,7 +870,15 @@ def serve(work, port, artifact_root=None):
                 print(f'Port {port} is in use (another program, or another hic ui): using {server.server_port}',
                       flush=True)
             port = server.server_port
-            print(f'HiCAgent history at http://127.0.0.1:{port}/ (settings: /settings.html)', flush=True)
+            if serving:
+                from hicrun.serve import mcp_http
+                mcp_http.PORT['value'] = port
+            print(f'HiCAgent {"server" if serving else "history"} at http://{bind}:{port}/ (settings: /settings.html'
+                  + (', submit: /submit, MCP: /mcp' if serving else '') + ')', flush=True)
+            if not local_only:
+                print(f'Listening on {bind}, not only on this machine: ' + (
+                    'basic authentication is on.' if auth else 'there is no password; reach it only from a network you trust '
+                    '(or leave --bind at 127.0.0.1 and use ssh -L).'), flush=True)
             if os.environ.get('SSH_CONNECTION'):
                 addresses = os.environ['SSH_CONNECTION'].split()
                 host = addresses[2] if len(addresses) >= 3 else 'your-server'

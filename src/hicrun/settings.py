@@ -62,6 +62,12 @@ RUNTIME = (
             'then Codex).', choices=('', 'claude', 'codex')),
     Runtime('ask_full_access', 'bool', False, 'Let hic ask run Codex with full access on an Apptainer host.'),
     Runtime('ui_port', 'int', 8765, 'Local port of hic ui (127.0.0.1 only).', 'HICRUN_UI_PORT'),
+    Runtime('serve_max_jobs', 'int', 2, 'Questions hic serve runs at the same time; the others wait in the queue.',
+            'HICRUN_SERVE_MAX_JOBS'),
+    Runtime('serve_asset_refs', 'text', '', 'Refs of the assets repository hic serve offers on its Submit page besides the '
+            'version it runs with (comma separated, e.g. main,bench).'),
+    Runtime('serve_public_url', 'text', '', 'The address people use to reach hic serve, put in the links its MCP tools '
+            'return (empty: http://127.0.0.1:<port>, through an ssh -L forward).'),
     Runtime('history_lines', 'int', 20, 'Sessions and calls hic history prints by default (0 = all).'),
     Runtime('wait_max', 'duration', '9m', 'How long hic wait waits by default before it returns (the call goes on); '
             "under the 10-minute ceiling of an agent's shell call.", 'HICRUN_WAIT_MAX'),
@@ -353,11 +359,32 @@ def parameter_value(name, param, raw):
     return value
 
 
+JOB_REASON = 'fixed for this run at submit'
+
+
+def job_params():
+    """[{target, param, value, by, at}]: the parameters fixed for this run (hic serve: HICRUN_JOB_PARAMS, JSON, set
+    for the agent's process). They are read as laboratory defaults of this run, with the reason JOB_REASON, so a
+    call, its Choices, the ledger and an export treat them exactly as a laboratory default. Empty when none."""
+    raw = os.environ.get('HICRUN_JOB_PARAMS', '').strip()
+    if not raw:
+        return []
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return []
+    return [i for i in items if isinstance(i, dict) and {'target', 'param', 'value'} <= set(i)]
+
+
 def lab_defaults(record):
     """{param: {value, by, at, reason}}: the laboratory defaults of this measure or query that apply now (catalog.
-    resolve_params and api._query read them for every call)."""
+    resolve_params and api._query read them for every call), and the parameters fixed for this run, which win."""
     name = record.get('name')
     mine = {k.split('.', 1)[1]: v for k, v in stored('parameter').items() if k.split('.', 1)[0] == name}
+    for item in job_params():
+        if item['target'] == name:
+            mine[item['param']] = {'value': item['value'], 'by': item.get('by') or 'this run',
+                                   'at': item.get('at') or '', 'reason': JOB_REASON}
     if not mine or name in PREPARED:
         return {}
     return {param: v for param, v in mine.items() if not _not_applied(name, param, record, v['value'])}

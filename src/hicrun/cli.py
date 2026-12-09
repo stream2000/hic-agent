@@ -41,7 +41,12 @@ Settings and agents (each takes --help):
                                               runtime settings (prefer_light_images: the light or full edition) and
                                               laboratory defaults of convention parameters, with
                                               where each value comes from and who changed it (also on hic ui)
-  hic mcp [--print-config]                    a read-only MCP server over stdio (catalog, data, history, settings)"""
+  hic mcp [--print-config]                    a read-only MCP server over stdio (catalog, data, history, settings)
+  hic serve [--bind ADDR] [--auth USER:PASSWORD]   HiCAgent as a service: a Submit page, a queue of headless agents,
+                                              an MCP endpoint, the history pages (for the machine with the data)
+  hic report <session> [--public]             the report of a finished session as one page (hic serve and hic ask
+                                              make it when a session ends)
+  hic figure list | render <name> <job folder>...   the figures a report draws from the tables of a session's jobs"""
 import argparse
 import json
 import sys
@@ -179,9 +184,12 @@ def _main(argv):
     if argv[0] == 'methods':
         from hicrun import methods
         return methods.main(argv[1:])
-    if argv[0] in ('settings', 'mcp'):          # hicrun.settings, hicrun.mcp: their own arguments
+    if argv[0] in ('settings', 'mcp', 'report', 'serve'):    # their own arguments
         import importlib
         return importlib.import_module(f'hicrun.{argv[0]}').main(argv[1:])
+    if argv[0] == 'figure':
+        from hicrun import figures
+        return figures.main(argv[1:])
     if argv[0] in ('history', 'ledger'):
         import signal      # a listing read through `| head` ends quietly
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)

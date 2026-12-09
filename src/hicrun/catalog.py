@@ -12,6 +12,7 @@ from hicrun import config
 from hicrun.result import MeasureError, check_record
 
 WORD = re.compile(r'\w+')
+YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)      # libyaml's loader: the same language, about ten times faster
 
 
 def _load(kind):
@@ -21,7 +22,7 @@ def _load(kind):
                                 "config's assets: names the folder that holds measures/, queries/, recipes/ and images.yaml)")
     out = {}
     for path in sorted(root.glob('*.yaml')):
-        record = yaml.safe_load(path.read_text())
+        record = yaml.load(path.read_text(), Loader=YAML_LOADER)
         record['_path'] = str(path)
         if kind == 'measures':
             check_record(record)      # readings, problems, decision, auto: a malformed field is refused by name

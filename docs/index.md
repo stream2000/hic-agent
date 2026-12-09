@@ -25,6 +25,10 @@ log, `<work>/RUNLOG.md`, lists the calls, one line each.
 Every job is recorded in the ledger (`src/hicrun/ledger.py`): the analysis script and image digests, inputs,
 parameters and output digests. What an agent reads first is `src/hicrun/USAGE.md`.
 
+## Install
+
+One line, requirements, the light and full editions, uninstall and building from a clone: [install](install.md).
+
 ## Analyses
 
 How the library designs its analyses (one meaning per name, settings owned by the analysis, parameters with sources,
@@ -46,3 +50,7 @@ run trajectories are published: [evaluation](evaluation.md).
 
 Chinese versions of the main documents are in [zh/](zh/index.md). The English is canonical; each mirror names the
 source blob it follows, and `scripts/docs/zh_status.py` lists the stale ones.
+
+## Changing the library
+
+A definition that does not fit your data, a decision tree to change, a new analysis: [changing the library](assets.md).

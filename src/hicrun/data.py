@@ -193,10 +193,15 @@ class Sample:
         return out
 
 
+# a registration is a large YAML file and the pages read every one on each rebuild: libyaml's loader reads the same
+# language about ten times faster
+YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+
+
 class Dataset:
     def __init__(self, name, path):
         self.name, self.path = name, Path(path)
-        self.record = yaml.safe_load(self.path.read_text())
+        self.record = yaml.load(self.path.read_text(), Loader=YAML_LOADER)
         self.assembly = self.record.get('assembly')
         self._samples = {name: Sample(name, rec, self) for name, rec in (self.record.get('samples') or {}).items()}
 

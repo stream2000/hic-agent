@@ -149,7 +149,7 @@ def _call_paths(work, calls):
 
 def last_activity(session):
     """When a session last did something: its start, or a later follow-up asked or answered in a chat session."""
-    moments = [when(session.get('started'))]
+    moments = [when(session.get('started')), when(session.get('queued_at'))]
     for turn in session.get('turns') or []:
         moments += [when(turn.get('asked')), when(turn.get('answered'))]
     moments = [moment for moment in moments if moment]

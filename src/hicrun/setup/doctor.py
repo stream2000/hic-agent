@@ -12,6 +12,7 @@ sent over the network. After the lines, every setting with its value and the sou
 environment, the settings database, the config file, the default)."""
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -107,6 +108,11 @@ def check_engine():
     if info['name'] == 'docker' and docker_store(info['path']) == 'containerd':
         # hic finds an image loaded there by the ID the load gave it (fetch: .<name>.oci-loaded.json)
         text += '; containerd image store (handled: nothing to change)'
+    if info['name'] == 'docker' and 'colima' in run_text([info['path'], 'context', 'show'], timeout=20).lower():
+        text += '; Colima'
+        if platform.system() == 'Darwin' and platform.machine() in ('arm64', 'aarch64'):
+            # the registered images are linux/amd64: on Apple silicon they run under emulation unless Rosetta is on
+            text += ' (images are linux/amd64; if runs are slow: colima stop && colima start --vm-type vz --vz-rosetta)'
     return 'ok', 'Engine', text, ''
 
 

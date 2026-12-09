@@ -178,8 +178,10 @@ def _version():
     return version().split(' ')[1] if ' ' in version() else '0'
 
 
-def handle(message):
-    """The response to one JSON-RPC message (None for a notification)."""
+def handle(message, backend=None):
+    """The response to one JSON-RPC message (None for a notification). `backend` (hic serve over HTTP) adds its own
+    tools: `backend.TOOLS` (definitions) and `backend.call(name, arguments) -> (text, is_error)`; the stdio server has
+    none and stays read-only."""
     if not isinstance(message, dict) or message.get('jsonrpc') != '2.0' or 'method' not in message:
         return _error(message.get('id') if isinstance(message, dict) else None, -32600, 'invalid request')
     method, mid, params = message['method'], message.get('id'), message.get('params') or {}
@@ -189,20 +191,26 @@ def handle(message):
         asked = params.get('protocolVersion')
         return _ok(mid, {'protocolVersion': asked if asked in SUPPORTED else SUPPORTED[0],
                          'capabilities': {'tools': {'listChanged': False}},
-                         'serverInfo': {'name': NAME, 'title': 'HiCAgent (read only)', 'version': _version()},
-                         'instructions': 'Read-only tools of the hic command: find an analysis (hic_list, '
-                                         'hic_describe), see the data (hic_datasets, hic_samples), the run history '
-                                         'and result pages (hic_history, hic_result, hic_problems, hic_methods) and '
-                                         'the settings. Running an analysis is done with the hic command line.'})
+                         'serverInfo': {'name': NAME, 'title': 'HiCAgent' if backend else 'HiCAgent (read only)',
+                                        'version': _version()},
+                         'instructions': backend.INSTRUCTIONS if backend else
+                         'Read-only tools of the hic command: find an analysis (hic_list, '
+                         'hic_describe), see the data (hic_datasets, hic_samples), the run history '
+                         'and result pages (hic_history, hic_result, hic_problems, hic_methods) and '
+                         'the settings. Running an analysis is done with the hic command line.'})
     if method == 'ping':
         return _ok(mid, {})
+    extra = list(backend.TOOLS) if backend else []
     if method == 'tools/list':
-        return _ok(mid, {'tools': TOOLS})
+        return _ok(mid, {'tools': TOOLS + extra})
     if method == 'tools/call':
         name = params.get('name')
-        if name not in {t['name'] for t in TOOLS}:
+        if name not in {t['name'] for t in TOOLS + extra}:
             return _error(mid, -32602, f'unknown tool {name!r}')
-        text, failed = call_tool(name, params.get('arguments') or {})
+        if backend and name in {t['name'] for t in extra}:
+            text, failed = backend.call(name, params.get('arguments') or {})
+        else:
+            text, failed = call_tool(name, params.get('arguments') or {})
         return _ok(mid, {'content': [{'type': 'text', 'text': text}], 'isError': failed})
     return _error(mid, -32601, f'method not found: {method}')
 

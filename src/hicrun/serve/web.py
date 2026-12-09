@@ -1,0 +1,167 @@
+"""The pages and the JSON of `hic serve` beyond the history pages of `hic ui`: the Submit page and its POST, a cancel
+POST, the list of jobs as JSON, and the MCP endpoint (hicrun.serve.mcp_http).
+
+Everything is on 127.0.0.1 unless `hic serve --bind` says otherwise, reached from a laptop with `ssh -L`; there is no
+account system (an optional `--auth user:password` asks for HTTP basic authentication)."""
+import json
+from html import escape
+from urllib.parse import parse_qs, quote, urlsplit
+
+from hicrun import data
+from hicrun.serve import assets as asset_versions
+from hicrun.serve import jobs, profiles
+
+MAX_FORM = 65536
+
+
+def _datasets():
+    out = []
+    for name in data.datasets():
+        try:
+            import hicrun as hic
+            ds = hic.dataset(name)
+            rows = ds.table()
+            conditions = list(dict.fromkeys(str(r.get('condition')) for r in rows if r.get('condition')))
+            detail = f'{len(rows)} sample{"" if len(rows) == 1 else "s"}' + (
+                f' · {", ".join(conditions)}' if conditions else '')
+        except Exception:               # a registration that does not load is still listed
+            detail = ''
+        out.append((name, detail))
+    return out
+
+
+def form_from(session_id):
+    """The Submit form filled in from an earlier session's spec, for `Run again with other settings`: the question, the
+    data, the agent, the asset version and the fixed parameters it ran with; {} when there is no such session."""
+    record = jobs.read_record(session_id)
+    spec = (record or {}).get('spec') or {}
+    if not spec:
+        return {}
+    names = {n for n, _ in _datasets()}
+    items = [str(i) for i in spec.get('data') or []]
+    return {'question': spec.get('question', ''), 'data': next((i for i in items if i in names), ''),
+            'files': ' '.join(i for i in items if i not in names), 'profile': (spec.get('profile') or {}).get('name', ''),
+            'assets': (spec.get('assets') or {}).get('ref') or '',
+            'parameters': '\n'.join(f'{x["target"]}.{x["param"]}={x["value"]}' for x in spec.get('parameters') or [])}
+
+
+def submit_page(pages, notice='', form=None):
+    """The Submit form and the jobs beside it, as a page of `pages` (its header, its style)."""
+    form = form or {}
+    options = ''.join(f'<option value="{escape(n)}"' + (' selected' if form.get('data') == n else '') + f'>{escape(n)}'
+                      + (f' — {escape(d)}' if d else '') + '</option>' for n, d in _datasets())
+    try:
+        found = profiles.load()
+    except ValueError as exc:
+        found, notice = [], notice or str(exc)
+    agents = ''.join(f'<option value="{escape(p["name"])}"' + (' selected' if form.get('profile') == p['name'] else '')
+                     + f'>{escape(p["name"])}' + (f' — {escape(p["note"])}' if p['note'] else '') + '</option>'
+                     for p in found)
+    rows = []
+    for job in jobs.listing(8):
+        css = {'done': '', 'failed': ' failed', 'stopped': ' failed'}.get(job['status'], ' warn')
+        question = job['question'] if len(job['question']) <= 70 else job['question'][:67] + '…'
+        rows.append(f'<div class="job"><p><span class="status{css}">{escape(job["status"])}</span></p>'
+                    f'<p><a href="session-{quote(job["id"])}.html">{escape(question)}</a></p>'
+                    f'<p class="meta">{escape(job["profile"])}{" · " + escape(job["by"]) if job["by"] else ""}</p></div>')
+    side = ''.join(rows) or '<p class="meta">No questions yet.</p>'
+    offered = asset_versions.refs()
+    versions = '<option value="">the version this server runs</option>' + ''.join(
+        f'<option value="{escape(v["ref"])}"' + (' selected' if form.get('assets') == v['ref'] else '') +
+        f'>{escape(v["ref"])} · {v["sha"][:7]} · {escape(v["date"])}</option>' for v in offered)
+    # Advanced is folded and empty by default: nothing is fixed unless a person writes it here
+    advanced = ('<details' + (' open' if form.get('parameters') or form.get('assets') else '') + '><summary>Advanced: asset '
+                'version, fixed parameters</summary>'
+                + (f'<label>Asset version<select name="assets">{versions}</select></label>' if offered else '')
+                + '<label>Parameters to fix for this run<textarea name="parameters" rows="3" placeholder="boundary_comparison.window=200000">'
+                + escape(form.get('parameters', '')) + '</textarea></label>'
+                '<p class="meta">One per line, <code>measure-or-query.parameter=value</code>; only parameters a laboratory may '
+                'set (<a href="settings-parameters.html">the list, with what each decision does</a>). Left empty, every '
+                'parameter keeps its definition\'s default and nothing is added to what the agent sees.</p></details>')
+    notice_html = f'<p class="status failed">{escape(notice)}</p>' if notice else ''
+    content = f'''<div class="submit"><div><h1>Ask a question about your Hi-C data</h1>
+<p class="meta">A headless agent on this server answers it with HiCAgent's verified analyses. The choices below are
+recorded with the run.</p>{notice_html}
+<form method="post" action="/submit" class="panel submit-form">
+<label>Question<textarea name="question" required rows="5">{escape(form.get("question", ""))}</textarea></label>
+<label>Data<select name="data"><option value="">(none: the agent lists the registered datasets)</option>{options}</select></label>
+<label>Or files on this server<input name="files" placeholder="path/to/a.mcool or condition=path/to/b.mcool, separated by spaces" value="{escape(form.get("files", ""))}"></label>
+<label>Agent<select name="profile">{agents}</select></label>
+<p class="meta">The data stay on this server whichever agent is chosen.</p>{advanced}
+<button type="submit">Submit</button> <span class="meta">opens the run's page; it refreshes while the run goes on</span>
+</form></div>
+<aside><h2>Questions</h2><div class="panel">{side}</div></aside></div>'''
+    css = """<style>.submit{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:28px;align-items:start}
+@media(max-width:900px){.submit{grid-template-columns:1fr}}
+.submit-form label{display:grid;gap:4px;font-size:.88rem;color:var(--muted);margin-bottom:14px}
+.submit-form input,.submit-form select,.submit-form textarea{font:inherit;color:var(--ink);background:var(--bg);
+border:1px solid var(--line);border-radius:7px;padding:8px 10px;width:100%}
+.submit-form button{font:inherit;font-weight:650;border:0;border-radius:7px;padding:8px 20px;background:var(--accent);
+color:var(--surface);cursor:pointer}.job{border-top:1px solid var(--line);padding:8px 0}.job:first-child{border-top:0}
+.job p{margin:.1rem 0}</style>"""
+    return pages.html('Submit', css + content, 'submit')
+
+
+class App:
+    """What `hic serve` adds to the history server: routes the handler asks before it serves a page."""
+
+    def __init__(self, pages_factory, local_only):
+        self.pages = pages_factory          # () -> a Pages for a dynamic page
+        self.local_only = local_only
+
+    def _send(self, handler, code, body, ctype='text/html; charset=utf-8', headers=()):
+        raw = body.encode() if isinstance(body, str) else body
+        handler.send_response(code)
+        handler.send_header('Content-Type', ctype)
+        handler.send_header('Content-Length', str(len(raw)))
+        for key, value in headers:
+            handler.send_header(key, value)
+        handler.end_headers()
+        handler.wfile.write(raw)
+
+    def get(self, handler):
+        path = urlsplit(handler.path).path
+        if path == '/submit':
+            again = parse_qs(urlsplit(handler.path).query).get('again', [''])[-1]
+            self._send(handler, 200, submit_page(self.pages(), form=form_from(again) if again else None))
+            return True
+        if path == '/api/jobs':
+            self._send(handler, 200, json.dumps(jobs.listing(), indent=1), 'application/json')
+            return True
+        return False
+
+    def post(self, handler):
+        path = urlsplit(handler.path).path
+        if path not in ('/submit', '/cancel', '/mcp'):
+            return False
+        length = int(handler.headers.get('Content-Length') or 0)
+        if length > MAX_FORM * 16:
+            handler.send_error(413)
+            return True
+        body = handler.rfile.read(length).decode('utf-8', 'replace')
+        if path == '/mcp':
+            from hicrun.serve import mcp_http
+            reply = mcp_http.handle_body(body, 'mcp')
+            if reply is None:
+                self._send(handler, 202, '')
+            else:
+                self._send(handler, 200, json.dumps(reply, ensure_ascii=False), 'application/json')
+            return True
+        form = {k: v[-1] for k, v in parse_qs(body, keep_blank_values=True).items()}
+        if path == '/cancel':
+            try:
+                jobs.cancel(form.get('id', ''))
+            except ValueError as exc:
+                self._send(handler, 400, str(exc), 'text/plain; charset=utf-8')
+                return True
+            self._send(handler, 303, '', headers=[('Location', f'/session-{quote(form.get("id", ""))}.html')])
+            return True
+        items = [form.get('data', '')] + form.get('files', '').split()
+        try:
+            sid = jobs.submit(form.get('question', ''), items, form.get('profile') or None, via='web',
+                              assets=form.get('assets') or None, parameters=form.get('parameters', ''))
+        except ValueError as exc:
+            self._send(handler, 400, submit_page(self.pages(), str(exc), form))
+            return True
+        self._send(handler, 303, '', headers=[('Location', f'/session-{quote(sid)}.html')])
+        return True
