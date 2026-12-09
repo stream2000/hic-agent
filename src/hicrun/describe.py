@@ -1,7 +1,7 @@
 """describe(name): the page of a verified query or a measure, from its YAML. Plain text, written for the reader."""
 import textwrap
 
-from hicrun import catalog
+from hicrun import catalog, config
 from hicrun.catalog import param_entry  # noqa: F401  (describe prints it; tests and checks import it here)
 from hicrun.result import reading_base, neutral_of, reading_name
 
@@ -244,6 +244,34 @@ def section_reading_lines(record):
 PAGES_BUDGET = 24000
 
 
+CODE_LIMIT = PAGES_BUDGET        # the length of a definition page: a part reaches an agent whole, not cut in the middle by its shell
+
+
+def code_text(name, from_line=1):
+    """The code behind a measure (its recipe) or a query (its script), numbered, from line `from_line`, at most CODE_LIMIT
+    characters; says how to go on when the file is longer. For an agent that cannot open the file by the path of
+    `describe --detail`; a method note has no code."""
+    found = catalog.get(str(name or ''))
+    if not found or found[0] == 'method':
+        raise ValueError(f'{name!r} is not a measure or a query with code (hic list names them)')
+    kind, record = found
+    path = (catalog.recipe_path(record) if kind == 'measure' else catalog.query_code(record)).resolve()
+    root = config.assets().resolve()
+    if root not in path.parents or not path.is_file():
+        raise ValueError(f'{name}: its code is not in the asset set')
+    lines = path.read_text(errors='replace').splitlines()
+    start = max(int(from_line), 1)
+    out, size, n = [], 0, start
+    while n <= len(lines) and size + len(lines[n - 1]) + 8 <= CODE_LIMIT:
+        out.append(f'{n:>5}  {lines[n - 1]}')
+        size += len(lines[n - 1]) + 8
+        n += 1
+    head = f'{path.relative_to(root)}: lines {start}-{n - 1} of {len(lines)}'
+    if n <= len(lines):
+        head += f'; the rest: hic describe {name} --code --from-line {n}'
+    return head + '\n\n' + '\n'.join(out)
+
+
 def describe(*names, detail=False):
     """An asset in two parts. By default, for deciding which assets to use: what tells the candidates apart
     (catalog.brief_text: what each answers and what not, a query's steps; a method note's report). detail=True, for
@@ -359,7 +387,8 @@ def _describe(name, seen=None):
     if cost:
         lines += ['Cost: ' + ('; '.join(f'{k} {v}' for k, v in cost.items()) if isinstance(cost, dict) else str(cost)), '']
     lines.append(f'Definition: {r["_path"]}' + (f'; code: {catalog.recipe_path(r)}' if kind == 'measure' else
-                                                f'; code: {catalog.query_code(r)}'))
+                                                f'; code: {catalog.query_code(r)}')
+                 + f' (hic describe {name} --code prints it)')
     return '\n'.join(lines)
 
 

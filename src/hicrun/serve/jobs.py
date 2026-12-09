@@ -187,7 +187,7 @@ def status(sid):
     record = _read(folder)
     if record is None:
         raise ValueError(f'no session {sid!r}')
-    if record.get('status') == 'running' and not _alive(record):
+    if record.get('status') == 'running' and record.get('mode') != 'chat' and not _alive(record):
         record = {**record, 'status': 'failed', 'error': record.get('error') or 'its process ended without recording an end'}
     mine = [row for row in runlog.calls_of() if row.get('session_id') == sid]
     record['calls_so_far'] = [{'number': c['call'], 'name': c['name'], 'status': c['status']} for c in mine]

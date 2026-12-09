@@ -875,6 +875,9 @@ def serve(work, port, artifact_root=None, *, serving=False, bind='127.0.0.1', au
                 mcp_http.PORT['value'] = port
             print(f'HiCAgent {"server" if serving else "history"} at http://{bind}:{port}/ (settings: /settings.html'
                   + (', submit: /submit, MCP: /mcp' if serving else '') + ')', flush=True)
+            if serving:
+                print(f'To register the MCP endpoint (http://{"127.0.0.1" if bind in ("0.0.0.0", "::") else bind}:{port}/mcp): '
+                      f'hic serve --print-mcp-config --port {port}', flush=True)
             if not local_only:
                 print(f'Listening on {bind}, not only on this machine: ' + (
                     'basic authentication is on.' if auth else 'there is no password; reach it only from a network you trust '

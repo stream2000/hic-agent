@@ -1,4 +1,6 @@
-"""The MCP endpoint of `hic serve` (POST /mcp, JSON in and out): the read-only tools of `hic mcp` and five more:
+"""The MCP endpoint of `hic serve` (POST /mcp, JSON in and out): the read-only tools of `hic mcp` and six more:
+
+  hic_run        run hic query, measure or compare on the server as an agent with a shell would (hicrun.serve.remote)
 
   hic_profiles   the agent profiles, the registered datasets
   hic_submit     put a question in the queue; returns the job id
@@ -7,16 +9,15 @@
   hic_jobs       the latest jobs
   hic_cancel     stop a job
 
-The analysis itself is always run by the headless agent on the server; no tool here runs a measure. Nothing says how
-long a job will take. A remote agent that submitted a job waits with hic_job(wait=50), not with a loop of its own."""
+A question put to hic_submit is answered by the headless agent on the server; with hic_run the remote agent answers it
+itself. Nothing says how long a job will take. A remote agent that submitted a job waits with hic_job(wait=50), not with a loop of its own."""
 import json
 import time
 
 from hicrun import config, data, mcp, settings
-from hicrun.serve import jobs, profiles
+from hicrun.serve import jobs, profiles, remote
 
 PORT = {'value': 8765}
-ANSWER_LIMIT = 3000
 _STR = {'type': 'string'}
 
 TOOLS = [
@@ -36,6 +37,22 @@ TOOLS = [
          'parameters': {'type': 'array', 'items': _STR, 'description': 'parameters to fix for this run, each '
                         '"<measure or query>.<parameter>=<value>"; leave out to keep every definition default'}},
          'required': ['question']}},
+    {'name': 'hic_run', 'title': 'run hic on the server',
+     'description': 'Run hic query, measure or compare on the server, as an agent with a shell would, and get what it '
+                    'printed (the first screen: choices, readings, the result file). A call opens a session '
+                    "(give question, the user's words, to name it) and returns its id; give that session with the next "
+                    'calls to keep them together. A call that is '
+                    'still running says so: ask again with session and run (wait=50). When you have answered the user, record the '
+                    'answer with session and answer: the session page shows it beside the calls, with its report. Read a whole result with '
+                    'hic_result, the problems with hic_problems; find and read analyses with hic_list and hic_describe.',
+     'inputSchema': {'type': 'object', 'properties': {
+         'argv': {'type': 'array', 'items': _STR, 'description': 'the arguments after hic, e.g. ["query", "<name>", "--data", "<dataset>"]; '
+                  'hic describe <name> --detail gives the call'},
+         'question': {**_STR, 'description': "the user's question, word for word, to name the session a call without session opens; optional"},
+         'session': {**_STR, 'description': 'the session id the first call returned'},
+         'answer': {**_STR, 'description': 'the answer you gave the user, with session: recorded as the session\'s answer'},
+         'run': {'type': 'integer', 'description': 'a run number of that session, to wait for it instead of starting one'},
+         'wait': {'type': 'integer', 'description': 'seconds to wait for the call to end, at most 50; default 50'}}}},
     {'name': 'hic_job', 'title': 'a job',
      'description': "A job's state, the calls made so far, and when it has ended its answer, what the answer rests on "
                     '(choices, problems, open forks) and the links to its page and report. wait=50 waits up to 50 '
@@ -48,10 +65,10 @@ TOOLS = [
      'description': 'Cancel a queued job, or stop a running one.',
      'inputSchema': {'type': 'object', 'properties': {'id': _STR}, 'required': ['id']}},
 ]
-INSTRUCTIONS = ('HiCAgent as a service: submit a question about Hi-C data with hic_submit and read the answer with '
-                'hic_job (wait=50). A headless agent on the server runs the analysis with verified, registered '
-                'analyses; the answer comes back with what it rests on. The read-only tools (hic_list, '
-                'hic_describe, hic_datasets, ...) show what the library can do.')
+INSTRUCTIONS = ('HiCAgent as a service. Either run the analysis yourself: find it with hic_list and hic_describe, run it '
+                'with hic_run (hic query, measure, compare on the server; give the user\'s question to name the session) and '
+                'read the result with hic_result and hic_problems. Or hand the question over: hic_submit, then hic_job '
+                '(wait=50); a headless agent on the server answers it, and the answer comes back with what it rests on.')
 
 
 def base_url():
@@ -89,7 +106,7 @@ def job_text(sid, wait=0):
     answer = (folder / (record.get('answer') or 'answer.md'))
     if answer.is_file() and answer.read_text().strip():
         text = answer.read_text().strip()
-        lines += ['', 'Answer:', text[:ANSWER_LIMIT] + (' …(cut; the page has all of it)' if len(text) > ANSWER_LIMIT else '')]
+        lines += ['', 'Answer:', remote.cut(text, rest='the page has all of it')]
     session, links = _page_links(sid)
     if session:
         from hicrun.ui import blocks
@@ -118,6 +135,8 @@ def call(name, args):
                               assets=args.get('assets') or None, parameters=args.get('parameters') or [])
             return (f'Job {sid} queued. Read it with hic_job(id="{sid}", wait=50); the page will be at '
                     f'{base_url()}/session-{sid}.html'), False
+        if name == 'hic_run':
+            return remote.run(args), False
         if name == 'hic_job':
             return job_text(str(args.get('id') or ''), args.get('wait') or 0), False
         if name == 'hic_jobs':

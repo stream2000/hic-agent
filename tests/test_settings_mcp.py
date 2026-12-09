@@ -356,3 +356,17 @@ def test_mcp_print_config_names_both_agents():
     text = mcp.config_text()
     assert 'claude mcp add --scope user hicagent --' in text and 'codex mcp add hicagent --' in text
     assert '[mcp_servers.hicagent]' in text and text.rstrip().endswith('HICRUN_WORK=/path).')
+
+
+def test_describe_code_prints_the_code_behind_an_analysis_numbered_and_in_parts():
+    from hicrun import mcp
+    text, error = mcp.call_tool('hic_describe', {'names': ['boundary_comparison'], 'code': True})
+    assert not error and text.startswith('queries/boundary_comparison.py: lines 1-') and '\n    1  ' in text
+    assert 'the rest: hic describe boundary_comparison --code --from-line ' in text            # 93 KB: in parts
+    nxt = int(text.split('--from-line ')[1].split('\n')[0])
+    more, error = mcp.call_tool('hic_describe', {'names': ['boundary_comparison'], 'code': True, 'from_line': nxt})
+    assert not error and f'lines {nxt}-' in more
+    measure, error = mcp.call_tool('hic_describe', {'names': ['insulation_profile'], 'code': True})
+    assert not error and measure.startswith('recipes/')
+    assert mcp.call_tool('hic_describe', {'names': ['a', 'b'], 'code': True})[1]              # one name only
+    assert mcp.call_tool('hic_describe', {'names': ['no_such_analysis'], 'code': True})[1]

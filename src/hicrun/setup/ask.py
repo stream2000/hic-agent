@@ -349,8 +349,8 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
               'usage': {}, 'cost_usd': None, 'exit_code': None}
     write_session(folder, record)
     # Claude Code's shell calls stop at 2 minutes unless the agent asks for more: 10 minutes lets a call or a
-    # `hic wait` (9 minutes) run in the foreground
-    env = {'BASH_DEFAULT_TIMEOUT_MS': '600000', 'BASH_MAX_TIMEOUT_MS': '600000', **os.environ,
+    # `hic wait` (9 minutes) run in the foreground, and a call that outlasts them may be given up to 2 hours
+    env = {'BASH_DEFAULT_TIMEOUT_MS': '600000', 'BASH_MAX_TIMEOUT_MS': '7200000', **os.environ,
            **((profile or {}).get('env') or {}), 'HICRUN_MODE': 'interactive',
            'HICRUN_WORK': str(work), runlog.SESSION_ENV: sid, 'HICRUN_PYTHON': sys.executable,
            'PATH': f'{repo() / "bin"}{os.pathsep}{os.environ.get("PATH", "")}'}

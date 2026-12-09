@@ -400,3 +400,86 @@ def test_a_registered_dataset_whose_map_is_not_on_the_server_is_refused_at_submi
     monkeypatch.setattr(jobs.data, 'datasets', lambda: {'demo': reg / 'demo.yaml'})
     with pytest.raises(ValueError, match='/nowhere/a.cool'):
         jobs.submit('q?', ['demo'], 'Claude Code', user='me')
+
+
+# ---- hic_run: a remote agent runs hic query, measure and compare on the server
+
+def _fake_hic(monkeypatch, body):
+    import sys
+    from hicrun.serve import remote
+    monkeypatch.setattr(remote, 'COMMAND', [sys.executable, '-c', body])
+    return remote
+
+
+def test_hic_run_opens_a_chat_session_and_returns_what_the_call_printed(work, monkeypatch):
+    remote = _fake_hic(monkeypatch, 'import os, sys; print("ran", sys.argv[1:], os.environ["HICRUN_SESSION_ID"])')
+    text, error = mcp_http.call('hic_run', {'question': 'Do boundaries weaken?', 'argv': ['query', 'tad', '--data', 'd']})
+    assert not error and 'finished' in text and "ran ['query', 'tad', '--data', 'd']" in text
+    sid = text.split('Session ')[1].split(',')[0]
+    record = json.loads((work / 'sessions' / sid / 'session.json').read_text())
+    assert record['mode'] == 'chat' and record['question'] == 'Do boundaries weaken?' and sid in text.split('ran')[1]
+    again, _ = mcp_http.call('hic_run', {'session': sid, 'argv': ['measure', 'm']})     # the same session, the next run
+    assert f'Session {sid}, run 2: finished' in again
+
+
+def test_hic_run_runs_only_the_computing_commands(work, monkeypatch):
+    _fake_hic(monkeypatch, 'print(1)')
+    text, error = mcp_http.call('hic_run', {'question': 'q', 'argv': ['settings', 'set', 'x', '1']})
+    assert error and 'query, measure, compare' in text
+    text, error = mcp_http.call('hic_run', {'session': 'no-such', 'argv': ['query', 'x']})
+    assert error and 'no session' in text
+    text, error = mcp_http.call('hic_run', {'argv': []})
+    assert error and 'query, measure, compare' in text
+    assert not list((work / 'sessions').glob('*')) if (work / 'sessions').is_dir() else True       # a refusal opens no session
+
+
+def test_hic_run_a_long_call_says_so_and_is_waited_for(work, monkeypatch):
+    _fake_hic(monkeypatch, 'import time; time.sleep(2); print("done")')
+    text, _ = mcp_http.call('hic_run', {'question': 'q', 'argv': ['query', 'x'], 'wait': 0})
+    assert 'still running' in text and 'run=1' in text
+    sid = text.split('Session ')[1].split(',')[0]
+    final, _ = mcp_http.call('hic_run', {'session': sid, 'run': 1, 'wait': 50})
+    assert 'finished' in final and 'done' in final
+
+
+def test_a_failed_call_says_so(work, monkeypatch):
+    _fake_hic(monkeypatch, 'import sys; print("no such query"); sys.exit(3)')
+    text, error = mcp_http.call('hic_run', {'question': 'q', 'argv': ['query', 'x']})
+    assert not error and 'failed (exit 3)' in text and 'no such query' in text
+
+
+def test_the_text_is_cut_at_a_blank_line_not_in_the_middle_of_a_problem():
+    from hicrun.serve import remote
+    text = 'A' * 100 + '\n\n' + 'B' * 100 + '\n\n' + 'C' * 100
+    cut = remote.cut(text, 250)
+    assert 'C' not in cut and cut.count('B') == 100 and '(cut;' in cut
+    assert remote.cut('short') == 'short'
+
+
+def test_hic_run_is_one_of_the_tools_and_a_chat_session_is_not_a_failed_job(work, monkeypatch):
+    assert 'hic_run' in {t['name'] for t in mcp_http.TOOLS}
+    _fake_hic(monkeypatch, 'print(1)')
+    text, _ = mcp_http.call('hic_run', {'question': 'q', 'argv': ['compare', 'x']})
+    sid = text.split('Session ')[1].split(',')[0]
+    assert jobs.status(sid)['status'] == 'done'
+
+
+def test_hic_run_needs_no_question_the_command_names_the_session(work, monkeypatch):
+    _fake_hic(monkeypatch, 'print("ok")')
+    text, error = mcp_http.call('hic_run', {'argv': ['query', 'boundary_comparison', 'd']})
+    assert not error and 'finished' in text
+    sid = text.split('Session ')[1].split(',')[0]
+    assert json.loads((work / 'sessions' / sid / 'session.json').read_text())['question'] == 'hic query boundary_comparison d'
+
+
+def test_the_remote_agent_records_its_answer_and_the_session_shows_it(work, monkeypatch):
+    _fake_hic(monkeypatch, 'print("ok")')
+    text, _ = mcp_http.call('hic_run', {'question': 'Do boundaries weaken?', 'argv': ['query', 'x', 'd']})
+    sid = text.split('Session ')[1].split(',')[0]
+    done, error = mcp_http.call('hic_run', {'session': sid, 'answer': 'Yes: 315 to 175 boundaries.'})
+    assert not error and done.startswith(f'Session {sid}: answer recorded')
+    folder = work / 'sessions' / sid
+    assert (folder / 'answer.md').read_text().strip() == 'Yes: 315 to 175 boundaries.'
+    record = json.loads((folder / 'session.json').read_text())
+    assert record['turns'][-1]['answered'] and record['status'] == 'done'
+    assert mcp_http.call('hic_run', {'answer': 'x'})[1] and mcp_http.call('hic_run', {'session': sid, 'answer': ' '})[1]

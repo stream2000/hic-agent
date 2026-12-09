@@ -33,10 +33,13 @@ TOOLS = [
     {'name': 'hic_describe', 'title': 'hic describe',
      'description': 'For choosing: what each named asset answers and what not (hic describe a b). With detail=true, '
                     'for running one: parameters, decisions, readings, limits, the call, outputs and sources (hic '
-                    'describe <name> --detail). With api=true, the call contract of import hicrun.',
+                    'describe <name> --detail). With code=true (one name), the code behind it, numbered, for an agent that cannot '
+                    'open the file: a measure\'s recipe or a query\'s script; from_line continues a long file. With '
+                    'api=true, the call contract of import hicrun.',
      'inputSchema': {'type': 'object', 'properties': {
          'names': {'type': 'array', 'items': _STRING, 'description': 'query, measure or method-note names'},
-         'detail': {'type': 'boolean', 'default': False}, 'api': {'type': 'boolean', 'default': False}}}},
+         'detail': {'type': 'boolean', 'default': False}, 'api': {'type': 'boolean', 'default': False},
+         'code': {'type': 'boolean', 'default': False}, 'from_line': {'type': 'integer', 'default': 1}}}},
     {'name': 'hic_datasets', 'title': 'hic datasets', 'description': 'The registered datasets: name and registration.',
      'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'hic_samples', 'title': 'hic samples',
@@ -90,6 +93,8 @@ def _argv(name, args):
         names = [str(n) for n in args.get('names') or []]
         if not names:
             raise ToolError('give names (from hic_list), or api=true')
+        if args.get('code'):
+            return ['describe', *names, '--code'] + (['--from-line', str(int(args['from_line']))] if args.get('from_line') else [])
         return ['describe', *names] + (['--detail'] if args.get('detail') else [])
     if name == 'hic_datasets':
         return ['datasets']

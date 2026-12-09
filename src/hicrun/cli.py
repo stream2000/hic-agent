@@ -209,6 +209,8 @@ def _main(argv):
     sub = parser.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('list'); p.add_argument('keyword', nargs='?')
     p = sub.add_parser('describe'); p.add_argument('names', nargs='*'); p.add_argument('--detail', action='store_true')
+    p.add_argument('--code', action='store_true', help='with --detail: print the code behind the one analysis named, numbered')
+    p.add_argument('--from-line', type=int, default=1, help='with --code: start at this line (a long file comes in parts)')
     p.add_argument('--api', action='store_true')
     sub.add_parser('datasets')
     p = sub.add_parser('samples'); p.add_argument('dataset'); p.add_argument('--depth', action='store_true')
@@ -267,11 +269,20 @@ def _main(argv):
                 from hicrun.describe import api_text
                 print(api_text() if args.api else 'hic describe: give one or more names, or --api (the call contract '
                       'of import hicrun)')
+            elif args.code:
+                from hicrun.describe import code_text
+                if len(args.names) != 1:
+                    raise SystemExit('hic describe --code: name one measure or query')
+                print(code_text(args.names[0], args.from_line))
             else:
                 print(hic.describe(*args.names, detail=args.detail))
         elif args.cmd == 'datasets':
-            for name, path in hic.datasets().items():
+            found = hic.datasets()
+            for name, path in found.items():
                 print(f'{name}\t{path}')
+            if not found:
+                print('No dataset is registered on this machine. Register one: hic register <name> <files> '
+                      '--condition <file>=<label>')
         elif args.cmd == 'samples':
             ds = hic.dataset(args.dataset)
             print(ds, '\n')

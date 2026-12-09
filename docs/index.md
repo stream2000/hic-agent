@@ -51,6 +51,11 @@ run trajectories are published: [evaluation](evaluation.md).
 Chinese versions of the main documents are in [zh/](zh/index.md). The English is canonical; each mirror names the
 source blob it follows, and `scripts/docs/zh_status.py` lists the stale ones.
 
+## Running as a service
+
+`hic serve` on the machine that holds the data, the MCP endpoint and its tools, handing a question over or running the
+analysis from your own agent: [running as a service](serve.md).
+
 ## Changing the library
 
 A definition that does not fit your data, a decision tree to change, a new analysis: [changing the library](assets.md).

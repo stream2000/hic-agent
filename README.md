@@ -48,7 +48,9 @@ an Apptainer host `hic ask` asks you once to allow full access or to use `--agen
 **As a service on a shared machine.** `hic serve` runs one process on the machine that holds the data: a Submit page
 for people, an MCP endpoint for remote agents, and a queue of headless agents (Claude Code and Codex; Agy is experimental; the model is a
 choice). Each submission is a session with its own work folder; the page shows the answer, what it rests on and the
-figures worth looking at when the run ends. It binds to 127.0.0.1 and has no accounts: reach it through an SSH tunnel.
+figures worth looking at when the run ends. A remote agent can instead run `hic query`, `hic measure` and `hic compare` on the server itself
+(`hic_run`) and read the results with the read-only tools; the calls are recorded as a session, the thread between them stays in that
+agent's own conversation. It binds to 127.0.0.1 and has no accounts: reach it through an SSH tunnel.
 
 ## What the agent calls
 
