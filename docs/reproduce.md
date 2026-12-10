@@ -14,16 +14,16 @@ read that record; none of them needs the agent.
 
 ```console
 $ hic history
-2026-12-10 09:59  session 20261210-095925-b6d8 (hic demo, done, 1 call): "Do the A/B compartments change when cohesin is removed (IAA) compared…" — ~/my-project/hic/sessions/20261210-095925-b6d8/answer.md
 2026-12-10 10:07  session 20261210-100703-50f8 (claude, done, 2 calls): "Do the A/B compartments change when cohesin is removed (IAA) compared…" — ~/my-project/hic/sessions/20261210-100703-50f8/answer.md
 2026-12-10 10:07  session 20261210-100710-1923 (remote agent, done, 1 call): "Does the slope of P(s) change after cohesin loss?" — ~/my-project/hic/sessions/20261210-100710-1923/answer.md
 All of it, with the pages, figures and problems: hic ui
 ```
 
-A **session** is one question with its calls and answer: from `hic ask`, `hic demo`, `hic serve`, or an agent's own
+A **session** is one question with its calls and answer: from `hic ask`, `hic serve`, or an agent's own
 chat that ran `hic session start`. A bare `hic` names the last one. `hic ui` shows the same history in the browser:
-each question with its answer, each call with its result page, problems and figures. A session that ends in
-`hic ask` or `hic serve` also gets a **report**, `report/report.html` in the session folder: the answer beside the
+each question with its answer, each call with its result page, problems and figures. A session also gets a
+**report** when it ends in `hic ask` or `hic serve`, and each time an agent records its answer in its own chat
+(`hic session answer`). It is `report/report.html` in the session folder: the answer beside the
 calls, which rule or setting settled each data-dependent choice, each problem once, the choices left open (open forks)
 and figures drawn from the output
 tables. No model writes any of it.

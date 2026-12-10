@@ -1,7 +1,6 @@
 """Read session records, the run log and ledger from a work folder."""
 import json
 import re
-import shlex
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -104,8 +103,53 @@ def trajectory(session, answer):
                 if block.get('type') == 'text':
                     said = block.get('text') or ''
                     yield from add('agent', said, ('agent', said))
-    if not seen and session.get('agent') == 'hic demo' and session.get('command'):
-        yield 'command', shlex.join(session['command'])
+
+
+def steps(session):
+    """The agent's steps for the Log, in stream order: {'kind': 'command' | 'agent', 'text', 'output', 'failed'}, a
+    command with what it printed (Claude Code's tool result, Codex's aggregated output) when the transcript has it."""
+    path = local(session['directory'], session.get('transcript') or 'transcript.jsonl')
+    out, by_id = [], {}
+
+    def text_of(content):
+        if isinstance(content, list):
+            return '\n'.join(str(c.get('text') or '') for c in content if isinstance(c, dict))
+        return str(content or '')
+
+    for line in read_text(path).splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        kind = event.get('type')
+        item = event.get('item') or {}
+        if kind in {'item.started', 'item.completed'} and item.get('type') == 'command_execution':
+            step = by_id.get(item.get('id'))
+            if step is None:
+                step = by_id.setdefault(item.get('id') or len(out), {'kind': 'command', 'text': item.get('command') or '',
+                                                                     'output': '', 'failed': False})
+                out.append(step)
+            if kind == 'item.completed':
+                step['output'] = item.get('aggregated_output') or ''
+                step['failed'] = item.get('exit_code') not in (0, None)
+        elif kind == 'item.completed' and item.get('type') == 'agent_message' and item.get('text'):
+            out.append({'kind': 'agent', 'text': item['text'], 'output': '', 'failed': False})
+        elif kind in {'assistant', 'user'}:
+            for block in (event.get('message') or {}).get('content') or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get('type') == 'tool_use' and block.get('name') == 'Bash':
+                    step = {'kind': 'command', 'text': (block.get('input') or {}).get('command') or '', 'output': '',
+                            'failed': False}
+                    by_id[block.get('id')] = step
+                    out.append(step)
+                elif block.get('type') == 'tool_result' and block.get('tool_use_id') in by_id:
+                    step = by_id[block['tool_use_id']]
+                    step['output'] = text_of(block.get('content'))
+                    step['failed'] = bool(block.get('is_error'))
+                elif block.get('type') == 'text' and block.get('text') and kind == 'assistant':
+                    out.append({'kind': 'agent', 'text': block['text'], 'output': '', 'failed': False})
+    return [step for step in out if step['text']]
 
 
 def local(root, value, *, moved=False):

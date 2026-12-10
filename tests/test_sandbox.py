@@ -94,7 +94,10 @@ def test_the_sandbox_sees_the_work_folder_the_registered_files_and_hic(tmp_path,
     env = {'HICRUN_SESSION_ID': 's1', 'HICRUN_MODE': 'interactive', 'ANTHROPIC_BASE_URL': 'http://127.0.0.1:1',
            'BASH_DEFAULT_TIMEOUT_MS': '7200000', 'HOME': '/home/someone', 'PATH': '/nope', 'SECRET_TOKEN': 'x',
            'CLAUDE_CODE_SESSION_ID': 'launcher', 'CLAUDE_CONFIG_DIR': '/home/someone/.claude-2', 'PROFILE_KEY': 'k'}
-    argv, host, box = ask.sandbox_command(work / 'sessions' / 's1', work, env, keep=['PROFILE_KEY'])
+    sheet = tmp_path / 'sheets' / 'samplelist.txt'
+    sheet.parent.mkdir()
+    sheet.write_text('pairs\n')
+    argv, host, box = ask.sandbox_command(work / 'sessions' / 's1', work, env, keep=['PROFILE_KEY'], side=[str(sheet)])
     config.config.cache_clear()
     binds = [a for i, a in enumerate(argv) if i and argv[i - 1] == '-B']
     assert f'{work}:{work}:rw' in binds and f'{maps / "a.mcool"}:{maps / "a.mcool"}:ro' in binds
@@ -102,6 +105,7 @@ def test_the_sandbox_sees_the_work_folder_the_registered_files_and_hic(tmp_path,
     for place in (registry, images, refs, tmp_path / 'downloads'):
         assert f'{place}:{place}:rw' in binds, place
     assert f'{other_disk / "b.mcool"}:{other_disk / "b.mcool"}:ro' in binds      # the linked map's own file
+    assert f'{sheet}:{sheet}:ro' in binds                            # a side file given with the question
     assert box.parent == tmp_path / 'tmp' and box.name.startswith('hic-sandbox-') and box.name != 'hic-sandbox-s1'
     assert box.stat().st_mode & 0o777 == 0o700                        # private, and not guessable
     assert not any(str(secret) in b for b in binds)                  # a file no registration names stays out

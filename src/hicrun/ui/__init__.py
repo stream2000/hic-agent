@@ -19,10 +19,10 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from hicrun import catalog, config, data, describe, session_folder
 from hicrun.session_folder import IMAGES, SCRIPTS, TABLES
 from hicrun.ui import blocks, markdown, shell
-from hicrun.ui.history import History, _gone, answer_body, answer_summary, local, read_text, trajectory, when
-from hicrun.ui.shell import Head
+from hicrun.ui.history import (History, _gone, answer_body, answer_summary, local, read_text, steps, trajectory,
+                               when)
+from hicrun.ui.shell import LONG_TITLE, Head
 
-LONG_TITLE = 240       # characters: a question longer than this may not fit the title's three lines
 DOWNLOADS = TABLES | SCRIPTS | {'.pdf', '.txt', '.md', '.json', '.bed', '.bedpe', '.parquet', '.xlsx', '.npz'}
 
 
@@ -30,9 +30,118 @@ def status(text):
     """A status as plain words, coloured only where it asks for attention: a problem amber, a failure red, a run going
     on with a small dot; `ok` and `done` grey."""
     text = str(text)
-    css = ('ok' if text in {'ok', 'done'} else 'fail' if text in {'failed', 'stopped', 'cancelled'}
-           else 'run' if text in {'running', 'queued'} else 'warn')
-    return f'<span class="st {css}">{escape(text)}</span>'
+    return f'<span class="st {_state_css(text)}">{escape(text)}</span>'
+
+
+def _state_css(text):
+    return ('ok' if text in {'ok', 'done'} else 'fail' if text in {'failed', 'stopped', 'cancelled'}
+            else 'run' if text in {'running', 'queued'} else 'warn')
+
+
+def pill(text):
+    """A session's or call's state as the small label after its title: grey when it ended well, coloured only for a
+    problem, a failure or a run going on."""
+    text = str(text)
+    return f'<span class="pill {_state_css(text)}">{escape("done" if text == "ok" else text)}</span>'
+
+
+def dot(call):
+    """A call's state as a dot: grey when ok, amber with a problem, red when it failed, the accent while it runs."""
+    state = str(call.get('status'))
+    css = ('fail' if state == 'failed' else 'run' if state in ('running', 'queued')
+           else 'warn' if call.get('problems') else 'ok')
+    return f'<span class="dot {css}"></span>'
+
+
+def card(title, body, lead='', *, css='', anchor=''):
+    """A section of a page: a white card with its heading, an optional line under it, its contents."""
+    return (f'<section class="card{" " + css if css else ""}"' + (f' id="{anchor}"' if anchor else '') + '>'
+            + (f'<h2>{escape(title)}</h2>' if title else '') + (f'<p class="meta lead">{lead}</p>' if lead else '')
+            + body + '</section>')
+
+
+# A number in the answer's opening paragraph is marked when it reads as a value: it has a sign, a decimal part, an
+# exponent or a percent sign, and it is not one end of a range (0.1–1 Mb). Integers (a call's number, 2 vs 2) are left
+# plain, and nothing in code, links, tables or headings is touched. One rule, on the text as written; no markup from a
+# model (answer_parts applies it to the opening paragraph only, the conclusion).
+NUMBER = re.compile(r'(?<![\w.,/\u2013\u2212+-])([\u2212+-]?)(\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?)(%?)'
+                    r'(?![\w\u2013]|[.,]\d|-\d)')
+UNTOUCHED = {'code', 'pre', 'a', 'table', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'kbd', 'mark', 'script', 'style', 'svg'}
+
+
+def _mark(match):
+    sign, digits, percent = match.groups()
+    if sign or '.' in digits or percent or 'e' in digits.lower():
+        return f'<mark class="n">{match[0]}</mark>'
+    return match[0]
+
+
+def highlight(html):
+    """`html` with the values in its text marked (NUMBER)."""
+    out, inside = [], 0
+    for part in re.split(r'(<[^>]*>)', html):
+        if part.startswith('<'):
+            tag = re.match(r'<(/?)([A-Za-z][A-Za-z0-9]*)', part)
+            if tag and tag[2].lower() in UNTOUCHED and not part.endswith('/>'):
+                inside = max(inside + (-1 if tag[1] else 1), 0)
+            out.append(part)
+        else:
+            out.append(part if inside else NUMBER.sub(_mark, part))
+    return ''.join(out)
+
+
+VOID = {'area', 'br', 'col', 'hr', 'img', 'input', 'link', 'meta', 'source', 'wbr'}
+LEAD_CHARS = 640       # about eight lines at the answer's measure: what is shown before the rest is folded
+
+
+def _blocks(html):
+    """The top-level elements of `html` in order (text between them goes with the next one)."""
+    out, depth, start = [], 0, 0
+    for tag in re.finditer(r'<(/?)([A-Za-z][A-Za-z0-9]*)\b[^>]*?(/?)>', html):
+        if tag[2].lower() in VOID or tag[3]:
+            if depth == 0:
+                out.append(html[start:tag.end()])
+                start = tag.end()
+            continue
+        depth += -1 if tag[1] else 1
+        if depth == 0:
+            out.append(html[start:tag.end()])
+            start = tag.end()
+    if html[start:].strip():
+        out.append(html[start:])
+    return out
+
+
+def answer_parts(html):
+    """(the answer's opening, the rest) of an answer's HTML: the opening runs to its first sub-heading (a heading, or a
+    line in bold alone) or about eight lines, whichever comes first; its first paragraph, the conclusion, has its
+    values marked (NUMBER), and nothing else is. The rest is '' when there is no more."""
+    prose = html.startswith('<div class="prose">') and html.endswith('</div>')
+    blocks = _blocks(html[len('<div class="prose">'):-len('</div>')] if prose else html)
+    heading = re.compile(r'\s*(?:<h[1-6]\b|<p>\s*<(strong|b)>[^<]*</\1>\s*:?\s*</p>\s*$)')
+    cut, chars = len(blocks), 0
+    for i, block in enumerate(blocks):
+        if i and heading.match(block):
+            cut = i
+            break
+        chars += len(re.sub(r'<[^>]+>', '', block))
+        if chars > LEAD_CHARS:
+            cut = i + 1
+            break
+    first = next((i for i, block in enumerate(blocks) if block.lstrip().startswith('<p')), None)
+    if first is not None:
+        blocks[first] = highlight(blocks[first])
+    return ''.join(blocks[:cut]), ''.join(blocks[cut:])
+
+
+HIC_CALL = re.compile(r'\bhic\s+(?:measure|query|compare|run)\s+([A-Za-z0-9_.-]+)')
+OUTPUT = 6000          # characters of a command's output shown in the Log
+
+
+def _unwrapped(command):
+    """A command as the agent wrote it: Codex records it wrapped in `/bin/bash -lc '...'`."""
+    match = re.fullmatch(r"/bin/(?:ba)?sh -lc '(.*)'", command.strip(), re.S)
+    return match[1].replace("'\\''", "'") if match else command
 
 
 def _call_time(call):
@@ -47,6 +156,16 @@ def _call_duration(call):
 
 def _session_title(session):
     return str(session.get('question') or 'Session ' + session['id'])
+
+
+# an absolute path of two parts or more in text (not a URL's path, not a closing tag): the public report keeps its name
+PATH = re.compile(r'(?<![\w:/<.~-])/[\w.-]+(?:/[\w.@+-]+)+')
+
+
+def unpathed(text):
+    """`text` with every absolute path cut to its last part (…/inter_30.txt): what the public report shows of a path
+    in the user's question, the answer and the problem lines."""
+    return PATH.sub(lambda m: '…/' + m.group(0).rstrip('/').rsplit('/', 1)[-1], text)
 
 
 def _session_page(session, tab=''):
@@ -176,10 +295,16 @@ class Pages:
 
     # ---- pieces ------------------------------------------------------------------------------------------------
 
-    def asset(self, path):
+    def asset(self, path, name=None):
+        """The copy of `path` beside the pages, files/<name> (by default numbered in the order of use)."""
         if path not in self.files:
             extension = path.suffix.lower()
-            stored = f'{len(self.files) + 1:05d}-{path.name}'
+            stored = name or f'{len(self.files) + 1:05d}-{path.name}'
+            taken = {unquote(link).removeprefix('files/') for link in self.files.values()}
+            if stored in taken:          # two jobs of one analysis and sample (other parameters): in the order listed
+                stem, dot, suffix = stored.rpartition('.') if '.' in stored else (stored, '', '')
+                stored = next(f'{stem}-{i}{dot}{suffix}' for i in range(2, len(taken) + 3)
+                              if f'{stem}-{i}{dot}{suffix}' not in taken)
             if extension in SCRIPTS:
                 stored += '.txt'
             destination = self.target / 'files' / stored
@@ -225,16 +350,6 @@ class Pages:
         text = read_text(path) if text is None else text
         return '<div class="prose">' + markdown.render(
             text, resolve, autolink=autolink if paths else None, prepare_table=prepare_table) + '</div>'
-
-    def gallery(self, pictures):
-        """Pictures as a grid: (path, caption HTML) pairs, or paths (captioned by their names)."""
-        figures = []
-        for item in dict.fromkeys(pictures):
-            path, caption = item if isinstance(item, tuple) else (item, escape(item.name))
-            alt = escape(path.stem.replace('_', ' '))
-            figures.append(f'<figure><img loading="lazy" src="{self.asset(path)}" alt="{alt}">'
-                           f'<figcaption>{caption}</figcaption></figure>')
-        return '<div class="gallery">' + ''.join(figures) + '</div>' if figures else ''
 
     def artifacts(self, call):
         result = call['path']
@@ -312,27 +427,29 @@ class Pages:
             flagged = ' · '.join(filter(None, [f'<span class="warn">{problems} with a problem</span>' if problems else '',
                                                f'<span class="fail">{failed} failed</span>' if failed else '']))
             rows.append(f'<tr data-status="{tags}"><td>{status(state)}</td>'
-                        f'<td><a class="clamp" href="{quote(_session_page(session))}">{escape(_session_title(session))}</a>'
+                        f'<td><a class="clamp q" href="{quote(_session_page(session))}">{escape(_session_title(session))}</a>'
                         + (f'<div class="meta">{markdown.inline(summary, lambda *_: None)}</div>' if summary else '')
-                        + f'</td><td>{escape(facts.get("agent", ""))}</td><td>{escape(facts.get("data", ""))}</td>'
-                        f'<td class="num">{total}</td><td>{flagged}</td>'
-                        f'<td class="meta nowrap">{escape(facts.get("when", ""))}</td>'
-                        f'<td class="meta num">{escape(facts.get("took", ""))}</td></tr>')
+                        + f'</td><td class="nowrap">{escape(facts.get("agent", ""))}</td>'
+                        f'<td>{escape(facts.get("data", ""))}</td><td class="num">{total}</td><td>{flagged}</td>'
+                        f'<td class="num">{escape(facts.get("took", ""))}'
+                        f'<div class="meta nowrap">{escape(facts.get("when", ""))}</div></td></tr>')
         out = []
         if rows:
-            out.append('<div class="filters"><select data-filter-status aria-label="Status"><option value="">All sessions'
-                       '</option><option value="running">Running</option><option value="problems">With problems</option>'
-                       '<option value="failed">Failed</option><option value="done">Done</option></select>'
-                       '<input type="search" data-filter-text placeholder="Search the questions" aria-label="Search"></div>'
-                       '<div class="table-scroll"><table><thead><tr><th>Status</th><th>Question</th><th>Agent and model'
-                       '</th><th>Data</th><th class="num">Calls</th><th>Problems</th><th>Started</th><th class="num">Took'
-                       '</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>')
+            out.append('<div class="card"><div class="filters"><select data-filter-status aria-label="Status">'
+                       '<option value="">All sessions</option><option value="running">Running</option><option '
+                       'value="problems">With problems</option><option value="failed">Failed</option><option '
+                       'value="done">Done</option></select><input type="search" data-filter-text placeholder="Search the '
+                       'questions" aria-label="Search"></div><div class="table-scroll"><table class="sessions"><thead><tr>'
+                       '<th>Status</th><th>Question</th><th>Agent and model</th><th>Data</th><th class="num">Calls</th>'
+                       '<th>Problems</th><th class="num">Took</th></tr></thead><tbody>' + ''.join(rows)
+                       + '</tbody></table></div></div>')
         else:
-            out.append('<p class="meta">No sessions recorded. Questions asked with <code>hic ask</code>, handed to '
-                       '<code>hic serve</code> or recorded with <code>hic session</code> appear here.</p>')
+            out.append('<div class="card"><p class="meta">No sessions here yet. Start your agent in this project folder '
+                       'and ask it a question: each question and its answer appear here (run <code>hic ui</code> in the '
+                       'project folder whose <code>./hic</code> holds them).</p></div>')
         if groups:
-            out.append('<h2>Calls outside a session</h2><div class="table-scroll"><table><thead><tr><th>Ended</th>'
-                       '<th class="num">Calls</th><th>Problems</th><th>Analyses</th></tr></thead><tbody>')
+            out.append('<section class="card"><h2>Calls outside a session</h2><div class="table-scroll"><table><thead><tr>'
+                       '<th>Ended</th><th class="num">Calls</th><th>Problems</th><th>Analyses</th></tr></thead><tbody>')
             for index, group in groups:
                 moment = group[-1]['when']
                 total, problems, failed = _counts(group)
@@ -342,21 +459,63 @@ class Pages:
                            f'{escape(session_folder.date(moment) if moment else group[-1]["time"] + " UTC")}</a></td>'
                            f'<td class="num">{total}</td><td>{flagged}</td><td class="mono">'
                            f'{escape(", ".join(dict.fromkeys(call["name"] for call in group)))}</td></tr>')
-            out.append('</tbody></table></div>')
+            out.append('</tbody></table></div></section>')
         self.page('index.html', Head('Sessions', nav='sessions'), ''.join(out))
 
-    # ---- a session: Overview, Calls, Figures, Files (live), Log -------------------------------------------------
+    # ---- a session: Overview, Figures, Calls, Files (live), Log --------------------------------------------------
+
+    def running_now(self, session, short=False):
+        """What hic is running for a session that is still going: one line per call (its heartbeat), or with `short`
+        the analysis, how long it has run and its jobs (the summary card)."""
+        from hicrun import calls as running
+        now = [r for r in running.records(self.work) if r.get('session_id') == session['id']
+               and running.state(r) == 'running']
+        if not short:
+            return [running.heartbeat(r)[10:] for r in now]
+        return [' · '.join(filter(None, [str(r.get('name') or ''), running._span(running._elapsed(r)),
+                                         f'jobs {r.get("jobs_done", 0)}/{r["jobs_total"]}' if r.get('jobs_total') else '']))
+                for r in now]
+
+    def session_aside(self, session, calls, current):
+        """The session's own list on the left: its sections in the order a reader goes (the answer and what it rests
+        on, the pictures, what was run, the files to take away, the agent's log), then each call with its state."""
+        pictures, drawn = self.session_figures(session, calls)
+        entries = [('Overview', _session_page(session), None),
+                   ('Figures', _session_page(session, 'figures'), len(pictures) + sum(not e.get('error') for e in drawn)),
+                   ('Calls', _session_page(session, 'calls'), len(calls))]
+        if self.live:
+            entries.append(('Files', f'files?session={quote(session["id"])}', len(session_folder.files(session['directory']))))
+        entries.append(('Log', _session_page(session, 'log'), None))
+        out = [f'<a href="{escape(href)}"' + (' aria-current="page"' if href == current else '') + f'>{label}'
+               + (f'<small>{count}</small>' if count else '') + '</a>' for label, href, count in entries
+               if count != 0 or href == current]         # a section with nothing in it is left out
+        if calls:
+            out.append('<div class="lab">Calls</div>')
+            out += [f'<a href="{_call_page(c["number"])}"' + (' aria-current="page"' if _call_page(c['number']) == current
+                                                               else '')
+                    + f' title="{escape(c["name"])}: {escape(str(c["status"]))}">{dot(c)}<span class="name">{c["number"]} · '
+                    f'{escape(c["name"])}</span><small>{escape(_call_duration(c))}</small></a>' for c in calls]
+        return ''.join(out)
 
     def session_head(self, session, calls, tab):
         going = session.get('status') in ('queued', 'running')
         facts = session_folder.about(session)
         state = str(session.get('status') or 'unknown')
-        attrs = [status(state) + (f' in {escape(facts["took"])}' if facts.get('took') else '')]
-        attrs += [escape(facts['agent'])] if 'agent' in facts else []
-        attrs += [f'profile {escape(facts["profile"])}'] if 'profile' in facts else []
+        total, problems, failed = _counts(calls)
+        summary = []
+        if going:
+            now = self.running_now(session, short=True)
+            summary.append(('Running', escape('; '.join(now)) if now else 'the agent is reading or writing'))
+        summary += [('Took', escape(facts['took']))] if facts.get('took') else [('Started', escape(facts['when']))] \
+            if facts.get('when') else []
+        summary += [('Agent', escape(facts['agent']))] if 'agent' in facts else []
+        summary += [('Data', escape(facts['data']))] if 'data' in facts else []
+        summary += [('Calls', str(total)), ('Problems', f'<span class="warn">{problems}</span>' if problems else '0')]
+        summary += [('Failed', f'<span class="fail">{failed}</span>')] if failed else []
+        summary += [('Cost', escape(facts['cost']))] if 'cost' in facts else []
+        attrs = [f'started {escape(facts["when"])}'] if facts.get('when') and facts.get('took') else []
         attrs += ['own code ' + escape(facts['own code'])] if 'own code' in facts else []
-        attrs += [f'data {escape(facts["data"])}'] if 'data' in facts else []
-        attrs += [escape(facts[k]) for k in ('when', 'cost') if k in facts]
+        attrs += [f'profile {escape(facts["profile"])}'] if 'profile' in facts else []
         spec = session.get('spec') or {}
         if spec.get('submitted_by'):
             attrs.append('submitted by ' + escape(str(spec['submitted_by'])))
@@ -366,9 +525,9 @@ class Pages:
         actions = []
         if self.submit and going:
             actions.append(f'<form method="post" action="/cancel"><input type="hidden" name="id" '
-                           f'value="{escape(session["id"])}"><button type="submit">Cancel</button></form>')
+                           f'value="{escape(session["id"])}"><button type="submit" class="btn">Cancel</button></form>')
         if self.submit and spec.get('question'):
-            actions.append(('Run again with other settings', f'/submit?again={quote(session["id"])}'))
+            actions.append(('Run again', f'/submit?again={quote(session["id"])}'))
         if (session['directory'] / 'report' / 'report.html').is_file():
             actions.append(('Report', self.report_link(session)))
         if self.submit and not going:
@@ -379,15 +538,9 @@ class Pages:
         if ambiguous := session.get('ambiguous_calls'):
             notes.append(f'<p class="warn">Calls {", ".join(map(str, ambiguous))} have ambiguous attribution in '
                          'overlapping session records.</p>')
-        pictures, drawn = self.session_figures(session, calls)
-        tabs = [('Overview', _session_page(session), None), ('Calls', _session_page(session, 'calls'), len(calls)),
-                ('Figures', _session_page(session, 'figures'), len(pictures) + sum(not e.get('error') for e in drawn))]
-        if self.live:
-            tabs.append(('Files', f'files?session={quote(session["id"])}', None))
-        tabs.append(('Log', _session_page(session, 'log'), None))
         return Head(_session_title(session), nav='sessions', crumbs=(('Sessions', 'index.html'), (session['id'], None)),
-                    actions=tuple(actions), attrs=tuple(attrs), notes=notes, tabs=tuple(tabs), tab=tab,
-                    where=str(session['directory']) if self.where else '')
+                    actions=tuple(actions), attrs=tuple(attrs), notes=notes, state=pill(state), summary=tuple(summary),
+                    aside=self.session_aside(session, calls, tab), where=str(session['directory']) if self.where else '')
 
     def session_figures(self, session, calls):
         """(pictures for the gallery: the calls' and the session's own, the report's drawn figures as entries)."""
@@ -397,95 +550,182 @@ class Pages:
         return self.figures[key]
 
     def _session_figures(self, session, calls):
-        pictures = [(path, f'<a href="{_call_page(call["number"])}">call {call["number"]}</a> · {escape(path.name)}')
-                    for call in calls for path in self.artifacts(call) if path.suffix.lower() in IMAGES]
+        pictures = [(path, f'<a href="{_call_page(call["number"])}">call {call["number"]}</a> · {escape(call["name"])} · '
+                     f'{escape(path.name)}') for call in calls for path in self.artifacts(call) if path.suffix.lower() in IMAGES]
         drawn = []
         if session:
             from hicrun import figures
             folder = session['directory']
             drawn = figures.read_entries(folder / 'report' / 'figures')
-            pictures += [(path, self.file_link(escape(name), name, session))
-                         for name, path in session_folder.files(folder).items()
-                         if path.suffix.lower() in IMAGES and name.split('/')[0] != 'report'
-                         and not session_folder.is_log(name)]
+            own = [(path, self.file_link(escape(name), name, session) + ' · made by the agent')
+                   for name, path in session_folder.files(folder).items()
+                   if path.suffix.lower() in IMAGES and name.split('/')[0] != 'report'
+                   and not session_folder.is_log(name)]
+            pictures = own + pictures       # the agent's own pictures answer the question; the calls' come after
         return pictures, drawn
+
+    def figure_items(self, entries, src, pictures=()):
+        """(address, alt text, caption HTML) of each figure: the drawn ones (what to look for, from which calls), then
+        the pictures with where they came from."""
+        items = []
+        for e in entries:
+            if e.get('error'):
+                continue
+            facts = ' · '.join(filter(None, [blocks.calls_text(e['calls']) if e.get('calls') else '',
+                                             f'{len(e["samples"])} sample{"s" if len(e["samples"]) != 1 else ""}',
+                                             f'{e["left_out"]} left out to keep it readable' if e.get('left_out') else '']))
+            items.append((src(e['file']), e['title'], f'<strong>{escape(e["title"])}</strong>'
+                          f'<span class="look">Look for: {escape(e["look_for"])}</span>'
+                          f'<span class="meta">Drawn after the run · {escape(facts)}</span>'))
+        for path, caption in dict.fromkeys(pictures):
+            items.append((self.asset(path), path.stem.replace('_', ' '), caption))
+        return items
+
+    @staticmethod
+    def figure_grid(items):
+        """Figures in rows of two at most, large enough to read a contact map, each with its caption and source."""
+        return '<div class="figgrid">' + ''.join(
+            f'<figure><a href="{escape(src)}"><img loading="lazy" src="{escape(src)}" alt="{escape(alt)}"></a>'
+            f'<figcaption>{caption}</figcaption></figure>' for src, alt, caption in items) + '</div>'
+
+    def session_figure_items(self, session, calls):
+        pictures, drawn = self.session_figures(session, calls)
+        folder = session['directory'] / 'report' / 'figures'
+        return self.figure_items(drawn, lambda name: self.asset(folder / name), pictures), drawn
 
     def session(self, session, calls):
         going = session.get('status') in ('queued', 'running')
         self.refresh = 5 if going else 0
-        pictures, drawn = self.session_figures(session, calls)
         head = lambda tab: self.session_head(session, calls, tab)
         self.page(_session_page(session), head(_session_page(session)), self.overview(session, calls, going))
-        self.page(_session_page(session, 'calls'), head(_session_page(session, 'calls')), self.calls_table(calls))
-        folder = session['directory'] / 'report' / 'figures'
-        body = (blocks.figures_html(drawn, lambda name: self.asset(folder / name)) + (
-            '<h2>Pictures of the calls and of the session</h2>' + self.gallery(pictures) if pictures else ''))
+        items, drawn = self.session_figure_items(session, calls)
+        unmade = ''.join(f'<p class="meta">{escape(e["title"])} was not drawn: {escape(e["error"])}</p>'
+                         for e in drawn if e.get('error'))
         self.page(_session_page(session, 'figures'), head(_session_page(session, 'figures')),
-                  body or '<p class="meta">No figure yet.</p>')
-        self.page(_session_page(session, 'log'), head(_session_page(session, 'log')), self.log(session))
+                  card('Figures', (self.figure_grid(items) if items else '<p class="meta">No figure yet.</p>') + unmade))
+        self.page(_session_page(session, 'calls'), head(_session_page(session, 'calls')),
+                  card('Calls', self.calls_table(calls)))
+        self.page(_session_page(session, 'log'), head(_session_page(session, 'log')), self.log(session, calls))
         self.refresh = 0
 
     def overview(self, session, calls, going):
         out = []
         if going:
-            from hicrun import calls as running
-            now = [r for r in running.records(self.work) if r.get('session_id') == session['id']
-                   and running.state(r) == 'running']
-            out.append('<h2>Running now</h2>' + (''.join(f'<p class="mono">{escape(running.heartbeat(r)[10:])}</p>'
-                                                         for r in now) or '<p class="meta">No hic call is running; the '
-                                                                          'agent is reading or writing.</p>')
-                       + '<p class="meta">This page reloads itself while the run goes on; the answer and what it rests '
-                       'on come when it ends.</p>')
+            now = self.running_now(session)
+            out.append(card('Running now', ''.join(f'<p class="mono">{escape(line)}</p>' for line in now)
+                            or '<p class="meta">No hic call is running; the agent is reading or writing.</p>',
+                            'This page reloads itself while the run goes on; the answer and what it rests on come when '
+                            'it ends.'))
             steps = [value for kind, value in trajectory(session, '') if kind == 'command']
             if steps:
-                out.append(f'<h2>Steps so far ({len(steps)})</h2><ol class="trajectory" start="{max(len(steps) - 9, 1)}">'
-                           + ''.join(f'<li><pre><code>{escape(v)}</code></pre></li>' for v in steps[-10:]) + '</ol>')
-        if len(_session_title(session)) > LONG_TITLE:      # the title shows three lines: the whole question is here
-            out.append(f'<h2>Question</h2><p>{escape(_session_title(session))}</p>')
+                out.append(card(f'Steps so far ({len(steps)})', f'<ol class="trajectory" start="{max(len(steps) - 9, 1)}">'
+                                + ''.join(f'<li><pre><code>{escape(v)}</code></pre></li>' for v in steps[-10:]) + '</ol>'))
+        if len(_session_title(session)) > LONG_TITLE:      # the title is cut: the whole question is here
+            out.append(card('Question', f'<p>{escape(_session_title(session))}</p>'))
         answer = self.answer_html(session)
-        if answer:
-            out.append(f'<h2>Answer</h2><div class="answer">{answer}</div>')
-        total, problems, failed = _counts(calls)
-        if not going and calls:
-            out.append(f'<div class="strip"><span><b>{total}</b> call{"" if total == 1 else "s"}</span>'
-                       + (f'<span class="warn"><b>{problems}</b> with a problem</span>' if problems else '')
-                       + (f'<span class="fail"><b>{failed}</b> failed</span>' if failed else '')
-                       + '<a href="#rests">what the answer rests on</a></div>')
-        listed = [name for name in session_folder.files(session['directory']) if not session_folder.is_log(name)
-                  and (name.split('/')[0] not in ('report', 'session.json') or name == 'report/report.html')]
-        files = ''.join(f'<li>{self.file_link(escape(name), name, session)}</li>' for name in listed[:10])
-        more = (f'<a class="more" href="files?session={quote(session["id"])}">Browse all files</a>' if self.live
-                else f'<p class="meta">{len(listed) - 10} more in the folder.</p>' if len(listed) > 10 else '')
-        out.append('<div class="two"><div><h2>Recent calls</h2>' + self.calls_table(calls, limit=6)
-                   + (f'<a class="more" href="{_session_page(session, "calls")}">All {total} calls</a>' if total > 6 else '')
-                   + '</div><div><h2>Files</h2>' + (f'<ul class="files">{files}</ul>' if files else
-                                                    '<p class="meta">Nothing written in the session folder yet.</p>')
-                   + more + '</div></div>')
+        if answer:          # the opening, then the rest folded: what it rests on and the figures come into view
+            lead, rest = answer_parts(answer)
+            out.append(card('Answer', f'<div class="answer"><div class="prose">{lead}</div>' + (
+                f'<details class="rest"><summary>Read the whole answer</summary><div class="prose">{rest}</div>'
+                '</details>' if rest.strip() else '') + '</div>', css='answer-card'))
         if not going:
-            out.append('<div id="rests">' + blocks.section(session, calls, asset_page if self.include_catalog else None)
-                       + '</div>')
+            out.append(self.rests(session, calls, asset_page if self.include_catalog else None))
+        items, _ = self.session_figure_items(session, calls)
+        if items:
+            more = (f'<p><a class="more" href="{_session_page(session, "figures")}">All {len(items)} figures</a></p>'
+                    if len(items) > 4 else '')
+            out.append(card('Figures', self.figure_grid(items[:4]) + more))
         if self.export_instructions and not going:
-            out.append('<h2>Take it home</h2><p><code>'
+            out.append('<p class="meta takeaway">Take it home: <code>'
                        + escape(shlex.join(['hic', 'export', session['id'], './run-bundle', '--zip']))
-                       + '</code>: the folder as it is here, the calls\' results and a replay checked against the '
+                       + '</code> bundles the folder as it is here, the calls\' results and a replay checked against the '
                        'recorded digests.</p>')
         return ''.join(out)
 
-    def log(self, session):
-        answer_text = read_text(local(session['directory'], session.get('answer') or 'answer.md'))
-        events = []
-        for kind, value in trajectory(session, answer_text):
-            if kind == 'command':
-                events.append(f'<li><pre><code>{escape(value)}</code></pre></li>')
+    def rests(self, session, calls, asset_link=None, link=True):
+        """What the answer rests on as a short table (each failure, problem, choice someone or the data made, open
+        fork, with its call), then the run's records in full, folded (ui.blocks: the same records, nothing the agent
+        wrote)."""
+        title, lead = 'What it rests on', "Read from the run's records; nothing here is written by the agent."
+        if not calls:
+            return card(title, '<p class="meta">No analysis call was recorded in this run, so there is nothing an answer '
+                        'rests on.</p>', css='rests', anchor='rests')
+        ds, problems, open_forks = blocks.decisions(calls, session), blocks.care(calls), blocks.forks(calls)
+        where = lambda numbers: blocks._call_link(numbers[0], blocks.calls_text(numbers), link)
+        rows = [('<span class="fail">Failed</span>', f'<code>{escape(c["name"])}</code> '
+                 f'{escape(str(c.get("result") or "")[:200])}', where([c['number']]))
+                for c in calls if c['status'] == 'failed']
+        rows += [('<span class="warn">Problem</span>' if not e['facts'] else 'Fact about the maps', escape(e['title']),
+                  where(e['calls'])) for e in problems]
+        rows += [('Choice', f'<code>{escape(str(g["param"]))}</code> = {escape(blocks._value(g["value"]))} '
+                  f'<span class="meta">{escape(blocks.WHO[g["who"]][0])}'
+                  + (f', default {escape(g["default"])}' if g['default'] and g['who'] in ('agent', 'call', 'job', 'lab')
+                     else '') + f' · {escape(str(g["of"] or ""))}</span>', where(g['calls']))
+                 for g in ds if g['who'] != 'default']
+        rows += [('Open fork', f'{escape(str(f["by"]))} <span class="meta">{escape(f["name"])}</span>', where(f['calls']))
+                 for f in open_forks]
+        defaults = sum(g['who'] == 'default' for g in ds)
+        if defaults:
+            rows.append(('Defaults', f'{defaults} other decision{"" if defaults == 1 else "s"} at the library\'s '
+                         'default', ''))
+        table = ('<div class="table-scroll"><table class="rests"><thead><tr><th>Kind</th><th>What</th><th>Where</th></tr>'
+                 '</thead><tbody>' + ''.join(f'<tr><td class="nowrap">{k}</td><td>{w}</td><td class="nowrap">{c}</td></tr>'
+                                             for k, w, c in rows) + '</tbody></table></div>') if rows else ''
+        folds = ''.join(f'<details><summary>{label} ({len(items)})</summary>{body()}</details>'
+                        for label, items, body in (
+                            ('What was run', calls, lambda: blocks.ran_html(blocks.ran(calls), link)),
+                            ('Choices the answer depends on', ds, lambda: blocks.decisions_html(ds, asset_link)),
+                            ('What to be careful about', problems, lambda: blocks.care_html(problems, link)),
+                            ('Where the data did not settle it', open_forks, lambda: blocks.forks_html(open_forks)))
+                        if items)          # only the parts that hold something
+        return card(title, table + (f'<div class="folds">{folds}</div>' if folds else ''), lead, css='rests',
+                    anchor='rests')
+
+    def log(self, session, calls):
+        """The agent's steps as a list on the left and the chosen step on the right (the address #s-<n> chooses it,
+        the first when none does; no script): each command with what it printed, each message as the agent wrote it.
+        A command that ran a hic call names the call and its state."""
+        found = steps(session)
+        names = {}
+        for c in calls:
+            names.setdefault(c['name'], []).append(c)
+        tied = {}
+        for n, step in enumerate(found, 1):
+            if step['kind'] == 'command':
+                for name in HIC_CALL.findall(step['text']):
+                    if names.get(name):
+                        tied.setdefault(n, []).append(names[name].pop(0))
+        tree, panes = [], []
+        transcript = session_folder.found(session['directory'], 'transcript.jsonl')
+        for n, step in enumerate(found, 1):
+            made = tied.get(n, [])
+            if step['kind'] == 'command':
+                command = _unwrapped(step['text'])
+                label = (dot(made[0]) if made else '') + f'<code>{escape(command.splitlines()[0] if command else "")}</code>'
+                ran = ''.join(f'<p>{dot(c)}<a href="{_call_page(c["number"])}">Call {c["number"]} · {escape(c["name"])}'
+                              f'</a> <span class="meta">{escape(str(c["status"]))}</span></p>' for c in made)
+                output = step['output']
+                cut = len(output) - OUTPUT
+                body = (ran + f'<pre><code>{escape(command)}</code></pre>' + (
+                    f'<h4>{"It failed" if step["failed"] else "What it printed"}</h4><pre class="out">'
+                    f'{escape(output[:OUTPUT])}</pre>' + (f'<p class="meta">{cut} more characters.</p>' if cut > 0 else '')
+                    if output.strip() else '<p class="meta">It printed nothing, or the transcript does not keep it.</p>'))
+                kind = 'Command'
             else:
-                events.append('<li>' + self.prose(session_folder.found(session['directory'], 'transcript.jsonl'), value,
-                                                  paths=True) + '</li>')
-        out = [f'<h2>What the agent did ({len(events)} steps)</h2><ol class="trajectory">' + ''.join(events) + '</ol>'
-               if events else '<p class="meta">No steps recorded (the agent\'s transcript is empty or not kept).</p>']
+                label = f'<span class="said">{escape(step["text"].strip().splitlines()[0])}</span>'
+                body = self.prose(transcript, step['text'], paths=True)
+                kind = 'The agent said'
+            tree.append(f'<li class="{"failed" if step["failed"] else ""}"><a href="#s-{n}"><span class="no">{n}</span>'
+                        f'{label}</a></li>')
+            panes.append(f'<article class="step" id="s-{n}"><h3>Step {n} · {kind}</h3>{body}</article>')
+        out = [card(f'What the agent did ({len(found)} steps)', '<div class="logview"><ol class="steptree">' + ''.join(tree)
+                    + '</ol><div class="steps">' + ''.join(panes) + '</div></div>', 'Choose a step on the left.')
+               if found else card('What the agent did', '<p class="meta">No steps recorded (the agent\'s transcript is '
+                                                        'empty or not kept).</p>')]
         logs = [name for name in session_folder.files(session['directory']) if session_folder.is_log(name)]
         if logs:
-            out.append('<h2>Log files</h2><ul class="files">' + ''.join(
-                f'<li>{self.file_link(escape(name), name, session)}</li>' for name in logs) + '</ul>')
+            out.append(card('Log files', '<ul class="files">' + ''.join(
+                f'<li>{self.file_link(escape(name), name, session)}</li>' for name in logs) + '</ul>'))
         return ''.join(out)
 
     def outside(self, filename, index, group):
@@ -494,10 +734,10 @@ class Pages:
         head = Head(title, nav='sessions', crumbs=(('Sessions', 'index.html'), (title, None)),
                     attrs=(escape(session_folder.date(moment) if moment else group[-1]['time'] + ' UTC'),
                            f'{len(group)} calls'))
-        self.page(filename, head, blocks.section(None, group, asset_page if self.include_catalog else None)
-                  + '<h2>Calls</h2>' + self.calls_table(group))
+        self.page(filename, head, self.rests(None, group, asset_page if self.include_catalog else None)
+                  + card('Calls', self.calls_table(group)))
 
-    # ---- the report: one page, no side navigation --------------------------------------------------------------
+    # ---- the report: one page, no links to the rest of the site -------------------------------------------------
 
     def report(self, session, calls, audience='internal'):
         """The report of a finished session as one standalone page (hicrun.report): the question, the answer, what the
@@ -507,36 +747,47 @@ class Pages:
         spec = session.get('spec') or {}
         assets = spec.get('assets') or {}
         facts = session_folder.about(session, public=public)
-        attrs = [escape(facts[k]) for k in ('when', 'took', 'cost') if k in facts]
-        attrs += [f'data {escape(facts["data"])}'] if 'data' in facts else []
-        if not public:
-            attrs = ([escape(facts['agent'])] if 'agent' in facts else []) + (
-                ['own code ' + escape(facts['own code'])] if 'own code' in facts else []) + attrs
+        total, problems, failed = _counts(calls)
+        summary = [('Took', escape(facts['took']))] if 'took' in facts else []
+        summary += [('Agent', escape(facts['agent']))] if 'agent' in facts and not public else []
+        summary += [('Data', escape(facts['data']))] if 'data' in facts else []
+        summary += [('Calls', str(total)), ('Problems', f'<span class="warn">{problems}</span>' if problems else '0')]
+        summary += [('Failed', f'<span class="fail">{failed}</span>')] if failed else []
+        summary += [('Cost', escape(facts['cost']))] if 'cost' in facts and not public else []
+        attrs = [escape(facts['when'])] if 'when' in facts else []
+        attrs += ['own code ' + escape(facts['own code'])] if 'own code' in facts and not public else []
         if assets:
             attrs.append(escape(f'assets {assets.get("ref")} {str(assets.get("sha") or "")[:7]}'.strip()))
         out = []
+        scrub = unpathed if public else (lambda text: text)
+        if len(_session_title(session)) > LONG_TITLE:      # the title is cut: the whole question is here
+            out.append(card('Question', f'<p>{escape(scrub(_session_title(session)))}</p>'))
         answer = self.answer_html(session)
         if answer:
-            out.append(f'<h2>Answer</h2><div class="answer">{answer}</div>')
-        out.append(blocks.section(session, calls, None, link=False))
+            out.append(scrub(card('Answer', '<div class="answer"><div class="prose">' + ''.join(answer_parts(answer))
+                                  + '</div></div>', css='answer-card')))
+        out.append(scrub(self.rests(session, calls, None, link=False)))
         roots = [call['path'].parent for call in calls if call.get('path')]
         images = [p for call in calls for p in self.artifacts(call) if p.suffix.lower() in IMAGES
                   and (not public or any(p.is_relative_to(root) for root in roots))]
         from hicrun import figures
         entries = figures.render_session(self.history, calls, self.work, self.target / 'figures')
-        out.append(blocks.figures_html(entries, lambda name: f'figures/{quote(name)}'))
-        if images:
-            out.append('<h2>Pictures of the calls</h2>' + self.gallery(images[:24])
-                       + (f'<p class="meta">{len(images) - 24} more in the run folder.</p>' if len(images) > 24 else ''))
+        pictures = [(p, escape(p.name)) for p in images[:24]]
+        items = self.figure_items(entries, lambda name: f'figures/{quote(name)}', pictures)
+        if items:
+            out.append(card('Figures', self.figure_grid(items) + ''.join(
+                f'<p class="meta">{escape(e["title"])} was not drawn: {escape(e["error"])}</p>' for e in entries
+                if e.get('error')) + (f'<p class="meta">{len(images) - 24} more pictures in the run folder.</p>'
+                                      if len(images) > 24 else '')))
         reproduce = [f'<p>Question, data, assets version and every parameter are recorded with the run; '
                      f'<code>{escape(shlex.join(["hic", "export", session["id"], "./run-bundle", "--zip"]))}</code> '
                      'bundles the results with a checked replay.</p>']
         if assets:
             reproduce.append(f'<p class="meta">Assets {escape(str(assets.get("ref")))} '
                              f'{escape(str(assets.get("sha") or ""))}</p>')
-        out.append('<details><summary>Reproduce</summary>' + ''.join(reproduce) + '</details>')
-        head = Head(_session_title(session), attrs=tuple(attrs),
-                    where='' if public or not self.where else str(session['directory']))
+        out.append(card('Reproduce', ''.join(reproduce)))
+        head = Head(scrub(_session_title(session)), attrs=tuple(attrs), state=pill(str(session.get('status') or 'done')),
+                    summary=tuple(summary), where='' if public or not self.where else str(session['directory']))
         self.page('report.html', head, ''.join(out), bare=True)
 
     def report_link(self, session):
@@ -553,28 +804,46 @@ class Pages:
 
     # ---- a call: Result, Tables, Figures, Files (live) ---------------------------------------------------------
 
-    def call(self, call, parent, conclusion=''):
+    def call(self, call, parent):
         """`parent` is (label, page) of the session or the group the call belongs to."""
         path = call['path']
         tables, pictures, pdfs = self.call_files(call)
         number = call['number']
         head = lambda tab: self.call_head(call, parent, tab)
-        self.page(_call_page(number), head(_call_page(number)), self.call_result(call, conclusion))
+        self.page(_call_page(number), head(_call_page(number)), card('', self.call_result(call), css='result'))
         out = []
         for table in tables:
             with table.open(encoding='utf-8', errors='replace', newline='') as handle:
                 rows = list(islice(csv.reader(handle, delimiter='\t' if table.suffix.lower() == '.tsv' else ','), 11))
-            name = escape(table.relative_to(path.parent).as_posix() if path and table.is_relative_to(path.parent)
-                          else table.name)
-            out.append(f'<h3 class="mono">{name}</h3><p class="meta"><a download="{escape(table.name)}" '
-                       f'href="{self.asset(table)}">Download</a> · the first {max(len(rows) - 1, 0)} rows</p>'
+            stored = self.table_name(call, table)
+            name = escape(stored.removeprefix(f'call-{number}-'))
+            out.append(f'<h3 class="mono">{name}</h3><p class="meta"><a download="{escape(stored)}" '
+                       f'href="{self.asset(table, stored)}">Download</a> · the first {max(len(rows) - 1, 0)} rows</p>'
                        + (markdown.table(rows[0], rows[1:]) if rows else '<p class="meta">Empty table</p>'))
         self.page(_call_page(number, 'tables'), head(_call_page(number, 'tables')),
-                  ''.join(out) or '<p class="meta">This call wrote no table.</p>')
-        figures = self.gallery(pictures) + ('<ul>' + ''.join(
-            f'<li><a href="{self.asset(p)}" download>{escape(p.name)}</a></li>' for p in pdfs) + '</ul>' if pdfs else '')
+                  card('', ''.join(out) or '<p class="meta">This call wrote no table.</p>', css='result'))
+        figures = self.figure_grid([(self.asset(p), p.stem, escape(p.name)) for p in pictures]) + ('<ul>' + ''.join(
+            f'<li><a href="{self.asset(p, self.table_name(call, p))}" download>{escape(p.name)}</a></li>' for p in pdfs)
+            + '</ul>' if pdfs else '')
         self.page(_call_page(number, 'figures'), head(_call_page(number, 'figures')),
                   figures or '<p class="meta">This call drew no figure.</p>')
+
+    def table_name(self, call, path):
+        """The name a call's table (or PDF) is copied under, the zip's results/files/ and the Tables tab's Download:
+        call-<number>-<analysis>-<sample>-<table> for a job's (jobs/<analysis>/<sample>-<key>/out/<table>),
+        call-<number>-<its path in the call's folder> for the call's own. Stable and readable: a table a script of
+        one's own reads keeps its call and sample in its name."""
+        def clean(text):
+            return re.sub(r'[^\w.+-]', '_', text)
+        parts = path.parts
+        for i in range(len(parts) - 2, 1, -1):      # a job folder, in the work folder or the heavy-job store
+            if parts[i] == 'out' and re.fullmatch(r'.+-[0-9a-f]{16}', parts[i - 1]):
+                sample = parts[i - 1].rpartition('-')[0]
+                return f'call-{call["number"]}-' + '-'.join(clean(p) for p in (parts[i - 2], sample, *parts[i + 1:]))
+        result = call['path']
+        if result and path.is_relative_to(result.parent):
+            return f'call-{call["number"]}-' + '-'.join(clean(p) for p in path.relative_to(result.parent).parts)
+        return f'call-{call["number"]}-{clean(path.name)}'
 
     def call_files(self, call):
         """(tables, pictures, PDFs) a call wrote and its jobs made, for its Tables and Figures tabs (read once)."""
@@ -585,21 +854,28 @@ class Pages:
         return self.figures['call', call['number']]
 
     def call_head(self, call, parent, tab):
+        """The head of a call's pages: its command, its state, a card of when, how long and on what, and the list of
+        the session it belongs to on the left (this call marked), so a reader moves between the calls."""
         number, path = call['number'], call['path']
         tables, pictures, pdfs = self.call_files(call)
         tabs = [('Result', _call_page(number), None), ('Tables', _call_page(number, 'tables'), len(tables)),
                 ('Figures', _call_page(number, 'figures'), len(pictures) + len(pdfs))]
         if self.live and path:
             tabs.append(('Files', f'files?call={number}', None))
+        tabs = [entry for entry in tabs if entry[2] != 0 or entry[1] == tab]     # a tab with nothing in it is left out
         command = shlex.join(['hic', *map(str, call['argv'])]) if call.get('argv') else f'hic {call["kind"]} {call["name"]}'
-        attrs = [status(call['status']), escape(_call_time(call))]
-        attrs += [escape(_call_duration(call))] if _call_duration(call) else []
-        attrs += [escape(call['label'])] if call['label'] else []
-        attrs += [escape(str(call['record']['dataset']))] if call['record'].get('dataset') else []
+        summary = [('Ended', escape(_call_time(call)))]
+        summary += [('Took', escape(_call_duration(call)))] if _call_duration(call) else []
+        summary += [('Data', escape(str(call['record']['dataset'])))] if call['record'].get('dataset') else []
+        summary += [('Kind', escape(KIND_LABELS.get(call['kind'], call['kind'])))]
+        summary += [('Label', escape(call['label']))] if call['label'] else []
+        owner = next((s for s in self.history.sessions if any(c['number'] == number for c in s['items'])), None)
         return Head(command, nav='sessions', crumbs=(('Sessions', 'index.html'), parent, (f'Call {number}', None)),
-                    attrs=tuple(attrs), tabs=tuple(tabs), tab=tab, where=str(path.parent) if path and self.where else '')
+                    state=pill(call['status']), summary=tuple(summary), tabs=tuple(tabs), tab=tab,
+                    aside=self.session_aside(owner, owner['items'], _call_page(number)) if owner else '',
+                    where=str(path.parent) if path and self.where else '')
 
-    def call_result(self, call, conclusion):
+    def call_result(self, call):
         path = call['path']
         out = []
         intro, sections = _sections(read_text(path))
@@ -617,8 +893,7 @@ class Pages:
                            + self.prose(path, guidance, paths=True) + '</details>')
         if result := lead.get('Result'):
             body = self.prose(path, result.partition('\n')[2], prepare_table=_result_table)
-            summary = '<p><b>' + markdown.inline(conclusion, lambda *_: None) + '</b></p>' if conclusion else ''
-            out.append('<h2>Result</h2>' + summary + body)
+            out.append('<h2>Result</h2>' + body)
         if not path and call['result']:
             out.append(f'<p class="fail">{escape(call["result"])}</p>')
         if path:
@@ -645,24 +920,24 @@ class Pages:
         if not groups:
             out.append('<p class="meta">No assets found. Set <code>HICRUN_ASSETS</code> to an asset checkout.</p>')
         written = set()
-        if groups:
-            out.append('<p class="areas">' + ''.join(f'<a href="#area-{n}">{escape(heading)}</a>'
-                                                     for n, (_, heading, _) in enumerate(groups, 1)) + '</p>')
+        aside = ''.join(f'<a href="#area-{n}">{escape(heading)}<small>{len(entries)}</small></a>'
+                        for n, (_, heading, entries) in enumerate(groups, 1))
         for n, (_, heading, entries) in enumerate(groups, 1):
-            out.append(f'<h2 id="area-{n}">{escape(heading)}</h2><div class="table-scroll"><table><tbody>')
+            rows = []
             for name, kind, title in entries:
                 href = asset_page(name)
-                out.append(f'<tr><td><a href="{href}">{escape(title or name)}</a></td><td class="mono">{escape(name)}'
-                           f'</td><td class="meta">{escape(KIND_LABELS.get(kind, kind))}</td></tr>')
+                rows.append(f'<tr><td><a href="{href}">{escape(title or name)}</a></td><td class="mono">{escape(name)}'
+                            f'</td><td class="meta nowrap">{escape(KIND_LABELS.get(kind, kind))}</td></tr>')
                 if name not in written:
                     written.add(name)
                     head = Head(title or name, nav='analyses', crumbs=(('Analyses', 'catalog.html'), (name, None)),
                                 attrs=(f'<code>{escape(name)}</code>', escape(KIND_LABELS.get(kind, kind))))
-                    self.page(href, head, f'<pre class="definition">{escape(describe(name))}</pre>'
-                              + _definition_folds(describe(name, detail=True)))
-            out.append('</tbody></table></div>')
-        self.page('catalog.html', Head('Analyses', nav='analyses', attrs=('The analyses of the library, by area',)),
-                  ''.join(out))
+                    self.page(href, head, card('', f'<pre class="definition">{escape(describe(name))}</pre>'
+                                                   + _definition_folds(describe(name, detail=True))))
+            out.append(card(heading, '<div class="table-scroll"><table><tbody>' + ''.join(rows) + '</tbody></table></div>',
+                            anchor=f'area-{n}'))
+        self.page('catalog.html', Head('Analyses', nav='analyses', attrs=('The analyses of the library, by area',),
+                                       aside=aside), ''.join(out))
 
     def datasets(self, records=None):
         records = data.datasets() if records is None else records
@@ -753,20 +1028,17 @@ def build(history, target, sessions=None, calls=None, datasets=None, *, transfor
     groups = list(enumerate(groups, 1))
     pages.home(sessions, groups)
     parents = {}
-    conclusions = {}
     for session in sessions:
         items = session['items']
         pages.session(session, items)
         parents.update({call['number']: (session['id'], quote(_session_page(session))) for call in items})
-        if session.get('agent') == 'hic demo' and len(items) == 1:
-            conclusions[items[0]['number']] = answer_summary(history.answer(session))
     for index, group in groups:
         filename = f'outside-{index}.html'
         pages.outside(filename, index, group)
         parents.update({call['number']: ('Calls outside a session', filename) for call in group})
     for call in history.calls if calls is None else calls:
         number = call['number']
-        pages.call(call, parents.get(number, ('Sessions', 'index.html')), conclusions.get(number, ''))
+        pages.call(call, parents.get(number, ('Sessions', 'index.html')))
     pages.datasets(datasets)
 
 

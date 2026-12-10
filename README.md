@@ -17,49 +17,49 @@ can be replayed without the agent.
 
 ## Quick start
 
-```sh
-curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash   # no root; everything goes into your home
-```
-
-From here your agent can take over: start it in your project folder (`cd <project>`, then `claude` or `codex`) and
-tell it where your contact maps are and what you want to know. The commands below are what it runs; you can type them
-yourself too.
+Install on the machine that holds your contact maps (no root; everything goes into your home):
 
 ```sh
-hic doctor                                                                   # each thing not ready ends with the command that fixes it
-hic demo                                                                     # a public mouse Micro-C example, end to end
+curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
 ```
+
+Then start your coding agent in your project folder and say what you want; the agent types the `hic` commands:
+
+```sh
+cd ~/my-project
+claude                                                                       # or codex
+```
+
+```text
+My maps are in ~/data/hic (mm10): UT is untreated, IAA is after auxin, two independent replicates each.
+What changes after auxin?
+```
+
+The agent registers the maps where they are (nothing is copied), tells you what it read (check the conditions, the
+replicates and the genome), runs the analyses and answers. `hic ui` shows the questions, answers, calls and figures
+in the browser. No maps at hand: ask it to register the two public [example maps](docs/your-data.md#example-data)
+and tell you what changes when cohesin is removed; that question took 15 minutes with Claude Code (the images and
+genome files, 3.3 GB in the light edition, come on top the first time).
 
 You need an ordinary user account and a container engine (Apptainer, Docker or Podman); the analysis software is in
-the images, each downloaded the first time a job needs it. `hic demo` asks whether A/B compartments change when
-cohesin is removed and takes about 10 minutes the first time (3.7 GB of downloads in the default light edition), 20
-seconds after. HiCAgent is tested on Linux and on an Apple-silicon Mac (Colima with Rosetta; `hic demo` took about 4 minutes there).
-[Install details](docs/install.md): requirements, macOS, light and full editions, uninstall, building from a clone.
+the images, each downloaded the first time a job needs it. HiCAgent is tested on Linux and on an Apple-silicon Mac
+(Colima with Rosetta). [Quick start](docs/quickstart.md): one question from start to finish, with what came back;
+[Examples](docs/examples.md); [Install details](docs/install.md): requirements, macOS, light and full editions,
+uninstall, building from a clone.
 
 ## Use it
 
-**In your coding agent.** Install on the machine that holds your contact maps and run the agent there: ssh in (or
-use VS Code or Cursor Remote-SSH), open Claude Code or Codex in your project folder and ask as you would ask a
-colleague. The installer links the HiCAgent skill into the agents it finds (Claude Code, Codex, Gemini CLI,
-Antigravity); the agent finds the analysis with `hic list` and `hic describe` and runs it.
+**In your coding agent (recommended).** Install on the machine that holds your contact maps and run the agent there:
+ssh in (or use VS Code or Cursor Remote-SSH), start Claude Code or Codex in your project folder and ask as you would
+ask a colleague. The installer links the HiCAgent skill into the agents it finds (Claude Code, Codex, Gemini CLI,
+Antigravity); with it the agent registers your maps, finds the analysis (`hic list`, `hic describe`) and runs it.
+The agent can do everything here: it reads every result file and writes its own code next to the library.
 
-**From the terminal, with the agent headless.**
-
-```sh
-hic ask "Do TAD boundaries weaken after auxin?" --data untreated=untreated.mcool auxin=auxin.mcool
-```
-
-`hic ask` records the files (.mcool, .cool or Juicer .hic) as a dataset, starts the agent (`--agent auto|claude|codex`) and
-records the session: question, answer, transcript and calls. Codex's sandbox cannot start Apptainer, so with Codex on
-an Apptainer host `hic ask` asks you once to allow full access or to use `--agent claude`.
-
-**From the app on your laptop, or as a service.** `hic serve` runs one process on the machine that holds the data: a
-Submit page for people, an MCP endpoint for the agent in the app on your laptop, and a queue of headless agents (Claude Code and Codex; Agy is experimental; you choose
-the model). Each submission is a session with its own folder; the page shows the answer, what it rests on and the
-figures worth looking at when the run ends. A remote agent can instead register contact maps and run `hic query`, `hic measure` and `hic compare` on the server itself
-(`hic_run`) and read the results with the read-only tools; the calls are recorded as a session, the thread between them stays in that
-agent's own conversation. It binds to 127.0.0.1 and has no accounts: one SSH tunnel reaches the pages and the endpoint, and `hic serve --print-mcp-config` prints
-the lines to open it and register the endpoint. How to use it well from an agent (what to give as the question, how to wait, long answers, figures, the download): [docs/serve.md](docs/serve.md).
+**From the app on your laptop, or through a browser.** `hic serve` on the machine that holds the data gives a Submit
+page and session pages in the browser, and an MCP endpoint for the agent in the app on your laptop (Claude Code,
+Codex, the Claude app), which runs the library's analyses there or hands a whole question to an agent on the server:
+[From your laptop, or as a service](docs/serve.md). A headless run from a terminal, `hic ask`, is in
+[Commands](docs/commands.md).
 
 ## What the agent calls
 
@@ -86,10 +86,12 @@ The same calls from Python: `import hicrun as hic`.
 
 ## Afterwards
 
+`hic ui` shows every session in the browser: the question, the answer, what it rests on, the calls, the figures and
+the files. For the rest, ask your agent ("draft the methods for this session", "export it for a colleague"); these
+are what it runs, and you can type them too:
+
 ```sh
-hic ui                                 # the history in the browser: questions, calls, results, figures, problems
 hic history                            # every session and call, in local time
-hic register <name> a.mcool b.mcool --condition a.mcool=WT --condition b.mcool=KO   # your own maps as a dataset
 hic methods                            # a methods section drafted from the run's ledger, to check
 hic export <session> <folder> [--zip]  # a bundle that reruns and verifies the run without the agent
 hic clean --dry-run                    # how much disk hic can free (only what it fetched and can fetch again)
@@ -113,7 +115,8 @@ result pages: [Changing the library](docs/assets.md).
 The documentation site is at <https://hicagent.japaneast.cloudapp.azure.com/docs/>; the same pages are in
 [docs/](docs/index.md):
 
-- Get started: [overview](docs/index.md), [install](docs/install.md), [quick start](docs/quickstart.md)
+- Get started: [overview](docs/index.md), [install](docs/install.md), [quick start](docs/quickstart.md),
+  [examples](docs/examples.md)
 - Use: [your own data](docs/your-data.md), [reading a result page](docs/results.md),
   [finding an analysis](docs/analyses.md), [running as a service](docs/serve.md),
   [coming back and replaying](docs/reproduce.md), [defaults and the library](docs/customize.md)

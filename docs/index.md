@@ -9,7 +9,32 @@ source: "README.md; src/hicrun/cli.py; src/hicrun/serve/"
 HiCAgent is a command-line tool, `hic`, and a library of Hi-C analyses that AI coding agents call. You ask a question
 about your contact maps in plain words; your coding agent (Claude Code, Codex or another agent with a shell) finds the
 analyses that answer it, runs them with `hic`, reads the result pages and writes the answer. It works on `.mcool`,
-`.cool` and Juicer `.hic` maps, on a laptop, a workstation or a shared server.
+`.cool` and Juicer `.hic` maps, on the machine that holds them (a lab server or a workstation; a Mac to try it).
+
+Once it is installed, start your agent in your project folder and say what you want, for example:
+
+```text
+My maps are in ~/data/hic (mm10): UT is untreated, IAA is after auxin, two independent replicates each. What changes after auxin?
+```
+
+[Quick start](quickstart.md) follows one such question to its answer; [Examples](examples.md) shows more.
+
+## Where to go
+
+| I want to… | Read |
+|---|---|
+| install it and see a first result | [Install](install.md), then [Quick start](quickstart.md) |
+| see what people ask and what comes back | [Examples](examples.md) |
+| analyse my own contact maps | [Your own data](your-data.md) |
+| understand what a call printed | [Reading a result page](results.md) |
+| see which analyses exist | [Finding an analysis](analyses.md) |
+| use it from the app on my laptop (Claude Code, Codex, the Claude desktop app) | [From your laptop's app](serve.md#from-your-laptops-app) |
+| run it on a shared server for colleagues who do not use a terminal | [From your laptop, or as a service](serve.md) |
+| find an old run, write its methods, hand it to a colleague | [Coming back and replaying](reproduce.md) |
+| change a default or a decision tree | [Defaults and the library](customize.md) |
+| look up a command | [Commands](commands.md) |
+| fix a problem | [FAQ and troubleshooting](faq.md) |
+| cite it, or see how it is evaluated | [Evaluation and citation](evaluation.md) |
 
 ## What it solves
 
@@ -69,7 +94,9 @@ you review the few choices that decide the conclusion instead of reading scripts
 <figcaption>Your question goes to your coding agent. The agent uses <code>hic</code> to find an analysis, read its definition and call it. The analysis settles its data-dependent choices by its decision trees and runs a standard tool in a fixed container image. The call returns a result page, which the agent reads before using the numbers, and adds every job to the call log, from which the run can be replayed without the agent.</figcaption>
 </figure>
 
-There are three kinds of call. Each prints its result page when it ends and adds one line to the run log.
+/// details | What your agent runs: three kinds of call
+
+Each prints its result page when it ends and adds one line to the run log.
 
 | Call | Command | What it does |
 |---|---|---|
@@ -77,29 +104,19 @@ There are three kinds of call. Each prints its result page when it ends and adds
 | composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and data-dependent choices it declares |
 | comparison | `hic compare` | tests one value between conditions over the dataset's design (replicates, strata, pairs) |
 
-HiCAgent is installed on the machine that holds the maps, and your agent runs there. You can reach the same calls
-three ways: in your coding agent's chat on that machine (the installer gives the agent a skill that points it at
-`hic`), from the terminal with the agent headless (`hic ask "<question>" --data <maps>`), or through `hic serve`, which
-offers web pages and an MCP endpoint, so that the app on your laptop reaches the server through one SSH tunnel. Without any
-agent, the same commands run by hand, and `import hicrun` gives them in Python.
+///
 
-## Where to go
+/// details | The three routes: your agent's chat, the app on your laptop, a browser
 
-| I want to… | Read |
-|---|---|
-| install it and see a first result | [Install](install.md), then [Quick start](quickstart.md) |
-| analyse my own contact maps | [Your own data](your-data.md) |
-| understand what a call printed | [Reading a result page](results.md) |
-| see which analyses exist | [Finding an analysis](analyses.md) |
-| use it from the app on my laptop (Claude Code, Codex, the Claude desktop app) | [From your laptop's app](serve.md#from-your-laptops-app) |
-| run it on a shared server for colleagues who do not use a terminal | [From your laptop, or as a service](serve.md) |
-| find an old run, write its methods, hand it to a colleague | [Coming back and replaying](reproduce.md) |
-| change a default or a decision tree | [Defaults and the library](customize.md) |
-| look up a command | [Commands](commands.md) |
-| fix a problem | [FAQ and troubleshooting](faq.md) |
-| cite it, or see how it is evaluated | [Evaluation and citation](evaluation.md) |
+HiCAgent is installed on the machine that holds the maps, and your agent runs there. There are three routes: your
+coding agent's chat on that machine (recommended; the installer gives the agent a skill that points it at `hic`);
+the app on your laptop, through `hic serve`'s MCP endpoint and one SSH tunnel; and a browser, through `hic serve`'s
+Submit page and session pages, for colleagues who do not use a terminal ([Install](install.md) says what the agent
+can do on each). The same commands also run by hand, and `import hicrun` gives them in Python.
 
-## Terms
+///
+
+/// details | Terms used in these pages
 
 | Term | What it is | Where you see it |
 |---|---|---|
@@ -116,5 +133,7 @@ agent, the same commands run by hand, and `import hicrun` gives them in Python.
 | data-dependent choice | a choice in an analysis where defensible options can lead to different conclusions | `## Choices`; `F1 open` for one the call left open |
 | decision tree | how the library settles a data-dependent choice: a default with its source or reason, a check on the data, or both answers side by side | `(default, a decision)`, `(default, the data decide)` |
 | project folder | the folder where you run `hic` or your agent; results go into `./hic` inside it | `<work>` in the output |
+
+///
 
 **Next:** [Install](install.md).

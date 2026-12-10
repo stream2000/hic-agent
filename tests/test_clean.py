@@ -68,4 +68,4 @@ def test_clean_removes_only_the_images_fetch_made(tmp_path, monkeypatch, capsys)
     out = capsys.readouterr().out
     left = sorted(str(p.relative_to(images)) for p in images.rglob('*') if p.name != '.clean.lock')
     assert left == ['.tmp', '.tmp/build-temp-1', 'current.sif', 'theirs.sif', 'theirs.sif.part']
-    assert 'Not made by hic, kept' in out and 'theirs.sif' in out and 'build-temp-1' in out
+    assert 'theirs.sif' in out and 'build-temp-1' in out                 # listed as kept

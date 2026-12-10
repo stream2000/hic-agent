@@ -5,7 +5,7 @@ defaults. An environment variable wins over the file. The file is the first that
 `~/.hicagent/config.yaml` and `/etc/hicrun/config.yaml` ([config.example.yaml](config.example.yaml) shows the keys).
 
 The installer writes `~/.hicagent/config.yaml` with `hic setup config`, and keeps it on a rerun. It names three
-folders under `~/.hicagent/`: `images`, `references`, `registry` (what `hic register` and `hic demo` write), and the
+folders under `~/.hicagent/`: `images`, `references`, `registry` (what `hic register` writes), and the
 asset set of the installed checkout. It writes no `work`: results, the run log and the sessions of `hic ask` (what
 `hic ui` shows) go to `./hic` in the folder a command runs in, so each project keeps its own.
 `hic setup config --set images=/data/sif` changes one key and keeps the rest; `--force` writes the file again.

@@ -11,5 +11,5 @@
   },
   "remoteEnv": {"PATH": "${containerWorkspaceFolder}/bin:${containerEnv:PATH}"},
   "postCreateCommand": "git submodule update --init && pip install --user pyyaml==6.0.2",
-  "postAttachCommand": "echo 'HiCAgent is ready: try hic demo (or hic list)'"
+  "postAttachCommand": "echo 'HiCAgent is ready: start your agent and ask (hic list shows the analyses)'"
 }

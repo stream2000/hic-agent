@@ -1,18 +1,101 @@
 ---
 title: Your own data
 status: current
-source: "src/hicrun/register.py; src/hicrun/data.py; data/registry/FIELDS.md"
+source: "src/hicrun/register.py; src/hicrun/data.py; data/registry/FIELDS.md; a session of Claude Code on ten CustardPy sample folders"
 ---
 
 # Your own data
 
-From here your agent can take over: start it in your project folder (`cd <project>`, then `claude` or `codex`) and
-tell it where your contact maps are and what you want to know. The commands below are what it runs; you can type them
-yourself too.
+Tell your agent where your contact maps are and what they are; it registers them and tells you what it read, for you
+to check. HiCAgent never changes your files.
 
-HiCAgent reads contact maps as a **dataset**: one dataset file that names each map, its condition and, where there
-are any, its biological replicates and pairs. The comparison step tests over that design, so the dataset file is
-where you say what an independent replicate is. HiCAgent never changes your files.
+## What to tell your agent
+
+In your project folder (`cd <project>`, then `claude` or `codex`), say in one message:
+
+```text
+My Hi-C maps are the CustardPy folders in /data/hic/huvec/ (hg38): Control_rep1 and Control_rep2 are untreated,
+TNF_1h_rep1 and TNF_1h_rep2 are after 1 h of TNF; the two replicates of each are independent cultures.
+Don't change anything in those folders. Did TNF change the 3D organisation?
+```
+
+- **Where**: the files, the folder that holds them (for CustardPy, its `Cooler_<genome>` folder with one folder per
+  sample), or public URLs. The maps are read where they are, never copied.
+- **Which sample is which**: the condition of each map, and the replicate number when the names do not say it.
+- **The replicates**: independent (biological) or repeats of one source (technical), when you know it.
+- **The genome** (hg38, mm10, ...) when the files do not record it.
+- **Batches and pairs**, when it matters: which samples were made together, which treated sample goes with which
+  control.
+
+## What it prints back, and what to check
+
+The agent registers the maps (`hic register`) and shows you the samples it read:
+
+```console
+$ hic samples huvec
+Dataset('huvec', 4 samples, assembly hg38)
+
+sample        condition  unit          unit_basis                  replicate  …
+Control_rep1  Control    Control_rep1  registered biological_unit  1          …
+Control_rep2  Control    Control_rep2  registered biological_unit  2          …
+TNF_1h_rep1   TNF_1h     TNF_1h_rep1   registered biological_unit  1          …
+TNF_1h_rep2   TNF_1h     TNF_1h_rep2   registered biological_unit  2          …
+```
+
+Check each sample's condition and replicate number, whether the replicates count as biological (`unit_basis`), and the
+genome (`assembly hg38`). If something is wrong, tell the agent and it registers the dataset again, changing only what
+you said. When you did not say what the replicates are or the files do not record the genome, the agent asks you
+before it compares conditions.
+
+/// details | The whole registration output
+
+```console
+$ hic register huvec <CustardPyResults>/Cooler_hg38/*/cool/contact.bwa.q30.mcool --replicates biological
+hic register: sample names from the folders that tell the files apart: Control_rep1, Control_rep2, TNF_1h_rep1, TNF_1h_rep2
+hic register: conditions and replicates read from the sample names: Control_rep1 Control 1; Control_rep2 Control 2; TNF_1h_rep1 TNF_1h 1; TNF_1h_rep2 TNF_1h 2 (--condition and --replicate set them instead)
+hic register: found in the sample folders under <CustardPyResults>/Cooler_hg38, registered with the maps:
+hic register: Control_rep1: pipeline QC qc_report/pairtools_dedup.stats.txt; loop calls hiccups_SCALE, mustache_5kb; significant contacts (Fit-Hi-C) fithic_contacts_25000
+...
+hic register: library_batches prints the pipeline QC (mapping, duplicates, valid pairs; pair orientation by distance where pairtools stats carry it) beside the composition it reads from the maps
+hic register: the numbered replicates are registered as biological (biological_unit: each its own unit)
+
+$ hic samples huvec
+Dataset('huvec', 4 samples, assembly hg38)
+
+sample        condition  unit          unit_basis                  replicate  resolutions
+Control_rep1  Control    Control_rep1  registered biological_unit  1          5000,10000,25000,50000,100000,…
+Control_rep2  Control    Control_rep2  registered biological_unit  2          5000,10000,25000,50000,100000,…
+TNF_1h_rep1   TNF_1h     TNF_1h_rep1   registered biological_unit  1          5000,10000,25000,50000,100000,…
+TNF_1h_rep2   TNF_1h     TNF_1h_rep2   registered biological_unit  2          5000,10000,25000,50000,100000,…
+```
+
+It also found, beside each map, the pipeline's QC and its loop calls; later analyses use them.
+
+///
+
+## Replicates, pairs and batches
+
+A comparison tests over independent biological replicates (a "unit" on the result page: one donor, animal or clone).
+Biological replicates (different cultures, animals, donors) each count as one unit; technical repeats of one source
+count once together. Not said, a comparison counts each map on its own and says it does not know which are
+independent.
+Registering writes conditions, replicates, whether they are biological, pairs (`--paired-control <sample>=<control>`)
+and batches (`--batch <sample>=<batch>`). The other design fields go into the dataset file
+(`~/.hicagent/registry/<name>.yaml`): tell the agent which samples were made together or paired and it writes them
+(or edit the file yourself):
+
+| Field | When to set it |
+|---|---|
+| `biological_unit` | several maps (sequencing libraries) come from one donor, animal or clone: they are averaged into one unit before testing (`--replicates` writes the simple cases) |
+| `paired_control` | a treated sample was paired with a control in the experiment: per-sample changes use the pair (`--paired-control` writes it) |
+| `batch`, `cohort` | samples were made in batches or come from cohorts that hold both conditions: the test compares inside each (`--batch` writes `batch`) |
+| `series` | a time course: three or more time points are also tested for a trend over their order |
+| `files.features` | published TAD or loop calls that come with the data, or the loop calls of a pipeline's sample folder (`hic register` records them) |
+
+Without `biological_unit`, each map is its own unit and the result page says the units are not recorded. With one
+unit per condition, the result page states that a difference is between these two maps, not yet between the
+conditions. Every field, and a minimal file written by hand, is in
+[Dataset file fields](../data/registry/FIELDS.md).
 
 ## Supported formats
 
@@ -25,10 +108,10 @@ where you say what an independent replicate is. HiCAgent never changes your file
 One file is one sample. Maps balanced with ICE are checked before use; a map whose weights are unusable is balanced
 again once on a copy.
 
-## Describe your samples
+/// details | By hand in a terminal
 
-`hic register` records which file is which sample, condition and replicate (a sample sheet) as a dataset, without
-copying the files. Give the files where they are. In your project folder (where you run `hic` and your agent):
+What the agent runs, if you prefer to type it. Two maps named after their samples (here symbolic links to the
+[example data](#example-data); a link is read where its target is):
 
 ```console
 $ hic register rad21 maps/UT_rep1.mcool maps/IAA_rep1.mcool --assembly mm10
@@ -46,33 +129,14 @@ UT_rep1   UT         UT_rep1   library (no unit registered)  1          1000,500
 IAA_rep1  IAA        IAA_rep1  library (no unit registered)  1          1000,5000,10000,30000,50000,100000,250000,…
 ```
 
-Here the two files are symbolic links named after the samples; a link is named by its own name, so it reads the
-target where it is. With one map per condition there is nothing for `--replicates` to say: the result page states that
-a difference is between these two maps.
-
-With replicates, from a pipeline that writes one folder a sample (CustardPy's `<sample>/cool/contact.bwa.q30.mcool`):
-
-```console
-$ hic register huvec <CustardPyResults>/Cooler_hg38/*/cool/contact.bwa.q30.mcool
-hic register: sample names from the folders that tell the files apart: Control_rep1, Control_rep2, TNF_1h_rep1, TNF_1h_rep2
-hic register: conditions and replicates read from the sample names: Control_rep1 Control 1; Control_rep2 Control 2; TNF_1h_rep1 TNF_1h 1; TNF_1h_rep2 TNF_1h 2 (--condition and --replicate set them instead)
-hic register: found in the sample folders under <CustardPyResults>/Cooler_hg38, registered with the maps:
-hic register: Control_rep1: pipeline QC qc_report/pairtools_dedup.stats.txt; loop calls hiccups_SCALE, mustache_5kb; significant contacts (Fit-Hi-C) fithic_contacts_25000
-...
-hic register: the replicates are not said to be biological or technical, so a comparison counts each library as a unit and says the units are unknown; --replicates biological (or technical) says it
-```
-
-If the two replicates of each condition are independent cultures, say so: the same command with
-`--replicates biological` updates the dataset, and a comparison then tests over two units a side.
+The CustardPy command is at the top of "The whole registration output" above.
 
 - **Names.** Each sample is named by its file stem. Files that share a name, as pipeline outputs do
   (`<sample>/mcool/contact.mcool`), are named by the folders that tell them apart. A name of the form
   `<condition>_rep<N>` gives the condition and the replicate; otherwise give `--condition <sample>=<label>` and
   `--replicate <sample>=<N>`. Check what `hic register` prints against what you know.
-- **Replicates.** `--replicates biological` says the numbered replicates are independent biological replicates (each
-  counts on its own in a comparison); `technical` says they are repeats of one source (a condition's replicates count
-  once). Give it only when you know; without it the comparison counts each map and says it does not know which are
-  independent.
+- **Replicates.** `--replicates biological` (or `technical`) writes what the numbered replicates are
+  ([Replicates and pairs](#replicates-pairs-and-batches)); give it only when you know.
 - **Public maps.** A public `http(s)` URL instead of a file is downloaded once into `~/.hicagent/data/<name>/` (the
   `data` setting) and recorded, so an exported run can fetch it again.
 - **Assembly.** `--assembly` is read from the files when they say it, and refused when the maps' chromosome sizes
@@ -80,51 +144,60 @@ If the two replicates of each condition are independent cultures, say so: the sa
   command that gives it (`hic register <name> --assembly <build>`); analyses that need the genome cannot run until
   then.
 - **Registering again.** Under the same name, with the same files or none, `hic register` changes only what you give
-  (an assembly, a condition, `--replicates`) and prints what changed; sample names, hand-written units and design
+  (an assembly, a condition, `--replicates`, a pair, a batch) and prints what changed; sample names, hand-written units and design
   fields (`paired_control`, `batch`, `series`), notes and feature files stay. Other files under a taken name are
   refused: to add a sample, describe the whole set under a new name, or add the sample to the dataset file by hand.
-- **Several samples.** `--condition` and `--replicate` are given once per sample.
-- **Pipeline folders.** For a map in a CustardPy sample folder it also records the pairtools QC beside it
-  (`hic measure library_batches <dataset>` prints the mapped, duplicate and valid-pair fractions) and the loop calls already made
+- **Several samples.** `--condition`, `--replicate`, `--paired-control` and `--batch` are given once per sample.
+- **Pipeline folders.** For a map in a CustardPy sample folder it also records the pipeline QC beside it (pairtools
+  stats, or Juicer's statistics beside a `.hic` in `aligned/`; `hic measure library_batches <dataset>` prints the
+  mapped, duplicate and valid-pair fractions, and the pair orientation by distance where pairtools stats carry it) and the loop calls already made
   (HiCCUPS, Mustache) and Fit-Hi-C's significant contacts as feature files.
 - **From your laptop's app.** Through `hic serve`, tell your agent where the contact maps are on the server (or their
   public URLs): it runs `hic register` there with `hic_run` and `argv=["register", "<name>", "<path on the server>", ...]`,
   the same command with the same checks, and the dataset is the server's ([From your laptop's app](serve.md#from-your-laptops-app)).
 
-`hic register rad21 --check` checks the dataset file against the files later.
 
-## Replicates and pairs
+`hic register <name> --check` checks the dataset file against the files later; `hic samples <name>` lists the samples.
 
-A comparison tests over independent biological replicates (a "unit" on the result page: one donor, animal or clone).
-`hic register` writes conditions, replicates and whether they are biological. The other design fields go into the
-dataset file (`~/.hicagent/registry/<name>.yaml`), which you edit by hand:
+///
 
-| Field | When to set it |
-|---|---|
-| `biological_unit` | several maps (sequencing libraries) come from one donor, animal or clone: they are averaged into one unit before testing (`--replicates` writes the simple cases) |
-| `paired_control` | a treated sample was paired with a control in the experiment: per-sample changes use the pair |
-| `batch`, `cohort` | samples were made in batches or come from cohorts that hold both conditions: the test compares inside each |
-| `series` | a time course: three or more time points are also tested for a trend over their order |
-| `files.features` | published TAD or loop calls that come with the data, or the loop calls of a pipeline's sample folder (`hic register` records them) |
+## Example data
 
-Without `biological_unit`, each map is its own unit and the result page says the units are not recorded. With one
-unit per condition, the result page states that a difference is between these two maps, not yet between the
-conditions. Every field, and a minimal file written by hand, is in
-[Dataset file fields](../data/registry/FIELDS.md).
+Two public Micro-C maps of mouse ES cells, to try HiCAgent without maps of your own: RAD21-degron cells untreated
+(`UT`) and after auxin (`IAA`), which removes cohesin; chr1 and chr12 of mm10, MAPQ 30, one map per condition
+(Hsieh et al. 2022, Nat Genet 54:1919; GEO GSE178982; the mcool files Open2C keeps on OSF for the cooltools
+tutorials). Registered, they are the dataset `demo_rad21`, the one the examples on these pages use.
 
-## Ask about them
+Say to your agent:
 
-In your agent's chat, opened in your project folder, name the dataset or the files; or from the terminal:
-
-```sh
-hic ask "Do TAD boundaries weaken after auxin?" --data rad21
+```text
+Register the two example maps at https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool and https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool (RAD21 degron mouse ES cells, untreated UT and auxin IAA, mm10) as demo_rad21, then tell me what changes when cohesin is removed.
 ```
 
-An agent given files that are not in a dataset yet runs `hic register` itself. Without an agent:
+`hic register` downloads each map once into `~/.hicagent/data/demo_rad21/`; when the site's copy cannot be reached, it
+fetches the OSF file and checks it against the same MD5.
+
+/// details | By hand, the two files and their checksums
 
 ```sh
-hic describe boundary_comparison --detail
-hic query boundary_comparison rad21 reference=UT condition=IAA
+hic register demo_rad21 https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool \
+  https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool --assembly mm10 \
+  --condition dRAD21_UT.mm10.mapq_30=UT --condition dRAD21_IAA.mm10.mapq_30=IAA
 ```
+
+
+| Map | MD5 | Size |
+|---|---|---|
+| UT | `2ff91a7def1a9dd3e1f9b62d89d579a7` | 102 MB |
+| IAA | `40087388c443aae19110fdf099738c06` | 296 MB |
+
+On the project site, and on OSF (the same files):
+
+```text
+https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool    https://osf.io/u75pd/download
+https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool   https://osf.io/5xaut/download
+```
+
+///
 
 **Next:** [Reading a result page](results.md).

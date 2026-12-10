@@ -4,7 +4,7 @@ HICRUN_CONFIG is not set (config.config_file). Every folder is under ~/.hicagent
   assets      the asset set of this checkout (<checkout>/assets)
   images      ~/.hicagent/images       compute images, pulled there on first use
   references  ~/.hicagent/references   per-assembly tables, made there on first use
-  registry    ~/.hicagent/registry     dataset registrations (hic register, hic demo)
+  registry    ~/.hicagent/registry     dataset registrations (hic register)
   work        not written: ./hic under the folder a command runs in, so a project's results, run log and
               sessions sit in that project (hic ui and hic history there read them); --set work=<folder> for one
               folder whatever the current one

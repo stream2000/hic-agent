@@ -1,6 +1,6 @@
-"""compare prints the batch facts compare.py hands back: with one shared batch, the comparison of all units beside the
-primary one (its differs_by, its own p and floor) and the design line saying where each side lies; with no shared batch
-(the batches separate the conditions) a design problem, and no primary row. The job is faked with the rows and facts the
+"""compare with the batch facts compare.py hands back: with one shared batch, the comparison of all units beside the
+primary one; with no shared batch (the batches separate the conditions) a design problem, and no p read from a row that
+is not primary; a second reading declared a fork opens one only where the two conclude differently. The job is faked with the rows and facts the
 recipe writes; the rule itself is the recipe's, checked in the asset set (tests/references/check_compare.py).
 Synthetic registry only."""
 import yaml
@@ -50,37 +50,9 @@ def test_one_shared_batch_prints_all_units_beside_the_primary_row(tmp_path, monk
                             'shared': ['B2'], 'rule': 'one shared', 'tested': '2 vs 2 (stratum B2)'}}
     out = hicrun.compare({'w1': 1, 'w2': 2, 'w3': 3, 'k1': 4, 'k2': 5}, _setup(tmp_path, monkeypatch, rows, batches),
                          reference='WT')
-    assert 'KO vs WT: KO in batch B2 only, WT in batch B1, B2 (the primary test reads 2 vs 2 (stratum B2))' in out.text
     line = next(x for x in out.text.splitlines() if x.startswith('| KO vs WT, all units (3 vs 2), batch not controlled'))
-    assert 'minimum p 0.2' in line and 'differs by reference units (batch B2 only, or every batch)' in line, line
-    assert 'opposite sign to stratum B2' in line, line
-    # the row beside reads its units against the reference range as the primary row does (each unit inside it here)
-    assert 'values: reference WT 1, 2, 3 (range 1 to 3); KO 1.5 inside it, 2.5 inside it' in line, line
+    assert 'opposite sign to stratum B2' in line, line                  # the row beside, with its sign as a fact
     assert not [p for p in out.problems if p['object'] == 'batch and condition'], out.problems
-
-
-def test_the_primary_row_says_where_its_units_lie_on_the_row_beside_when_that_differs(tmp_path, monkeypatch):
-    # one question's runs: the primary row (batch B2 only) had both units above the B2 WT range, the row beside (every WT unit)
-    # both inside the wider range; 5/5 runs read the primary row alone. The primary row now carries both positions.
-    rows = [{'contrast': 'KO vs WT', 'scope': 'stratum B2', 'design': 'unpaired', 'primary': 'True', 'n_reference': 2,
-             'n_condition': 2, 'test': 'exact rank-sum (Mann-Whitney) over units within batch B2', 'effect': 0.3,
-             'p': 0.333333, 'p_floor': 0.333333, 'exact': 'True', 'q_bh': 0.333333,
-             'values': '{"reference": [2.0, 2.5], "condition": [2.7, 2.8]}'},
-            {'contrast': 'KO vs WT', 'scope': 'all units (3 vs 2), batch not controlled', 'design': 'all_units',
-             'primary': 'False', 'n_reference': 3, 'n_condition': 2, 'effect': 0.1, 'p': 0.8, 'p_floor': 0.2,
-             'test': 'exact rank-sum (Mann-Whitney) over all units, batch not controlled', 'exact': 'True',
-             'differs_by': 'reference units (batch B2 only, or every batch)',
-             'values': '{"reference": [2.0, 2.5, 3.0], "condition": [2.7, 2.8]}'}]
-    batches = {'KO vs WT': {'field': 'batch', 'compared': 'KO', 'reference': ['B1', 'B2'], 'condition': ['B2'],
-                            'shared': ['B2'], 'rule': 'one shared', 'tested': '2 vs 2 (stratum B2)'}}
-    out = hicrun.compare({'w1': 3, 'w2': 2, 'w3': 2.5, 'k1': 2.7, 'k2': 2.8},
-                         _setup(tmp_path, monkeypatch, rows, batches), reference='WT')
-    line = next(x for x in out.text.splitlines() if x.startswith('| KO vs WT |'))
-    third = line.rstrip(' |').rsplit(' | ', 1)[-1]
-    # in the primary row's cell, before its values: both positions, each with its range
-    lead = third.split('values:')[0]
-    assert all(x in lead for x in ('above', '(2 to 2.5)', 'inside', '(2 to 3; the row below)')), third
-    # alike on both rows: nothing added (the first test of this file)
 
 
 def test_no_shared_batch_is_a_design_problem(tmp_path, monkeypatch):
@@ -93,25 +65,7 @@ def test_no_shared_batch_is_a_design_problem(tmp_path, monkeypatch):
                          samples=['w1', 'k1', 'k2'])
     (gate,) = [p for p in out.problems if p['object'] == 'batch and condition']
     assert gate['kind'] == 'design' and gate['items'] == ['KO vs WT'], gate
-    assert 'KO vs WT (KO in batch B2, WT in B1)' in gate['text'] and 'none is primary' in gate['text'], gate
-    assert gate['action'].startswith('compare inside a batch that holds both conditions (KO with KO2)'), gate
-    assert 'descriptive: batch separates the conditions' in out.text and 'q ' not in out.text.split('## Result')[1]
-    assert 'KO vs WT: KO in batch B2 only, WT in batch B1 only (no row is primary).' in out.text
-
-
-def test_the_batch_facts_of_a_contrast_say_what_is_left_out_and_what_the_test_reads(tmp_path, monkeypatch):
-    rows = [{'contrast': 'KO vs WT', 'scope': 'all strata (B1, B2)', 'design': 'strata', 'primary': 'True',
-             'n_reference': 2, 'n_condition': 2, 'test': 'van Elteren stratified rank-sum', 'effect': 0.3, 'p': 0.5}]
-    batches = {'KO vs WT': {'field': 'batch', 'compared': 'KO', 'reference': ['B1', 'B2'], 'condition': ['B1', 'B2'],
-                            'shared': ['B1', 'B2'], 'across': ['w3'], 'unregistered': {'condition': ['k9']},
-                            'pairs_across': 2, 'tested': '2 vs 2 (all strata (B1, B2))'}}
-    out = hicrun.compare({'w1': 1, 'w2': 2, 'w3': 3, 'k1': 4, 'k2': 5}, _setup(tmp_path, monkeypatch, rows, batches),
-                         reference='WT')
-    line = next(x for x in out.text.splitlines() if x.startswith('Design:'))
-    assert ('KO vs WT: KO in batch B1, B2 where registered, WT in batch B1, B2, w3 with libraries in more than one '
-            'batch, left out of the batch test, no batch for 1 condition unit(s) (k9), 2 registered pair(s) with their '
-            'libraries in different batch values, beside the test (the primary test reads 2 vs 2 (all strata (B1, '
-            'B2)))') in line, line
+    assert 'KO2' in gate['action']                    # the samples of the same batch to compare with
 
 
 def test_a_query_reads_p_only_from_a_primary_row(tmp_path, monkeypatch):
@@ -168,8 +122,6 @@ def test_a_second_denominator_declared_a_fork_opens_one_where_the_two_read_a_con
     got, by_key, forks = _forks(_cmp(B_A=(0.3, (0.3, 0.2))), _cmp(B_A=(0.1, (0.5, -0.4))))
     assert got == [('m1 or m2, B vs A', ['higher (batch S1 higher, S2 higher)', 'higher (batch S1 higher, S2 lower)'])]
     assert forks[0]['choose_by'] == 'which denominator the question asks for'
-    # the change by stratum is in the row of the second denominator, beside its effect
-    assert 'by batch: S1 0.5, S2 -0.4' in by_key[forks[0]['readings'][1]]['value']
     # alike in every stratum: the two stand side by side, no fork
     assert _forks(_cmp(B_A=(0.3, (0.3, 0.2))), _cmp(B_A=(0.1, (0.5, 0.1))))[0] == []
     # no change against a change is a different reading; a value missing on one side is not

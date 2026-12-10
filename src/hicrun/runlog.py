@@ -113,7 +113,6 @@ def call(kind=None, name=None, label=None):
 
 
 SESSION_ENV = 'HICRUN_SESSION_ID'
-_SESSION = contextvars.ContextVar('hicrun_session', default=None)
 CALLS = '.calls'
 CALL_ENV = 'HICRUN_CALL_ID'     # the id of the call this process was started for (hicrun.detach)
 
@@ -175,18 +174,9 @@ def alive(pid, start=None):
 
 
 def session_id():
-    """The session a call started now belongs to: the one it runs in (in_session: hic demo), the one of its process
-    (HICRUN_SESSION_ID: hic ask), else the open question of a chat (hic session), else None."""
-    return _SESSION.get() or os.environ.get(SESSION_ENV) or chat_session()
-
-
-@contextlib.contextmanager
-def in_session(session_id):
-    token = _SESSION.set(session_id)
-    try:
-        yield
-    finally:
-        _SESSION.reset(token)
+    """The session a call started now belongs to: the one of its process (HICRUN_SESSION_ID: hic ask, hic serve),
+    else the open question of a chat (hic session), else None."""
+    return os.environ.get(SESSION_ENV) or chat_session()
 
 
 def identify(entry):

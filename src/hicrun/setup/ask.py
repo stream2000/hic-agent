@@ -94,11 +94,13 @@ def choose_agent(wanted='auto', allow_agy=False):
 # ---- data -----------------------------------------------------------------------------------------------------------
 
 def resolve_data(items, session_id, out=say):
-    """(dataset names, [(label, path)]) for the --data items: registered dataset names are used as they are; map files
-    (path, or condition=path) become one dataset, ask-<session id>, registered by hicrun.register (assembly and
-    resolutions read from the files; a file without a condition gets its stem)."""
+    """(dataset names, [(label, path)], [path]) for the --data items: registered dataset names are used as they are;
+    map files (path, or condition=path) become one dataset, ask-<session id>, registered by hicrun.register (assembly
+    and resolutions read from the files; a file without a condition gets its stem); any other file or folder (a sample
+    sheet, a gene list, a folder of tables) is a side file, handed to the agent read-only and named in its prompt."""
     from hicrun import data
-    names, files = [], []
+    from hicrun.register import MAP_SUFFIXES
+    names, files, side = [], [], []
     registered = data.datasets() if items else {}
     for item in items:
         if item in registered:
@@ -106,9 +108,12 @@ def resolve_data(items, session_id, out=say):
             continue
         label, sep, path = item.partition('=')
         label, p = (label, Path(path).expanduser()) if sep else ('', Path(item).expanduser())
-        if not p.is_file():
+        if not p.exists():
             raise SystemExit(f'hic ask: --data {item}: not a registered dataset ({", ".join(registered) or "none"}) '
                              'and not a file')
+        if p.is_dir() or not p.name.endswith(MAP_SUFFIXES):
+            side.append(str(p.resolve()))
+            continue
         files.append((label, str(p.resolve())))
     if files:
         from hicrun import register
@@ -116,7 +121,7 @@ def resolve_data(items, session_id, out=say):
         target = register.register(name, [f for _, f in files], None, {f: label for label, f in files if label})
         out(f'  registered {len(files)} file(s) as dataset {name}: {target}')
         names.append(name)
-    return names, files
+    return names, files, side
 
 
 # ---- the prompt and the agent's command -----------------------------------------------------------------------------
@@ -144,8 +149,9 @@ def image_python():
     return f' In {sif.name}, the Python with numpy, pandas and matplotlib is `{record["python"]}`.'
 
 
-def prompt_text(question, datasets, files, work, folder, own_code=''):
-    """The agent's prompt; `own_code` is the paragraph of its access (Access.prompt)."""
+def prompt_text(question, datasets, files, work, folder, own_code='', side=()):
+    """The agent's prompt; `own_code` is the paragraph of its access (Access.prompt); `side` the files the user gave
+    that are not contact maps."""
     if datasets:
         listed = ', '.join(f'`{n}`' for n in datasets)
         where = f'The data: dataset {listed} (registered; `hic samples <dataset>` shows its samples and files).'
@@ -153,6 +159,9 @@ def prompt_text(question, datasets, files, work, folder, own_code=''):
             where += ' It holds the files the user gave: ' + ', '.join(p for _, p in files) + '.'
     else:
         where = 'No data were named: `hic datasets` lists the registered datasets.'
+    if side:
+        where += (' The user also gave these files, which are not contact maps (read them; they are read-only): '
+                  + ', '.join(side) + '.')
     return f'''{question}
 
 {where}
@@ -283,12 +292,13 @@ def _map_files(registry_file):
     return found
 
 
-def sandbox_command(folder, work, env, keep=(), agent='claude'):
+def sandbox_command(folder, work, env, keep=(), agent='claude', side=()):
     """(argv, host env, box) that run the agent (Claude Code or Codex) in an Apptainer sandbox (hicrun.sandbox, the evaluation's). It sees,
     read-write, the work folder (the session folder is in it), the images and the references (an image or a reference
     a job first needs is fetched or built there), the registry folders and the download folder (config.data()), so the
     agent registers maps as an agent with a shell does; read-only, hic's checkout and Python, the asset set, the
-    heavy-job store and cache, and every file a registration names. Its home and /tmp are folders of `box`, a private
+    heavy-job store and cache, every file a registration names and the side files given with the question (`side`:
+    files and folders that are not contact maps). Its home and /tmp are folders of `box`, a private
     temporary folder (0700) removed when the run ends. The processes inside keep the host's process ids, so the run's
     calls can be stopped from outside (hicrun.detach). Its login and config files (sandbox.agent_binds; Codex's from
     the CODEX_HOME of `env`, a profile's own, else the user's) are bound in its home. `env`: the environment `hic ask`
@@ -298,14 +308,14 @@ def sandbox_command(folder, work, env, keep=(), agent='claude'):
     import tempfile
     box = Path(tempfile.mkdtemp(prefix='hic-sandbox-'))
     try:
-        return _sandbox_in(box, folder, work, env, keep, agent)
+        return _sandbox_in(box, folder, work, env, keep, agent, side)
     except BaseException:
         import shutil
         shutil.rmtree(box, ignore_errors=True)        # nothing is left in /tmp by a sandbox that could not be made
         raise
 
 
-def _sandbox_in(box, folder, work, env, keep, agent):
+def _sandbox_in(box, folder, work, env, keep, agent, side=()):
     import yaml
     from hicrun import data, sandbox, settings
     home, tmp, var_tmp, root = box / 'home', box / 'tmp', box / 'var-tmp', box / 'rootfs'
@@ -361,6 +371,8 @@ def _sandbox_in(box, folder, work, env, keep, agent):
     for registry_file in data._registry_files():
         for target, source in _map_files(registry_file).items():
             add(target, source)
+    for path in side:
+        add(path)
     sandbox.build(root, binds)
     conf = root / CONFIG_INSIDE.lstrip('/')
     conf.mkdir(parents=True, exist_ok=True)
@@ -519,8 +531,8 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
         prior = {}
     out(f'hic ask: {chosen["name"]} {chosen["version"]} ({why}; {chosen["logged_in"] or "login not found"})')
     out(f'  session {sid}: {folder} (its README says what is where when the run ends)')
-    datasets, files = resolve_data(list(data_items), sid, out=out)
-    prompt = prompt_text(question, datasets, files, work, folder, access.prompt)
+    datasets, files, side = resolve_data(list(data_items), sid, out=out)
+    prompt = prompt_text(question, datasets, files, work, folder, access.prompt, side)
     fixed = (prior.get('spec') or {}).get('parameters') or []
     if fixed:       # only a run with parameters fixed at submit says so; every other prompt is unchanged
         prompt += ('\nFixed for this run by the person who asked (hic applies them to every call that does not give '
@@ -540,7 +552,7 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
               'mode': 'interactive', 'spec': spec, 'queued_at': prior.get('queued_at'),
               'model': model or '', 'started': now(), 'ended': None, 'status': 'running',
               'pid': os.getpid(), 'host': os.uname().nodename,
-              'data': datasets + [p for _, p in files], 'answer': 'answer.md', 'transcript': 'log/transcript.jsonl',
+              'data': datasets + [p for _, p in files] + side, 'answer': 'answer.md', 'transcript': 'log/transcript.jsonl',
               'call_attribution': 'session_id', 'calls': [], 'command': argv, 'access': access.note, 'own_code': access.mode,
               'usage': {}, 'cost_usd': None, 'exit_code': None}
     write_session(folder, record)
@@ -561,7 +573,7 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
     box = None
     if access.mode == 'sandbox':        # the agent's argv runs inside; the agent's own environment goes in with it
         wrap, env, box = sandbox_command(folder, work, env, keep=list((profile or {}).get('env') or {}),
-                                         agent=chosen['name'])
+                                         agent=chosen['name'], side=side)
         argv = wrap + argv
     follower = Follower(chosen['name'], work, first, sid, out=out)
     out('  working (Ctrl-C stops the agent); each hic call is shown as it starts:')

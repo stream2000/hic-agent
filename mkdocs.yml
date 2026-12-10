@@ -13,6 +13,7 @@ nav:
       - Overview: index.md
       - Install: install.md
       - Quick start: quickstart.md
+      - Examples: examples.md
   - Use:
       - Your own data: your-data.md
       - Reading a result page: results.md

@@ -13,6 +13,8 @@ source: "docs/zh/MIRRORS.tsv"
 |---|---|---|
 | [README.zh.md](README.zh.md) | `README.md` | 安装和使用 |
 | [install.zh.md](install.zh.md) | `docs/install.md` | 安装：要求、轻量版和完整版、安装程序打印什么、卸载、从克隆的仓库用 |
+| [quickstart.zh.md](quickstart.zh.md) | `docs/quickstart.md` | 快速开始：对 agent 说一句话，从头到尾走一遍 demo |
+| [examples.zh.md](examples.zh.md) | `docs/examples.md` | 例子：每种用法说什么、得到什么图、库指出了什么 |
 | [assets.zh.md](assets.zh.md) | `docs/assets.md` | 改库：已并入英文的「默认值和库」页，这里只留转向 |
 | [serve.zh.md](serve.zh.md) | `docs/serve.md` | 把 HiCAgent 当服务运行：MCP 端点和工具、交出问题或自己跑分析、记录了什么 |
 | [USAGE.zh.md](USAGE.zh.md) | `src/hicrun/USAGE.md` | agent 读的使用说明 |

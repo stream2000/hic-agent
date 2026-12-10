@@ -40,7 +40,9 @@ TOOLS = [
                     'out unless the user asks for one. Returns a job id at once; follow it with hic_job wait=50.',
      'inputSchema': {'type': 'object', 'properties': {
          'question': _STR, 'data': {'type': ['string', 'array'], 'items': _STR,
-                                    'description': 'a registered dataset, or files on the server'},
+                                    'description': 'a registered dataset, or files on the server: contact maps, and '
+                                                   'other files or folders (a sample sheet, a gene table) the agent '
+                                                   'reads as they are'},
          'profile': {**_STR, 'description': 'from hic_profiles; default the first'},
          'assets': {**_STR, 'description': 'a library version hic_profiles offers; default the running one'},
          'parameters': {'type': 'array', 'items': _STR, 'description': '"<measure or query>.<parameter>=<value>" to fix'},
@@ -117,7 +119,7 @@ def job_text(sid, wait=0, start=0):
         lines.append('Calls so far: ' + '; '.join(f'{c["number"]} {c["name"]} ({c["status"]})' for c in calls_so_far))
     if record['status'] in jobs.ACTIVE:
         if now:
-            lines.append('Running now: ' + calls.heartbeat(now)[len('hic wait: '):])
+            lines.append(remote.running(now))
         lines.append('Not finished: call hic_job again with wait=50.')
         return '\n'.join(lines)
     _SAID.pop(sid, None)

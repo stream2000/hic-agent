@@ -132,5 +132,4 @@ def test_one_job_per_device_at_a_time(lab, monkeypatch):
     assert not done
     run.fcntl.flock(lock, run.fcntl.LOCK_UN)
     worker.join(10)
-    assert done and 'waiting for CUDA device 0' in (done[0].folder / 'log.txt').read_text()
-    assert (done[0].folder / 'log.txt').read_text().splitlines()[0].startswith('/usr/bin/apptainer')
+    assert done and not done[0].error

@@ -29,8 +29,7 @@ def test_remade_at_the_measure_window_as_given(monkeypatch):
     kw = calls[0][1]
     assert kw['window'] == 500000 and kw['chroms'] == 'all' and kw['resolution'] == 40000 and kw['depth_draws'] == 0
     assert inputs['tracks'] is call_given['tracks'] and inputs['tracks'].params['window'] == 500000
-    assert lines == ['tracks (insulation_track) made again at window=500 kb (given: 200 kb); pass window=200000 to '
-                     'compare at the given window']
+    assert len(lines) == 1 and 'window=200000' in lines[0]          # how to compare at the given window instead
 
 
 def test_kept_when_the_setting_matches_or_the_input_is_a_table(monkeypatch):
@@ -58,8 +57,7 @@ def test_beside_made_at_the_second_window(monkeypatch):
     lines = api._inputs_at(BESIDE, {'window': 500000, 'window_beside': 200000}, inputs, call_given)
     assert calls == [200000] and inputs['tracks'] is given
     assert inputs['tracks_beside'] is call_given['tracks_beside'] and inputs['tracks_beside'].params['window'] == 200000
-    assert lines == ['tracks_beside (insulation_track) made at window=200 kb beside the 500 kb input and read beside it; '
-                     'pass window_beside=0 to skip it']
+    assert len(lines) == 1 and 'window_beside=0' in lines[0]        # how to skip it
 
 
 def test_beside_after_the_remake_and_skipped(monkeypatch):

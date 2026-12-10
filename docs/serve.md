@@ -6,8 +6,8 @@ source: "src/hicrun/serve/; src/hicrun/mcp.py; src/hicrun/session_folder.py; src
 
 # From your laptop, or as a service
 
-`hic serve` runs one process on the machine that holds the data and the images: web pages (a Submit page, the result
-page of every session), an MCP endpoint for the agent in the app on your laptop, and a queue of headless agents. The
+`hic serve` runs one process on the machine that holds the data and the images: web pages (a Submit page, the page
+of every session), an MCP endpoint for the agent in the app on your laptop, and a queue of headless agents. The
 pages and the endpoint share one port, so one SSH tunnel serves both. Use it when the contact maps live on a shared
 server.
 
@@ -22,6 +22,8 @@ From a laptop: https://hicagent.japaneast.cloudapp.azure.com/docs/serve.html#fro
 The port is the `ui_port` setting, 8765, or `--port`; if the port is taken it uses the next free one and prints that
 one. It binds to 127.0.0.1 and has no accounts. If you forward to a different local port, set `serve_public_url` so
 the links in the replies match.
+
+/// details | A shared machine, a password, opening it to a network, keeping it running
 
 To open it to a network instead, give an address to listen on and a user and password:
 
@@ -42,6 +44,8 @@ running after you log out, start it as a user service, for example
 `systemd-run --user --unit=hic-serve hic serve --port 8765`. `--print-mcp-config` prints the lines for the port you
 give it (`--port`, as `hic serve` printed it when the default port was taken).
 
+///
+
 ## From your laptop's app {#from-your-laptops-app}
 
 HiCAgent is installed on the server that holds the maps, and `hic serve` runs there. Whoever started it runs
@@ -53,7 +57,7 @@ $ hic serve --print-mcp-config
 From your laptop: one tunnel serves both the pages, in your browser, and /mcp, for your agent.
   1. Open it and keep it open while you work (the name you ssh to, if it is another):
        ssh -N -L 8765:127.0.0.1:8765 ana@labserver
-     The pages are then at http://127.0.0.1:8765/ (Submit, and every result page your agent links to).
+     The pages are then at http://127.0.0.1:8765/ (New question, and every session page your agent links to).
   2. Register the endpoint in your agent, once:
        Claude Code:  claude mcp add --transport http --scope user hicagent http://127.0.0.1:8765/mcp
        Codex:        codex mcp add hicagent --url http://127.0.0.1:8765/mcp
@@ -69,7 +73,7 @@ From your laptop: one tunnel serves both the pages, in your browser, and /mcp, f
 3. **Ask.** For example: "What can I do with this?", or a question about maps that are on the server, giving their
    paths there.
 
-Once connected, you can ask in your own words, for example:
+/// details | Questions to ask once connected
 
 - Do A/B compartments change between two conditions, and how strong is their separation?
 - Are TAD boundaries lost, gained or weakened?
@@ -78,12 +82,16 @@ Once connected, you can ask in your own words, for example:
 - Are the replicates reproducible; could a difference be a library batch?
 - Show a region: each condition's map, their ratio, the tracks under them.
 
+///
+
 An agent run on the server itself can do more than one in your laptop's app ([Install](install.md) compares the
 routes). Nothing else is installed on the laptop and nothing is read there. Your agent cannot read the server's files or run
 code there. It registers your maps with `hic_run` (the paths are the server's), then either runs single analyses
 itself with `hic_run` or hands the whole question to an agent on the server with `hic_submit`. Each finished run
 gives a link to its result page, with the figures: it opens in your browser through the same tunnel. A session also
 downloads as a zip, for your agent to work on the tables with its own code.
+
+/// details | Which agent and model answer a handed-over question (profiles)
 
 When the agent hands a question over, the server's agent and model are those of a profile, listed in `profiles.yaml`
 beside the config file (with none, each logged-in agent is a profile of its default model):
@@ -104,15 +112,24 @@ profiles the server's administrator set up (each an agent and its model, and whe
 and `hic_submit profile=<name>` picks one.
 Your own agent keeps its own model setting.
 
+///
+
+## The pages
+
+A bar across the top leads to Sessions (every question asked here, the running ones first), Datasets and Analyses; on
+the right, New question opens the Submit page, then Settings. A session's page has its summary card, the list of its
+sections (Overview, Figures, Calls, Files, Log) and its calls on the left, what the answer rests on and the agent's
+log step by step: [The session page](results.md#the-session-page).
+
 ## Two ways to use it
 
 /// tab | Hand the question over
 
-Type the question on the Submit page, or call `hic_submit` from an agent with the question as the user asked it. A
-headless agent on the server (Claude Code or Codex, with the model you choose) answers it with HiCAgent. A first run
-on large maps can take an hour or more (a rerun reuses every finished job). Call `hic_job` with `wait=50` again until
-it ends, or come back to it later: the job goes on either way, and while it runs `hic_job` lists the calls made so
-far. Polling faster only fills the conversation.
+Click New question at the top of the pages and type the question, or call `hic_submit` from an agent with the
+question as the user asked it. A headless agent on the server (Claude Code or Codex, with the model you choose) answers
+it with HiCAgent. A first run on large maps can take an hour or more (a rerun reuses every finished job). Call
+`hic_job` with `wait=50` again until it ends, or come back to it later: the job goes on either way, and while it runs
+`hic_job` lists the calls made so far. Polling faster only fills the conversation.
 When it ends you get the answer with what it rests on: how each data-dependent choice was settled, the problems to
 handle, the choices left open (open forks) and the figures worth looking at. A long answer is read in parts (`hic_job id=<id> from=<n>`).
 
@@ -122,23 +139,21 @@ code of its own (a figure, a table) in a sandbox, and its conversation is record
 **The model and the own code.** The Submit page has a Model field beside Agent: leave it empty for the profile's
 model, or give any model the agent's login or gateway serves (`hic_submit model=`). hic keeps no list of model names:
 a name the agent rejects fails the job at once, with the agent's own message on the page and in `hic_job`. Under
-Advanced, Own code offers the modes that can run on this machine, each with what it means (`hic_submit own_code=`;
-empty is the profile's setting); a mode that cannot run here is refused at submit, with the reason. The agent, the
-model and the own-code mode a job ran with are recorded and shown at the top of its page, and "Run again with other
-settings" starts from them. An agent working through the tools leaves both out unless you ask for one.
-
-With no accounts, anyone who can reach the server can submit a question with `own_code=host` (full access, no
-sandbox); `--auth` ([Start it](#start-it)) limits that to those who have the password. To remove a mode for everyone,
-set `own_code` on the profile in `profiles.yaml`: that profile then runs only that way, and another value is refused
-at submit.
+Advanced, Own code offers the modes that can run on this machine (`hic_submit own_code=`; empty is the profile's
+setting); what each mode means and who may choose it are in
+[The headless agent's own code](#the-headless-agents-own-code). The agent, the model and the own-code mode a job ran
+with are recorded and shown in its page's summary card and the line under it, and Run again starts from them. An agent
+working through the tools leaves both out unless you ask for one.
 
 ///
 
-/// tab | Run the analysis yourself
+//// tab | Run the analysis yourself
 
 Your own agent (for example Claude in a desktop app) finds an analysis with `hic_list` and `hic_describe`, runs it
 with `hic_run` and reads the result. `hic_run` runs `hic query`, `hic measure`, `hic compare` and `hic register`
 only, as an agent with a shell would, so a long call is not ended by your agent's own time limit.
+
+/// details | A whole exchange, call by call
 
 ```text
 hic_run  argv=["measure", "decay_slope", "demo_rad21"]
@@ -162,6 +177,8 @@ hic_run  session="20261210-100710-1923"  answer="The loop-scale slope of P(s) is
 -> Session 20261210-100710-1923: answer recorded (1 call(s)); its report is made
 ```
 
+///
+
 The first call opens a session and returns its id; give the user's question, word for word, to name it, and give the
 session with the next calls to keep them together. A call still running says so: ask again with `session`, `run`
 and `wait=50`. When your agent has answered, `hic_run` with `session` and `answer` records the answer beside the
@@ -172,7 +189,7 @@ choices, problems); it cannot run its own code on the server, which runs only th
 than a result page shows, take the results home (next section); a whole analysis with figures and code of its own is
 handed over ([The headless agent's own code](#the-headless-agents-own-code)).
 
-///
+////
 
 A follow-up is quick either way: a job that already ran in the same project folder is reused.
 
@@ -185,19 +202,19 @@ A follow-up is quick either way: a job that already ran in the same project fold
 | get a figure | `hic_result` with `file=<a .png>`, or `hic_job` with `figure=N` for a finished job |
 | see the result page and its figures | the page link that `hic_job` and a finished `hic_run` give, opened in your browser through the tunnel |
 | download the whole run | the link `/export-<session>.zip` that `hic_job`, a finished `hic_run` and the session page (Download) give: the standalone package (the export bundle) `hic export --zip` makes. It unpacks to the session folder's layout with its README on top, beside the result pages, the recorded inputs and the replay recipe |
-| work on the server | the folder each reply ends with ("Folder on the server"), the same line as "On the server: cd ..." at the top of the session page |
+| work on the server | the folder each reply ends with ("Folder on the server"), the same folder as "On the server" in the session page's summary card |
 
 A contact map stays on the server.
 
 ### Looking at the files of a session
 
-The Files tab of a session page lists its folder as the README does (scripts, figures, tables, the report, the log)
+Files, in a session page's list, shows its folder as the README does (scripts, figures, tables, the report, the log)
 and each call's files (its result page, tables and figures, its jobs' tables). A file opens by its kind, read-only:
 a picture is shown (`figures/` as a grid), code and logs as text with line numbers, a table's first 200 rows with its
 row count, Markdown rendered; anything else gives its size and a download link. Only the files these lists hold are
-opened, as `hic_result` reads them. `hic ui` has the same tab.
+opened, as `hic_result` reads them. `hic ui` has the same view.
 
-![The Files tab of a session: the folder's README, the agent's script, figures and tables, and the calls' files](images/files-view.png)
+![The files of a session: the folder's README, the agent's script, figures and tables, and the calls' files](images/files-view.png)
 
 ## What is recorded
 
@@ -247,6 +264,8 @@ registered or given with the question. Its own Python scripts run in one of the 
 start inside it as they do outside. A Codex profile's `env` may name a `CODEX_HOME` (a gateway's `config.toml` and
 the model catalog it names): it is bound into the sandbox.
 
+/// details | The sandbox, the login inside it, machines without Apptainer, per-profile modes
+
 The agent's login is in the sandbox: its credentials file is bound into its home, and a profile's `env` (an API key)
 is in its environment, so whoever may submit a question can have the agent print them. On a lab server with no
 accounts that is the same trust as the shell; bind `hic serve` to a network only for people you would give that login.
@@ -262,7 +281,12 @@ Docker or Podman start the jobs. `hic doctor` (Own code) says which, and so does
 change this per profile in `profiles.yaml` (beside the config file), the same for both: `own_code: off` keeps a
 profile to the restricted way everywhere, and `own_code: host` skips the permission prompts (Codex: full access) with
 no sandbox, at the operator's risk. A profile with no `own_code` takes the mode chosen at submit
-([Hand the question over](#two-ways-to-use-it)); one with `own_code` set keeps it.
+([Hand the question over](#two-ways-to-use-it)), and a mode that cannot run on this machine is refused there with the
+reason; a profile with `own_code` set keeps it and refuses another value, which is how an operator removes a mode for
+everyone. With no accounts, anyone who can reach the server can submit a question with `own_code=host`; `--auth`
+([Start it](#start-it)) limits that to those who have the password.
+
+///
 
 ## Settings
 

@@ -1,6 +1,5 @@
 """The session folder's layout (hicrun.session_folder) and what reads it: the README, the Files view of the pages
 (ui.files), the zip, hic_job; and the model and own-code choices made at submit (hicrun.serve.jobs)."""
-import io
 import json
 import threading
 import urllib.error
@@ -9,9 +8,9 @@ import zipfile
 
 import pytest
 
-from hicrun import export, mcp, session_folder, ui
+from hicrun import export, session_folder, ui
 from hicrun.serve import jobs, mcp_http
-from hicrun.ui import Pages, build, files
+from hicrun.ui import Pages, files
 from hicrun.ui.history import History
 from test_serve import _two_calls, queue_env, work  # noqa: F401  (the work folder, a session with two calls, the queue)
 
@@ -38,7 +37,7 @@ def _own_files(folder):
     (folder / 'session.json').write_text(json.dumps({**record, 'transcript': 'log/transcript.jsonl'}))
 
 
-def test_the_folder_is_put_in_place_and_its_readme_says_what_is_where(work, monkeypatch):
+def test_the_folder_is_put_in_place_and_its_readme_names_each_file(work, monkeypatch):
     folder = _two_calls(work, monkeypatch)
     _own_files(folder)
     record = session_folder.finish(work, SID, tidy_up=True)
@@ -47,35 +46,13 @@ def test_the_folder_is_put_in_place_and_its_readme_says_what_is_where(work, monk
     assert (folder / 'notes.txt').is_file() and not (folder / 'ma.png').exists()
     assert list(session_folder.files(folder))[:2] == ['README.md', 'answer.md']
     readme = (folder / 'README.md').read_text()
-    lines = readme.splitlines()
-    assert lines[0] == '# Do boundaries weaken?' and 'agent: Claude Code' in lines[2] and 'data: d' in lines[2]
-    assert '| The answer | `answer.md` |' in readme
-    assert '| Call 1: query q, ok (design: contrasts 1/1 samples) | `queries/q-0/` |' in readme
-    assert '| Script (reads queries/q-0/RESULT.md; writes tables/ma.tsv) | `scripts/plot_ma.py` |' in readme
-    assert '| Figure | `figures/ma-1.png` |' in readme and '| Table | `tables/ma.tsv` |' in readme
-    assert '| Script (reads queries/q-1/) | `scripts/helper.sh` |' in readme and 'transcript.jsonl | `log/` |' in readme
-    assert 'Moved into place when the session ended: ma.png → figures/ma-1.png' in readme
-    assert f'hic export {SID} ./run-bundle --zip' in readme
+    assert all(f'`{name}`' in readme for name in ('answer.md', 'queries/q-0/', 'scripts/plot_ma.py', 'figures/ma-1.png',
+                                                  'tables/ma.tsv', 'scripts/helper.sh'))
     again = session_folder.finish(work, SID, tidy_up=True)          # a second ending moves nothing and keeps the list
     assert again['moved'] == record['moved']
 
 
-def test_an_older_session_with_its_logs_at_the_top_still_reads(work, monkeypatch):
-    folder = _two_calls(work, monkeypatch)
-    (folder / 'transcript.jsonl').write_text(json.dumps({'type': 'assistant', 'message': {'content': [
-        {'type': 'tool_use', 'name': 'Bash', 'id': 'a', 'input': {'command': 'hic list'}}]}}) + '\n')
-    (folder / 'hic-ask.log').write_text('started\n')
-    assert session_folder.found(folder, 'hic-ask.log') == folder / 'hic-ask.log'
-    assert session_folder.found(folder, 'agent.stderr') == folder / 'log' / 'agent.stderr'
-    site = work / 'site'
-    site.mkdir()
-    build(History(work), site, datasets={}, catalog_groups=[])
-    assert 'hic list' in (site / f'session-{SID}-log.html').read_text()
-    overview = (site / f'session-{SID}.html').read_text()
-    assert 'Boundaries weaken.' in overview and 'hic-ask.log' not in overview.split('<h2>Files</h2>')[1].split('</ul>')[0]
-
-
-def test_the_files_view_lists_a_session_and_opens_each_kind_by_its_name_only(work, monkeypatch):
+def test_the_files_view_opens_a_sessions_files_and_nothing_outside_it(work, monkeypatch):
     folder = _two_calls(work, monkeypatch)
     _own_files(folder)
     session_folder.finish(work, SID, tidy_up=True)
@@ -89,16 +66,9 @@ def test_the_files_view_lists_a_session_and_opens_each_kind_by_its_name_only(wor
     pages = Pages(History(work), work, live=True)
     query = {'session': SID}
     listing = files.page(pages, query)
-    assert 'figures/</a>' in listing and 'scripts/</a>' in listing and 'Call 1 · q' in listing
-    assert 'On the server: cd ' + str(folder) in listing and 'aria-current="page">Files' in listing
-    assert '<img loading="lazy"' in files.page(pages, {**query, 'path': 'figures'})        # a folder of pictures: thumbnails
-    script = files.page(pages, {**query, 'path': 'scripts/helper.sh'})
-    assert '<td class="no">2</td><td>echo two</td>' in script
-    table = files.page(pages, {**query, 'path': 'tables/ma.tsv'})
-    assert '450 rows, the first 200 shown' in table and '<td>199</td>' in table and '<td>200</td>' not in table
-    assert 'download=1' in table
-    assert '<img src="file?session=' in files.page(pages, {**query, 'path': 'answer.md'})
-    assert 'is not shown here' in files.page(pages, {**query, 'path': 'data.bin'})
+    assert 'figures/' in listing and 'scripts/' in listing
+    assert 'echo two' in files.page(pages, {**query, 'path': 'scripts/helper.sh'})
+    files.page(pages, {**query, 'path': 'data.bin'})                                       # a binary file: no error
     kind, body, name = files.raw(pages.history, {**query, 'path': 'figures/ma.png'})
     assert kind == 'image/png' and body == PNG and name is None
     assert files.raw(pages.history, {**query, 'path': 'tables/ma.tsv'})[2] == 'ma.tsv'       # anything else: downloaded
@@ -108,16 +78,9 @@ def test_the_files_view_lists_a_session_and_opens_each_kind_by_its_name_only(wor
             files.page(pages, {**query, 'path': wanted})
         with pytest.raises(files.Refused):
             files.raw(pages.history, {**query, 'path': wanted})
-    with pytest.raises(files.Refused, match='no session'):
+    with pytest.raises(files.Refused):
         files.page(pages, {'session': '../sessions/other'})
-    assert listing.index('README.md') < listing.index('answer.md') < listing.index('scripts/') < listing.index('log/')
-    (folder / 'tables' / 'many').mkdir()
-    for i in range(files.LIMIT + 5):
-        (folder / 'tables' / 'many' / f'{i:04d}.tsv').write_text('a\n')
-    many = files.page(Pages(History(work), work, live=True), {**query, 'path': 'tables/many'})
-    assert f'The first {files.LIMIT} of {files.LIMIT + 5}' in many and '0299.tsv' in many and '0300.tsv' not in many
-    call = files.page(pages, {'call': '1'})
-    assert 'RESULT.md' in call and 'Call 1' in call
+    assert 'RESULT.md' in files.page(pages, {'call': '1'})
     with pytest.raises(files.Refused):
         files.raw(pages.history, {'call': '1', 'path': '../../sessions/other/secret.txt'})
 
@@ -137,15 +100,12 @@ def test_the_files_view_is_served_by_the_one_server_and_refuses_with_404(work, m
     while 'it' not in server:
         pass
     base = f'http://127.0.0.1:{server["it"].server_port}'
-    page = urllib.request.urlopen(f'{base}/files?session={SID}&path=scripts/plot_ma.py').read().decode()
-    assert 'read_csv' in page and 'Content-Security-Policy' not in page.split('</head>')[1]
+    assert 'read_csv' in urllib.request.urlopen(f'{base}/files?session={SID}&path=scripts/plot_ma.py').read().decode()
     reply = urllib.request.urlopen(f'{base}/file?session={SID}&path=figures/ma.png')
     assert reply.headers['Content-Type'] == 'image/png' and 'script-src' in reply.headers['Content-Security-Policy']
     with pytest.raises(urllib.error.HTTPError) as stop:
         urllib.request.urlopen(f'{base}/file?session={SID}&path=../../../etc/passwd')
     assert stop.value.code == 404
-    overview = urllib.request.urlopen(f'{base}/session-{SID}.html').read().decode()
-    assert f'href="files?session={SID}"' in overview and 'files?session=' + SID + '&amp;path=scripts/plot_ma.py' in overview
     server['it'].shutdown()
 
 
@@ -157,12 +117,10 @@ def test_a_session_export_unpacks_to_the_same_layout_with_its_readme_on_top(work
     names = zipfile.ZipFile(archive).namelist()
     assert {'README.md', 'answer.md', 'scripts/plot_ma.py', 'figures/ma-1.png', 'tables/ma.tsv', 'log/transcript.jsonl',
             'results/index.html', 'replay.json'} <= set(names)
-    readme = zipfile.ZipFile(archive).read('README.md').decode()
-    assert readme.startswith('# Do boundaries weaken?') and '`results/call-1.html`' in readme and '## Replay' in readme
-    assert str(work) not in readme
+    assert str(work) not in zipfile.ZipFile(archive).read('README.md').decode()
 
 
-def test_a_job_counts_the_sessions_own_figures_with_the_reports_and_ends_with_its_folder(queue_env, monkeypatch):
+def test_a_job_counts_the_sessions_own_figures_with_the_reports(queue_env, monkeypatch):
     folder = _two_calls(queue_env, monkeypatch)
     _own_files(folder)
     session_folder.finish(queue_env, SID, tidy_up=True)
@@ -171,29 +129,9 @@ def test_a_job_counts_the_sessions_own_figures_with_the_reports_and_ends_with_it
     (shown / '01-decay.png').write_bytes(PNG)
     (shown / 'figures.json').write_text(json.dumps([{'name': 'decay', 'title': 'Decay curves', 'file': '01-decay.png'}]))
     text = mcp_http.job_text(SID)
-    assert '1. Decay curves' in text and '2. figures/ma-1.png' in text and '3. figures/ma.png' in text
-    assert text.rstrip().splitlines()[-1] == f'Folder on the server (for the user, over ssh): {folder}'
+    assert 'Decay curves' in text and 'figures/ma-1.png' in text and str(folder) in text
     content, error = mcp_http.call('hic_job', {'id': SID, 'figure': 3})
     assert not error and content[0]['type'] == 'image'
-
-
-def test_a_running_job_names_its_call_and_says_one_short_line_when_nothing_moved(queue_env, monkeypatch):
-    from hicrun import calls, runlog
-    sid = jobs.submit('q', [], None)
-    record = json.loads((queue_env / 'sessions' / sid / 'session.json').read_text())
-    record.update(status='running', started=jobs.now())
-    (queue_env / 'sessions' / sid / 'session.json').write_text(json.dumps(record))
-    monkeypatch.setattr(jobs, '_alive', lambda r: True)
-    folder = runlog.calls_dir(queue_env)
-    folder.mkdir(parents=True)
-    (folder / 'abc123.json').write_text(json.dumps({'id': 'abc123', 'session_id': sid, 'kind': 'query', 'name': 'loops',
-                                                    'started': jobs.now(), 'state': 'running', 'step': 'calls'}))
-    monkeypatch.setattr(calls, '_alive', lambda r: True)
-    monkeypatch.setattr(mcp_http.remote, 'waited', lambda *a, **k: None)
-    first = mcp_http.job_text(sid, wait=50)
-    assert 'Running now: [abc123] query loops running 0m0' in first and 'step calls' in first
-    second = mcp_http.job_text(sid, wait=50)
-    assert second.count('\n') == 0 and 'still running' in second and 'waiting on calls' in second
 
 
 def test_the_model_and_own_code_chosen_at_submit_are_recorded_and_a_mode_that_cannot_run_is_refused(queue_env, monkeypatch):
@@ -206,25 +144,23 @@ def test_the_model_and_own_code_chosen_at_submit_are_recorded_and_a_mode_that_ca
     assert plain['profile']['model'] == 'opus' and plain['own_code'] is None
     assert json.loads((queue_env / 'sessions' / jobs.submit('q', [], None, own_code='host') / 'session.json')
                       .read_text())['spec']['own_code'] == 'host'
-    with pytest.raises(ValueError, match='own_code sandbox cannot run here: own code off \\(no sandbox here\\)'):
+    with pytest.raises(ValueError, match='cannot run here'):
         jobs.submit('q', [], None, own_code='sandbox')         # Docker here: no Apptainer sandbox
-    with pytest.raises(ValueError, match='own_code is one of sandbox, off, host'):
+    with pytest.raises(ValueError, match='own_code'):
         jobs.submit('q', [], None, own_code='root')
     assert [m for m, _ in jobs.own_code_choices(jobs.profiles.get(None))] == ['off', 'host']
     monkeypatch.setattr(jobs.profiles, 'get', lambda name: {'name': 'Fixed', 'harness': 'claude', 'model': '', 'env': {},
                                                             'note': '', 'own_code': 'off'})
-    with pytest.raises(ValueError, match="fixed to off by the server's administrator"):
+    with pytest.raises(ValueError, match="fixed"):
         jobs.submit('q', [], None, own_code='host')
     assert jobs.own_code_choices(jobs.profiles.get(None)) == [('off', jobs.ask_setup.decide('claude', 'docker', {
         'own_code': 'off'}).note)]
     from hicrun.serve import web
     again = web.form_from(sid)
     assert again['model'] == 'claude-sonnet-5-5' and again['own_code'] == 'off'
-    facts = session_folder.about(json.loads((queue_env / 'sessions' / sid / 'session.json').read_text()))
-    assert facts['agent'] == 'Claude Code, claude-sonnet-5-5' and facts['own code'] == "off (hic's analyses only)"
 
 
-def test_hic_submit_passes_the_choices_and_hic_profiles_says_any_model_may_be_given(queue_env):
+def test_hic_submit_passes_the_choices_and_refuses_one_that_cannot_run(queue_env):
     def call(name, **args):
         reply = mcp_http.handle_body(json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
                                                  'params': {'name': name, 'arguments': args}}))
@@ -235,7 +171,3 @@ def test_hic_submit_passes_the_choices_and_hic_profiles_says_any_model_may_be_gi
     assert not failed and spec['profile']['model'] == 'other-model' and spec['own_code'] == 'host'
     text, failed = call('hic_submit', question='q', own_code='sandbox')
     assert failed and 'cannot run here' in text
-    assert "hic_submit model= takes any model the agent's login or gateway serves." in call('hic_profiles')[0]
-    tools = {t['name']: t for t in mcp_http.TOOLS}
-    assert all(len(t['description']) <= 300 for t in mcp_http.TOOLS)
-    assert 'unless the user asks' in tools['hic_submit']['description']

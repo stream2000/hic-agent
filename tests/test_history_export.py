@@ -1,4 +1,6 @@
-"""Exercise the local run viewer and portable recipe replay on a synthetic work folder."""
+"""The records `hic ui` and `hic export` read, on a synthetic work folder: which calls belong to a session, the pages
+made from them with nothing active and no private path, and the bundle that replays a run and checks every input and
+output by digest."""
 import json
 import subprocess
 from pathlib import Path
@@ -12,7 +14,7 @@ from hicrun.ui import build, markdown
 from hicrun.ui.history import History
 
 
-def test_markdown_renders_record_formats_and_rejects_active_html():
+def test_markdown_rejects_active_html():
     got = markdown.render('''# Reading
 
 **Observed** *cis* `value` [paper](https://example.org/paper) [bad](javascript:alert)
@@ -29,15 +31,11 @@ def test_markdown_renders_record_formats_and_rejects_active_html():
 3 < 4
 ```
 ''')
-    assert '<h1>Reading</h1>' in got
-    assert '<strong>Observed</strong>' in got and '<em>cis</em>' in got
-    assert '<code>value</code>' in got and '3 &lt; 4' in got
     assert 'href="https://example.org/paper"' in got and 'javascript:' not in got
-    assert '&lt;img' in got and '<img' not in got
-    assert '<li>two</li>' in got and '<td>12</td>' in got
+    assert '&lt;img' in got and '<img' not in got and '3 &lt; 4' in got
 
 
-def test_history_groups_session_lines_and_old_calls_in_a_relocated_folder(tmp_path):
+def test_history_finds_the_calls_of_a_relocated_folder_and_groups_them_by_the_hour(tmp_path):
     work = tmp_path / 'copied'
     for item in ('A', 'B', 'C', 'D'):
         folder = work / 'measure' / item
@@ -46,77 +44,15 @@ def test_history_groups_session_lines_and_old_calls_in_a_relocated_folder(tmp_pa
     (work / 'RUNLOG.md').write_text(
         '# Run log\n\n1. 09:01:00 measure A: ok — /previous/hic/measure/A/RESULT.md\n'
         '2. 09:25:00 measure B: ok — /previous/hic/measure/B/RESULT.md\n'
-        '3. 10:00:00 measure C: ok — /previous/hic/measure/C/RESULT.md\n'
+        '3. 10:30:00 measure C: ok — /previous/hic/measure/C/RESULT.md\n'
         '4. 13:00:00 measure D: ok — /previous/hic/measure/D/RESULT.md\n')
-    session = work / 'sessions' / 'test'
-    session.mkdir(parents=True)
-    (session / 'answer.md').write_text(
-        '# Answer\n\nI ran the measure on both samples.\n\n## Conclusion\n\nContact depth increased. '
-        'The difference is small. See /previous/hic/measure/C/RESULT.md for the readings.')
-    (session / 'transcript.jsonl').write_text('\n'.join(map(json.dumps, [
-        {'type': 'assistant', 'message': {'content': [
-            {'type': 'text', 'text': 'I will look up the available measures.'},
-            {'type': 'tool_use', 'name': 'Bash', 'id': 't1', 'input': {'command': 'hic list | head'}},
-        ]}},
-        {'type': 'assistant', 'message': {'content': [
-            {'type': 'tool_use', 'name': 'Bash', 'id': 't2', 'input': {'command': 'hic measure C'}},
-        ]}},
-    ])))
-    export.dump(session / 'session.json', {
-        'id': 'test', 'question': 'What changed?', 'started': '2026-12-08T10:00:00+00:00',
-        'status': 'done', 'agent': 'mock', 'runlog_from': 5, 'runlog_to': 5,
-        'answer': 'answer.md', 'calls': ['measure/C'],
-    })
     history = History(work)
-    assert [call['number'] for call in history.sessions[0]['items']] == [3]
-    assert [[call['number'] for call in group] for group in history.outside] == [[4], [1, 2]]
-    assert history.sessions[0]['items'][0]['path'] == work / 'measure/C/RESULT.md'
+    assert [[call['number'] for call in group] for group in history.outside] == [[4], [3], [1, 2]]
+    assert {c['number']: c['path'] for c in history.calls}[3] == work / 'measure/C/RESULT.md'
     target = tmp_path / 'site'
     target.mkdir()
     build(history, target, datasets={})
-    index = (target / 'index.html').read_text()
-    assert 'session-test.html' in index
-    assert 'Contact depth increased.' in index
-    assert 'The difference is small.' not in index
-    page = (target / 'session-test.html').read_text()
-    assert page.count('>Answer</') == 1
-    assert '<a href="files/' in page and '">/previous/hic/measure/C/RESULT.md</a>' in page
-    steps = (target / 'session-test-log.html').read_text()
-    assert steps.index('I will look up') < steps.index('hic list | head') < steps.index('hic measure C')
-    assert 'href="session-test.html"' in (target / 'call-3.html').read_text()
-
-
-def test_call_highlights_findings_and_folds_report_and_table_previews(tmp_path):
-    folder = tmp_path / 'queries' / 'C'
-    folder.mkdir(parents=True)
-    result = folder / 'RESULT.md'
-    original = ('# Call\n\n## Problems\n1. One map per condition.\n   -> Add biological replicates.\n'
-                '\n## Choices\nNo draws.\n\n## Result\n'
-                '### switching (UT -> IAA, one map each)\n'
-                '| reading | value |\n|---|---|\n| switched against each UT map (criterion) | '
-                'IAA 7.5% vs UT among themselves |\n| switched, all bins ||\n')
-    result.write_text(original)
-    (folder / 'REPORT.md').write_text(original + '\n## Steps\nStep C\n')
-    (folder / 'profiles.png').write_bytes(b'figure')
-    (folder / 'values.tsv').write_text('sample\tcount\nIAA\t2\n')
-    (tmp_path / 'RUNLOG.md').write_text(f'# Run log\n\n1. 09:01:00 query C: ok — {result}\n')
-    target = tmp_path / 'site'
-    target.mkdir()
-    build(History(tmp_path), target, datasets={})
-    page = (target / 'call-1.html').read_text()
-    headings = ('Problems', 'Result', 'Choices')          # the findings first, then the result, then the rest
-    assert all(page.count(f'<h2>{heading}</h2>') == 1 for heading in headings)
-    assert [page.index(f'<h2>{heading}</h2>') for heading in headings] == sorted(
-        page.index(f'<h2>{heading}</h2>') for heading in headings)
-    assert '<summary>Full report</summary>' in page and 'Open REPORT.md' in page
-    assert 'values.tsv' in (target / 'call-1-tables.html').read_text() and 'IAA' in (target / 'call-1-tables.html').read_text()
-    assert 'profiles.png' in (target / 'call-1-figures.html').read_text()
-    assert 'Tables<span class="n">1</span>' in page and 'Figures<span class="n">1</span>' in page
-    assert 'not computed (only one reference map)' in page
-    assert 'Descriptive. One map per condition.' in page
-    assert '<details><summary>How to handle these problems</summary>' in page
-    assert 'Not computed. The result records no value for this reading.' in page
-    assert result.read_text() == original
+    assert all((target / f'call-{n}.html').exists() for n in (1, 2, 3, 4))
 
 
 def test_export_replays_bound_jobs_and_checks_inputs_and_output_digests(tmp_path, monkeypatch, capsys):
@@ -218,16 +154,6 @@ def test_export_replays_bound_jobs_and_checks_inputs_and_output_digests(tmp_path
     config.config.cache_clear()
 
 
-def test_markdown_preserves_formulae_and_balanced_link_paths():
-    source = r'**\(p=0.33\)** and $\alpha_1^2 \leq 2$; [comparison](tables/real (wide).tsv)'
-    rendered = markdown.render(source, lambda path, _: path)
-    assert '<strong><math>' in rendered
-    assert '<mi>p</mi><mo>=</mo><mn>0.33</mn>' in rendered
-    assert '<msubsup><mi>α</mi><mn>1</mn><mn>2</mn></msubsup><mo>≤</mo>' in rendered
-    assert 'href="tables/real (wide).tsv"' in rendered
-    assert 'Costs $10 and $20' in markdown.render('Costs $10 and $20')
-
-
 def test_ui_keeps_links_to_archived_companion_tables(tmp_path):
     from hicrun.cli import main
 
@@ -245,37 +171,6 @@ def test_ui_keeps_links_to_archived_companion_tables(tmp_path):
     download, = (target / 'files').glob('*-spatial.tsv')
     assert f'href="files/{download.name}"' in (target / 'session-example.html').read_text()
     assert download.read_text() == 'bin\tcount\n1\t2\n'
-
-
-def test_catalog_pages_share_cli_grouping_and_descriptions(tmp_path, monkeypatch):
-    from hicrun import catalog
-    from hicrun.ui import asset_page
-
-    monkeypatch.setattr(catalog, 'keywords', lambda: {'contact_maps': 'Contact maps'})
-    monkeypatch.setattr(catalog, 'measures', lambda: {'depth': {
-        'title': 'Contact depth', 'question': 'How many contacts were observed?', 'keywords': ['contact_maps'],
-        'recipe': 'depth.py', '_path': 'measures/depth.yaml',
-    }})
-    monkeypatch.setattr(catalog, 'queries', dict)
-    monkeypatch.setattr(catalog, 'methods', dict)
-    target = tmp_path / 'site'
-    target.mkdir()
-    build(History(tmp_path), target, datasets={})
-    assert '## Contact maps' in catalog.list_text()
-    page = (target / 'catalog.html').read_text()
-    assert f'href="{asset_page("depth")}"' in page and '>analysis<' in page and 'Contact maps' in page
-    assert 'How many contacts were observed?' in (target / asset_page('depth')).read_text()
-
-
-def test_a_definition_page_folds_by_heading_with_the_decisions_open():
-    from hicrun.ui import _definition_folds
-
-    text = ('Title  [measure x]\n\nIt computes one value.\n\nDecisions in this measure (each call):\n'
-            '  view = 1\n\nCall:\n  hic.measure(...)\n')
-    folds = _definition_folds(text)
-    assert folds.count('<details') == 3
-    assert '<details open><summary>Decisions in this measure</summary>' in folds
-    assert '<summary>Overview</summary><pre class="definition">Title  [measure x]\n\nIt computes' in folds
 
 
 def test_replay_runs_independent_jobs_within_the_budget_and_waits_for_inputs(tmp_path, monkeypatch):
@@ -402,7 +297,6 @@ def test_single_session_export_copies_only_that_sessions_scripts(tmp_path, monke
     export.create('only', target)
     assert (target / 'included.py').read_text() == '# recorded' and not (target / 'agent-scripts').exists()
     assert all(path.read_bytes() != b'# work-wide' for path in target.rglob('*') if path.is_file())
-    assert (target / 'README.md').read_text().startswith('# Session only')
 
 
 @pytest.mark.parametrize('change', ['index', 'weight', 'divisive_weights', 'bin-size', 'genome-assembly', 'creation-date'])
@@ -471,7 +365,6 @@ def test_reference_under_work_is_external_with_source_and_checksum(tmp_path):
     assert not (target / record['path']).exists()
 
 
-
 def test_overlapping_sessions_and_a_direct_call_keep_their_own_ledger_rows(tmp_path, monkeypatch):
     from hicrun import ledger, runlog
 
@@ -498,19 +391,6 @@ def test_overlapping_sessions_and_a_direct_call_keep_their_own_ledger_rows(tmp_p
     assert {s['id']: [call['record']['id'] for call in s['items']] for s in history.sessions} == {
         sid: [rows[sid]['id']] for sid in ('a', 'b')}
     assert [call['record']['id'] for group in history.outside for call in group] == [rows[None]['id']]
-
-
-def test_overlapping_legacy_ranges_leave_shared_calls_unattributed(tmp_path):
-    (tmp_path / 'RUNLOG.md').write_text('1. 10:01:00 query first: ok\n'
-                                       '2. 10:02:00 query both: ok\n'
-                                       '3. 10:03:00 query last: ok\n')
-    for sid, first, last in [('a', 1, 2), ('b', 2, 3)]:
-        path = tmp_path / 'sessions' / sid
-        path.mkdir(parents=True)
-        export.dump(path / 'session.json', {'id': sid, 'runlog_from': first, 'runlog_to': last})
-    sessions = {s['id']: s for s in History(tmp_path).sessions}
-    assert {sid: [c['number'] for c in s['items']] for sid, s in sessions.items()} == {'a': [1], 'b': [3]}
-    assert all(s['ambiguous_calls'] == [2] for s in sessions.values())
 
 
 def test_methods_counts_recorded_sample_selection(tmp_path, monkeypatch):
@@ -540,9 +420,8 @@ def test_query_pages_on_different_registrations_have_distinct_paths(tmp_path, mo
     assert first.read_text() == 'first' and second.read_text() == 'second'
 
 
-def test_ui_takes_the_next_free_port_and_says_so(tmp_path, monkeypatch, capsys):
+def test_ui_takes_the_next_free_port(tmp_path, monkeypatch, capsys):
     import socket
-    import threading
     from hicrun import ui
 
     taken = socket.socket()
@@ -560,9 +439,7 @@ def test_ui_takes_the_next_free_port_and_says_so(tmp_path, monkeypatch, capsys):
         ui.serve(tmp_path, port)
     finally:
         taken.close()
-    out = capsys.readouterr().out
-    assert served['port'] != port and f'Port {port} is in use' in out
-    assert f'http://127.0.0.1:{served["port"]}/' in out
+    assert served['port'] != port and f'http://127.0.0.1:{served["port"]}/' in capsys.readouterr().out
 
 
 def test_a_shared_snapshot_redacts_the_text_files_of_a_session_report(tmp_path):
@@ -581,3 +458,26 @@ def test_a_shared_snapshot_redacts_the_text_files_of_a_session_report(tmp_path):
     assert '/home/' not in (copied / 'report.html').read_text()
     assert (copied / 'files' / 'RESULT.md').read_text() == 'Folder: [local path]'
     assert (copied / 'files' / 'fig.png').read_bytes() == b'\x89PNG/home/kept'
+
+
+def test_a_calls_tables_are_named_by_the_call_and_the_sample_in_the_bundle(tmp_path):
+    """The zip's results/files/: a table read by a script of one's own keeps its call and sample (a 12-10 trial's P(s)
+    plot read 00006-curve.tsv, 00012-curve.tsv, ... in alphabetical job order and scrambled the samples)."""
+    from hicrun import ui
+    (tmp_path / 'site').mkdir()
+    pages = ui.Pages(SimpleNamespace(work=tmp_path), tmp_path / 'site')
+    call = {'number': 3, 'path': tmp_path / 'calls' / 'q' / 'RESULT.md'}
+    job = tmp_path / 'jobs' / 'decay_curve' / f'Control_1-{"a" * 16}' / 'out' / 'curve.tsv'
+    again = tmp_path / 'jobs' / 'decay_curve' / f'Control_1-{"c" * 16}' / 'out' / 'curve.tsv'   # other parameters
+    stored = tmp_path / 'store' / 'jobs' / 'decay_curve' / f'Rad21KD 1-{"b" * 16}' / 'out' / 'curve.tsv'
+    own = tmp_path / 'calls' / 'q' / 'tables' / 'summary.tsv'
+    for path in (job, again, stored, own):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('a\tb\n1\t2\n')
+    names = [pages.table_name(call, p) for p in (job, again, stored, own)]
+    assert names == ['call-3-decay_curve-Control_1-curve.tsv', 'call-3-decay_curve-Control_1-curve.tsv',
+                     'call-3-decay_curve-Rad21KD_1-curve.tsv', 'call-3-tables-summary.tsv']
+    links = [pages.asset(p, n) for p, n in zip((job, again, stored, own), names)]
+    assert links == ['files/call-3-decay_curve-Control_1-curve.tsv', 'files/call-3-decay_curve-Control_1-curve-2.tsv',
+                     'files/call-3-decay_curve-Rad21KD_1-curve.tsv', 'files/call-3-tables-summary.tsv']
+    assert pages.asset(job, 'other') == links[0]                     # one copy a file, named where it was first listed

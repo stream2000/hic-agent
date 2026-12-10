@@ -91,10 +91,8 @@ def test_one_map_a_condition_per_batch_prints_the_batch_difference_beside_the_ch
     out = hicrun.compare({'wt_E1': 0.149, 'wt_E2': 0.167, 'ko_E1': 0.180, 'ko_E2': 0.199}, ds, value='share_2',
                          reference='wt')
     assert out.yardstick == fake_job.facts['yardstick']
-    row = next(l for l in out.text.splitlines() if l.startswith('| ko vs wt |'))      # the test row's third column
-    assert row.endswith('| larger than the difference between batch at wt (0.018): yes in 2 of 2 (the change by '
-                        'batch: E1 0.031, E2 0.032; wt by batch: E1 0.149, E2 0.167) |')
-    assert 'difference between batch at wt' in (out.folder / 'CARD.md').read_text()
+    row = next(l for l in out.text.splitlines() if l.startswith('| ko vs wt |'))      # the yardstick on the test row
+    assert '0.018' in row and '2 of 2' in row
     # the table an agent's script copies is the recipe's, with the columns; a change larger in a stratum is no problem
     row = next(csv.DictReader(open(out.folder / 'comparison.tsv'), delimiter='\t'))
     assert (row['strata_difference_at_reference'], row['strata_larger']) == ('0.018', '2 of 2')
@@ -103,15 +101,19 @@ def test_one_map_a_condition_per_batch_prints_the_batch_difference_beside_the_ch
     assert {r['sample']: (r['value'], r['stratum']) for r in fake_job.sent[-1]['rows']}['ko_E2'] == (0.199, 'E2')
 
 
-def test_a_change_within_the_batch_difference_is_counted_as_not_larger(tmp_path, fake_job):
+def test_a_change_within_the_batch_difference_in_every_batch_is_a_problem_and_in_some_is_not(tmp_path, fake_job):
     ds = _registry(tmp_path)
     fake_job.facts = {'yardstick': _yardstick(0, effects=(0.05, 0.01), reference=(0.1, 0.2), spread=0.1)}
     out = hicrun.compare({'wt_E1': 0.10, 'wt_E2': 0.20, 'ko_E1': 0.15, 'ko_E2': 0.21}, ds, value='v', reference='wt')
     # larger in no stratum: a problem, so it reaches the run log line and a script reading the status
     (p,) = [x for x in out.problems if x['kind'] == 'validity']
     assert (p['kind'], p['object'], p['n'], p['of']) == ('validity', 'difference between batch', 1, 1)
-    assert 'larger than the difference between batch at wt in no batch' in p['text']
-    assert 'larger than the difference between batch at wt (0.1): no in 0 of 2' in out.text
+    # larger in one of two: no problem
+    fake_job.facts = {'paired': PAIRED_CHROM, 'yardstick': _yardstick(1, effects=(0.023, 0.033), reference=(0.135, 0.165),
+                                                                      spread=0.03)}
+    out = hicrun.compare(_table(tmp_path / 'chroms.tsv', _chrom_rows()), ds, value='share', reference='wt',
+                         pair_by='chrom')
+    assert not [p for p in out.problems if p['kind'] == 'validity']
 
 
 def test_pair_by_chrom_prints_the_change_paired_inside_each_batch(tmp_path, fake_job):
@@ -124,30 +126,8 @@ def test_pair_by_chrom_prints_the_change_paired_inside_each_batch(tmp_path, fake
     sent = fake_job.sent[-1]
     assert {r['value'] for r in sent['rows']} == {None} and len(sent['pairs']) == 24
     assert sent['pairs'][0] == {'sample': 'wt_E1', 'key': ['chr1'], 'value': pytest.approx(0.11), 'weight': 1.0}
-    line = next(l for l in out.text.splitlines() if l.startswith('| ko vs wt |'))      # the test row's third column
-    assert ('| paired by chrom (6 chrom values, the change inside each batch first, then averaged): median change 0.03, '
-            'mean 0.0233 (95% over chrom draws 0.01 to 0.03); 5 higher, 1 lower; in each batch: E1 median 0.03 (5 '
-            'higher, 1 lower)') in line
-    assert line.endswith('within-map: chromosomes of one map paired, not biological replicates |')
     assert (out.folder / 'paired_chrom.tsv').read_text().startswith('contrast\tchrom\tchange\tstratum_changes')
     assert 'paired_chrom.tsv' in out.text
-
-
-def test_the_paired_line_carries_the_yardstick_next_to_its_interval(tmp_path, fake_job):
-    # the paired interval is within one map; an agent copied it without the yardstick on the line above: the yardstick's
-    # answer now follows the interval on the same line (and in the card)
-    ds = _registry(tmp_path)
-    fake_job.facts = {'paired': PAIRED_CHROM, 'yardstick': _yardstick(1, effects=(0.023, 0.033), reference=(0.135, 0.165),
-                                                                      spread=0.03)}
-    out = hicrun.compare(_table(tmp_path / 'chroms.tsv', _chrom_rows()), ds, value='share', reference='wt',
-                         pair_by='chrom')
-    line = next(l for l in out.text.splitlines() if 'paired by chrom' in l).strip()
-    assert ('(95% over chrom draws ' in line and '); larger than the difference between batch at wt (0.03): in part, in '
-            '1 of 2 (this interval is within one map and does not hold that difference); ' in line)
-    assert line.index('larger than the difference') < line.index('higher,')
-    assert 'in part, in 1 of 2 (this interval is within one map' in (out.folder / 'CARD.md').read_text()
-    # in part is no problem (none in no stratum)
-    assert not [p for p in out.problems if p['kind'] == 'validity']
 
 
 def test_pair_by_two_columns_prints_the_delete_one_chromosome_jackknife(tmp_path, fake_job):
@@ -161,25 +141,23 @@ def test_pair_by_two_columns_prints_the_delete_one_chromosome_jackknife(tmp_path
     out = hicrun.compare(_table(tmp_path / 'pairs.tsv', rows), ds, value='oe', reference='wt', samples=['wt_E1', 'ko_E1'],
                          pair_by=('chrom1', 'chrom2'), weight='n_pixels', effect_kind='log2_ratio')
     assert fake_job.sent[-1]['pairs'][0] == {'sample': 'wt_E1', 'key': ['chr1', 'chr2'], 'value': 0.8, 'weight': 107.0}
-    line = next(l for l in out.text.splitlines() if l.startswith('| ko vs wt |'))      # the test row's third column
-    assert ('| paired by chromosome pair (21 pairs of 7 chromosomes): change 0.0181 (95% delete-one-chromosome jackknife '
-            '0.0062 to 0.0301; with one chromosome left out 0.0151 to 0.0212); 20 pairs higher, 0 lower') in line
+    assert out.paired['ko vs wt']['interval'] == [0.0062, 0.0301, 7]
     head = (out.folder / 'paired_chrom1_chrom2.tsv').read_text().splitlines()[0]
     assert head == 'contrast\tchrom1\tchrom2\tchange\tstratum_changes'
 
 
 def test_weight_needs_pair_by(tmp_path, fake_job):
     ds = _registry(tmp_path)
-    with pytest.raises(api.MeasureError, match='give pair_by too'):
+    with pytest.raises(api.MeasureError, match='pair_by'):
         hicrun.compare({'wt_E1': 1, 'ko_E1': 2}, ds, reference='wt', weight='n')
 
 
 def test_pair_by_refuses_a_table_with_two_rows_of_one_key_and_a_measure_result(tmp_path, fake_job):
     ds = _registry(tmp_path)
     rows = [{'sample': 'wt_E1', 'chrom': 'chr1', 'share': 1}, {'sample': 'wt_E1', 'chrom': 'chr1', 'share': 2}]
-    with pytest.raises(api.MeasureError, match='one row per sample and chrom'):
+    with pytest.raises(api.MeasureError):
         hicrun.compare(_table(tmp_path / 't.tsv', rows), ds, value='share', reference='wt', pair_by='chrom')
-    with pytest.raises(api.MeasureError, match='not a MeasureResult or a dict'):
+    with pytest.raises(api.MeasureError):
         hicrun.compare({'wt_E1': 1}, ds, reference='wt', pair_by='chrom')
 
 

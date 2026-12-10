@@ -340,14 +340,23 @@ def call_tool(name, args):
     return text or '(no output)', code != 0
 
 
+FOLDER = 'Folder on the server (for the user, over ssh): '
+
+
 def relative(text):
     """`text` with the work folder's paths written relative to it: a remote agent reads results with the tools, not
-    with the server's paths (which also name the account and the folders of the server)."""
+    with the server's paths (which also name the account and the folders of the server). The line that gives the user
+    the session's folder (FOLDER, hicrun.serve.remote.links) keeps its whole path: the user works there over ssh."""
     from hicrun import config
-    roots = {str(p) for p in (config.work().expanduser(), _work()) if p.is_absolute() and len(p.parts) > 1}
-    for root in sorted(roots, key=len, reverse=True):
-        text = text.replace(root.rstrip('/') + '/', '').replace(root, '.')
-    return text
+    roots = sorted({str(p) for p in (config.work().expanduser(), _work()) if p.is_absolute() and len(p.parts) > 1},
+                   key=len, reverse=True)
+    lines = text.split('\n')
+    for i, line in enumerate(lines):
+        if not line.startswith(FOLDER):
+            for root in roots:
+                line = line.replace(root.rstrip('/') + '/', '').replace(root, '.')
+            lines[i] = line
+    return '\n'.join(lines)
 
 
 def _version():

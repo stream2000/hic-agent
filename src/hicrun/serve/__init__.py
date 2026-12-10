@@ -9,8 +9,8 @@ machine (Claude Code, Codex, Agy, with the model a profile names: hicrun.serve.p
 runs and reads analyses or hands a whole question over. A job is a session
 (hicrun.serve.jobs); when it ends it has a report (hicrun.report). It is for one lab's own machine, reached with
 `ssh -L`: it listens on 127.0.0.1 and has no password; --bind and --auth open it to a network, with HTTP basic
-authentication (admin:admin is the usual choice, and only keeps out an accidental visitor). There is no account
-system.
+authentication with a user and password of your own (basic authentication only keeps out an accidental visitor, and
+a handed-over question runs the agents with the operator's logins). There is no account system.
 
 Batch runs (the evaluation launchers) do not use it."""
 import argparse

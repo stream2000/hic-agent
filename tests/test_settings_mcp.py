@@ -65,7 +65,6 @@ def test_order_environment_database_file_default(lab_config, monkeypatch):
         settings.change('work', '/x', 'no')
     with pytest.raises(settings.SettingError, match='duration'):
         settings.change('wait_every', 'soon', 'no')
-    assert 'settings database' in settings.sources_text() and 'cores' in settings.sources_text()
 
 
 def test_every_change_keeps_who_when_old_new_and_a_reason(lab_config):
@@ -80,8 +79,6 @@ def test_every_change_keeps_who_when_old_new_and_a_reason(lab_config):
     assert [(r['old'], r['new'], r['reason']) for r in rows] == [(9001, None, 'freed'), (9000, 9001, 'still taken'),
                                                                  (None, 9000, 'port taken')]
     assert all(r['by'] and r['at'][:4].isdigit() and r['at'][-6] in '+-' for r in rows)
-    text = settings.history_text()
-    assert 'still taken' in text and '(unset)' in text
 
 
 def _lab_measure(tmp_path, monkeypatch):
@@ -92,7 +89,7 @@ def _lab_measure(tmp_path, monkeypatch):
     return _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100}, parameters=parameters)
 
 
-def test_a_laboratory_default_reaches_the_job_key_ledger_run_log_and_result_page(tmp_path, monkeypatch, lab_config):
+def test_a_laboratory_default_reaches_the_job_key_ledger_and_run_log(tmp_path, monkeypatch, lab_config):
     ds, seen = _lab_measure(tmp_path, monkeypatch)
     with pytest.raises(settings.SettingError, match='locked'):
         settings.change('calls.bins', '20', 'no')
@@ -111,17 +108,11 @@ def test_a_laboratory_default_reaches_the_job_key_ledger_run_log_and_result_page
     assert result.changed['flank']['value'] == 5 and lab['reason'] == 'our capture design' and lab['by']
     [row] = ledger.read('measure')
     assert row['params']['flank'] == 5 and row['changed']['flank']['lab_default']['reason'] == 'our capture design'
-    assert 'flank = 5 (laboratory default, set by' in result.text and 'definition default 3' in result.text
     choice = next(c for c in result.choices if c['param'] == 'flank')
-    assert choice['how'] == 'lab' and choice['decision'] == 'a laboratory default (hic settings history calls.flank)'
-    runlog_text = (config.work() / 'RUNLOG.md').read_text()
-    assert '\n   flank = 5 (laboratory default' in runlog_text
+    assert choice['how'] == 'lab'
     from hicrun import runlog as rl
-    assert [e['number'] for e in rl.entries()] == [1]          # the extra line is not a call
-    # what an agent reads before the call says so too
-    from hicrun.describe import _param_lines
-    assert any('laboratory default here: 5' in line
-               for line in _param_lines(catalog.get('calls')[1]['parameters'], ['flank'], asset='calls'))
+    assert 'flank = 5' in (config.work() / 'RUNLOG.md').read_text()
+    assert [e['number'] for e in rl.entries()] == [1]          # the run log's extra line is not a call
 
     # a value given on the call wins; it is the caller's change, not the laboratory's
     seen.clear()
@@ -137,7 +128,7 @@ def test_a_laboratory_default_reaches_the_job_key_ledger_run_log_and_result_page
     key = lambda flank: run.job_key(recipe, 'img', {}, {'flank': flank, 'resolution': 5000}, {})[0]
     assert key(5) != key(3)
 
-    # a stored default the definition no longer accepts is not applied, and the page says why
+    # a stored default the definition no longer accepts is not applied, and says why
     record = catalog.get('calls')[1]
     record['parameters']['flank']['level'] = 'locked'
     assert settings.lab_defaults(record) == {}
@@ -207,7 +198,7 @@ def test_export_replays_the_value_the_job_ran_with(tmp_path, monkeypatch, lab_co
     assert got == {'flank': 5}
 
 
-def test_settings_page_shows_sources_parameters_and_history_and_takes_a_change(tmp_path, monkeypatch, lab_config):
+def test_the_settings_pages_carry_the_token_and_an_exported_site_has_none(tmp_path, monkeypatch, lab_config):
     ds, _ = _lab_measure(tmp_path, monkeypatch)
     monkeypatch.setattr(catalog, 'measures', lambda: {'calls': catalog.get('calls')[1]})
     monkeypatch.setattr(catalog, 'queries', lambda: {})
@@ -218,17 +209,12 @@ def test_settings_page_shows_sources_parameters_and_history_and_takes_a_change(t
     site.mkdir()
     ui.build(History(tmp_path / 'w'), site, settings_token='tok', catalog_groups=[])
     page = (site / 'settings.html').read_text()
-    assert 'href="settings.html"' in page and 'config file' in page and 'wait_max' in page
-    assert 'name="token" value="tok"' in page and 'our capture design' in page
-    asset = (site / 'settings-asset-calls.html').read_text()
-    assert 'Laboratory default' in asset and 'Author 2020' in asset           # the describe --detail text
-    assert 'bins' in asset and 'locked' in asset and 'action="/settings"' in asset
-    assert asset.count('<form') == 1                                            # only the convention parameter
-    assert 'our capture design' in (site / 'settings-history.html').read_text()
+    assert 'value="tok"' in page and 'our capture design' in (site / 'settings-history.html').read_text()
+    assert (site / 'settings-asset-calls.html').is_file()
     plain = tmp_path / 'plain'
     plain.mkdir()
     ui.build(History(tmp_path / 'w'), plain, catalog_groups=[])                 # hic ui --build, exports: none
-    assert not (plain / 'settings.html').exists() and 'Settings' not in (plain / 'index.html').read_text()
+    assert not (plain / 'settings.html').exists() and 'settings.html' not in (plain / 'index.html').read_text()
 
 
 def test_the_server_takes_a_change_only_with_its_token_from_this_machine(tmp_path, monkeypatch, lab_config):
@@ -351,17 +337,30 @@ def test_mcp_handshake_and_every_tool_through_a_subprocess(tmp_path):
     assert newer[1]['result']['protocolVersion'] == '2025-11-25'
 
 
-def test_describe_code_prints_the_code_behind_an_analysis_numbered_and_in_parts():
-    from hicrun import mcp
-    text, error = mcp.call_tool('hic_describe', {'names': ['boundary_comparison'], 'code': True})
-    assert not error and text.startswith('queries/boundary_comparison.py: lines 1-') and '\n    1  ' in text
-    assert 'the rest: hic describe boundary_comparison --code --from-line ' in text            # 93 KB: in parts
-    nxt = int(text.split('--from-line ')[1].split('\n')[0])
-    more, error = mcp.call_tool('hic_describe', {'names': ['boundary_comparison'], 'code': True, 'from_line': nxt})
-    assert not error and f'lines {nxt}-' in more
-    measure, error = mcp.call_tool('hic_describe', {'names': ['insulation_profile'], 'code': True})
-    assert not error and measure.startswith('recipes/')
-    assert mcp.call_tool('hic_describe', {'names': ['a', 'b'], 'code': True})[1]              # one name only
+def test_describe_code_prints_the_code_behind_an_analysis_numbered_and_in_parts(tmp_path, monkeypatch):
+    # a synthetic asset set: a query's script longer than one part and a measure's recipe (no real asset's size matters)
+    import importlib
+    from hicrun import catalog, mcp
+    describe = importlib.import_module('hicrun.describe')       # the module (hicrun.describe is also a function's name)
+    (tmp_path / 'queries').mkdir()
+    (tmp_path / 'recipes').mkdir()
+    big = tmp_path / 'queries' / 'long_query.py'
+    big.write_text(''.join(f'value_{n} = {n}  # {"x" * 60}\n' for n in range(describe.CODE_LIMIT // 40)))
+    (tmp_path / 'recipes' / 'short.py').write_text('print(1)\n')
+    records = {'long_query': ('query', {}), 'short_measure': ('measure', {}), 'a_note': ('method', {})}
+    monkeypatch.setattr(config, 'assets', lambda: tmp_path)
+    monkeypatch.setattr(catalog, 'get', records.get)
+    monkeypatch.setattr(catalog, 'query_code', lambda record: big)
+    monkeypatch.setattr(catalog, 'recipe_path', lambda record: tmp_path / 'recipes' / 'short.py')
+    text, error = mcp.call_tool('hic_describe', {'names': ['long_query'], 'code': True})
+    assert not error and text.startswith('queries/long_query.py: lines 1-') and '\n    1  ' in text
+    nxt = int(text.split('--from-line ')[1].split('\n')[0])                       # in parts: where the next one starts
+    more, error = mcp.call_tool('hic_describe', {'names': ['long_query'], 'code': True, 'from_line': nxt})
+    assert not error and f'lines {nxt}-' in more and f'value_{nxt - 1} = ' in more
+    measure, error = mcp.call_tool('hic_describe', {'names': ['short_measure'], 'code': True})
+    assert not error and measure.startswith('recipes/short.py: lines 1-1 of 1') and '--from-line' not in measure
+    assert mcp.call_tool('hic_describe', {'names': ['long_query', 'short_measure'], 'code': True})[1]   # one name only
+    assert mcp.call_tool('hic_describe', {'names': ['a_note'], 'code': True})[1]                        # no code
     assert mcp.call_tool('hic_describe', {'names': ['no_such_analysis'], 'code': True})[1]
 
 

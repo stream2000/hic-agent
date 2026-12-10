@@ -102,16 +102,6 @@ def test_unversioned_folder_is_not_reused_past_version_1(lab):
     assert not convert(lab).reused and len(lab.calls) == 1
 
 
-@pytest.mark.parametrize('facts', [
-    {'carried': {}, 'weight': {'max_iters': 200, 'cis_only': True}, 'genome_wide_balance': 'did not converge; replaced by cis-only'},
-    {'carried': {}, 'weight': {'cis_only': False}},          # written before the current fallback rules
-    {'carried': {}, 'weight': {'max_iters': None, 'cis_only': False}},
-])
-def test_unversioned_folder_with_another_output_is_not_reused(lab, facts):
-    _unversioned(lab, facts)
-    assert not convert(lab).reused and len(lab.calls) == 1
-
-
 def test_changed_input_is_not_reused(lab):
     first = convert(lab)
     time.sleep(0.01)

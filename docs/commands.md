@@ -39,7 +39,6 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 | `hic register <name> --check` | check a dataset file against its files | `hic register rad21 --check` |
 | `hic datasets` | the datasets | `hic datasets` |
 | `hic samples <dataset> [--depth]` | samples with condition, unit (independent biological replicate), pairs, resolutions; `--depth` adds contacts and map resolution | `hic samples demo_rad21 --depth` |
-| `hic demo [--ask] [--plan]` | download two small public contact maps, describe them as a dataset and run one composite analysis | `hic demo` |
 
 ## Ask an agent
 
@@ -59,7 +58,7 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 | `hic problems` | every problem of this run's calls, once | `hic problems` |
 | `hic ledger [kind] [--json]` | the call log: everything computed in this project's `./hic` | `hic ledger --json` |
 | `hic methods [<session>] [--bib]` | a methods section drafted from the call log of that run | `hic methods --bib` |
-| `hic report <session> [--public]` | the report of a finished session as one page | `hic report last` |
+| `hic report <session> [--public]` | the report of a session as one page; made already when a session ends and each time an agent records its answer | `hic report last --public` |
 | `hic export <session> <folder> [--zip]` | a standalone package (the export bundle) that reruns and verifies the run without the agent | `hic export 20261210-095925-b6d8 bundle --zip` |
 | `hic figure list`, `render` | the figures a report draws from a session's tables | `hic figure list` |
 
@@ -68,6 +67,7 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 | Command | What it does | Example |
 |---|---|---|
 | `hic doctor [--disk] [--settings]` | is everything ready: one line per item, with the command that fixes it, then the next step for this machine (`--next` prints only that); `--settings` adds every setting and where it comes from | `hic doctor` |
+| `hic guide` | the usage guide your agent reads (the skill holds the same text) | `hic guide` |
 | `hic settings` | runtime settings and laboratory defaults, with who changed each and why | `hic settings` |
 | `hic settings set <key> <value>` | change a setting or a laboratory default; `--reason "..."` is required | `hic settings set prefer_light_images false --reason "full edition"` |
 | `hic settings parameters [<name>]` | the parameters a laboratory default can be set for | `hic settings parameters loop_strength` |

@@ -53,7 +53,12 @@ def run_rows(key=None, work=None):
         key = m.group(2) or m.group(3)
     if key in sessions:
         s = sessions[key]
-        tops, title, question = [c['record'] for c in s['items'] if c.get('record')], f'session {key}', s.get('question')
+        # a failed or stopped call made no result the answer reads: its jobs are not part of the methods
+        tops, title, question = ([c['record'] for c in s['items'] if c.get('record') and c.get('status') != 'failed'],
+                                 f'session {key}', s.get('question'))
+        left = [str(c['number']) for c in s['items'] if c.get('status') == 'failed']
+        if left:
+            title += f' (failed or stopped call{"s" * (len(left) > 1)} {", ".join(left)} left out)'
         if s.get('ambiguous_calls'):
             title += ' (calls with ambiguous attribution omitted)'
     elif key.isdigit() and any(c['number'] == int(key) for c in h.calls):
@@ -124,12 +129,16 @@ def _image(job, ledger_rows):
 def methods(key=None, work=None, bib=False):
     title, question, tops, rows, everything = run_rows(key, work)
     prov = next((r['provenance'] for r in tops + rows if r.get('provenance')), {})
-    jobs = [r for r in rows if r.get('kind') == 'job']
+    jobs = [r for r in rows if r.get('kind') == 'job' and not r.get('error')]      # a failed job computed nothing
+    # the parameters a measure call did not read, by its jobs: those that make an input given to it (reference_loops'
+    # calling settings when calls= is given; api._made records them in the call's params)
+    not_read = {job: set((r.get('params') or {}).get('_not_read') or []) for r in rows if r.get('kind') == 'measure'
+                for job in r.get('jobs') or []}
     params, images, recipes = {}, {}, {}
     for j in jobs:
         m = j.get('measure')
         for k, v in (j.get('params') or {}).items():
-            if not k.startswith('_'):
+            if not k.startswith('_') and k not in not_read.get(j.get('id'), ()):
                 params.setdefault(m, {}).setdefault(k, [])
                 if _value(v) not in params[m][k]:
                     params[m][k].append(_value(v))

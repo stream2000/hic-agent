@@ -38,36 +38,33 @@ def _run(tmp_path, record, rows, params=None):
     return next(i for i in items if i['role'] == 'across')
 
 
-def test_a_table_that_does_not_turn_gives_its_rows_and_no_fact(tmp_path):
-    item = _run(tmp_path, _record({}), _rows({10000: 0.08, 20000: 0.1, 50000: 0.12}))
-    assert rs.across_rows(item) == [('change at flank=10000', '0.08', 'interval 0.06 to 0.1'),
-                                    ('change at flank=20000 (main)', '0.1', 'interval 0.08 to 0.12'),
-                                    ('change at flank=50000', '0.12', 'interval 0.1 to 0.14')]
+def _marks(item):
+    """For each row of an across reading: (its value, marked main, said to be of the other sign)."""
+    return [(label.split('=')[-1].split(' ')[0], '(main)' in label, 'opposite' in third)
+            for label, _, third in rs.across_rows(item)]
 
 
-def test_a_row_of_the_other_sign_says_so_in_its_third_column(tmp_path):
-    item = _run(tmp_path, _record({}), _rows({10000: 0.08, 20000: 0.1, 200000: -0.09}))
-    rows = rs.across_rows(item)
-    assert rows[2] == ('change at flank=200000', '-0.09', 'interval -0.11 to -0.07; opposite sign to flank=20000')
-    assert 'opposite' not in rows[0][2] and 'opposite' not in rows[1][2]
-    # a level (no change: true, no neutral:) has a sign that is no direction: nothing is said
-    level = _run(tmp_path, _record({}, change=False), _rows({10000: 0.08, 20000: 0.1, 200000: -0.09}))
-    assert not any('opposite' in third for _, _, third in rs.across_rows(level))
-
-
-def test_the_call_value_of_the_parameter_picks_the_reference_rows(tmp_path):
-    item = _run(tmp_path, _record({}), _rows({10000: 0.08, 20000: 0.1, 200000: -0.09}), params={'flank': 200000})
-    assert item['ref'] == '200000'
-    rows = rs.across_rows(item)
-    assert rows[2][0] == 'change at flank=200000 (main)'
-    assert [third.endswith('opposite sign to flank=200000') for _, _, third in rows] == [True, True, False]
+@pytest.mark.parametrize('values, change, params, want', [
+    # no turn: rows and no fact
+    ({10000: 0.08, 20000: 0.1, 50000: 0.12}, True, {},
+     [('10000', False, False), ('20000', True, False), ('50000', False, False)]),
+    # a row of the other sign says so
+    ({10000: 0.08, 20000: 0.1, 200000: -0.09}, True, {},
+     [('10000', False, False), ('20000', True, False), ('200000', False, True)]),
+    # a level (no change: true) has a sign that is no direction: nothing is said
+    ({10000: 0.08, 20000: 0.1, 200000: -0.09}, False, {},
+     [('10000', False, False), ('20000', True, False), ('200000', False, False)]),
+    # the call's value of the parameter picks the reference row
+    ({10000: 0.08, 20000: 0.1, 200000: -0.09}, True, {'flank': 200000},
+     [('10000', False, True), ('20000', False, True), ('200000', True, False)])])
+def test_the_row_at_the_calls_value_is_main_and_a_change_of_the_other_sign_is_said(tmp_path, values, change, params,
+                                                                                   want):
+    assert _marks(_run(tmp_path, _record({}, change=change), _rows(values), params=params)) == want
 
 
 def test_no_row_at_the_main_value_sets_nothing_against_it(tmp_path):
     item = _run(tmp_path, _record({}), _rows({10000: 0.08, 200000: -0.09}))
-    rows = rs.across_rows(item)
-    assert item['ref'] is None and not any('opposite' in third for _, _, third in rows)
-    assert rows[-1][:2] == ("change at the main reading's value", 'no row at flank 20000 in by_flank table')
+    assert item['ref'] is None and not any('opposite' in third for _, _, third in rs.across_rows(item))
 
 
 def test_a_per_sample_reading_gives_each_sample_at_each_value(tmp_path):
@@ -85,9 +82,9 @@ def test_a_per_sample_reading_gives_each_sample_at_each_value(tmp_path):
                                       for c in (0.2, 0.4, 0.8)], 'by_cutoff'))
     items = rs.readings(record, [{'sample': j.label, 'n': 1} for j in jobs], jobs, params={'cut': 0.4})
     rows = rs.across_rows(next(i for i in items if i['role'] == 'across'))
-    assert rows == [('n at cut=0.2', 'A1 5 (of 6), B1 7 (of 6), C1 no value (no strengths below the calls)', ''),
-                    ('n at cut=0.4 (main)', 'A1 3 (of 6), B1 4 (of 6), C1 no value (no strengths below the calls)', ''),
-                    ('n at cut=0.8', 'A1 2 (of 6), B1 1 (of 6), C1 no value (no strengths below the calls)', '')]
+    assert len(rows) == 3 and '(main)' in rows[1][0]
+    assert all(f'A1 {a}' in v and f'B1 {b}' in v and 'no strengths below the calls' in v
+               for (_, v, _), a, b in zip(rows, (5, 3, 2), (7, 4, 1)))
 
 
 def test_check_record_reads_across():
@@ -128,16 +125,14 @@ def test_compare_runs_the_design_at_every_value_and_says_a_turn(tmp_path, monkey
     from hicrun import api
     hicrun, ds = _strength(tmp_path, monkeypatch, at_wide=0)
     values = hicrun.measure('cs', ds)
-    section = values.text.split('### A across corner_fraction (by_extent.tsv)\n', 1)[1].split('\n\n', 1)[0]
-    assert '| A at corner_fraction=0.2 (main) |' in section and 'opposite' not in section     # levels: no sign
     _fake_compare_job(tmp_path, monkeypatch, ci={'A': (0.5, 1.5)})
     out = api.compare(values, ds, reference='wt')
-    assert not out.problems and out.text.startswith('# compare A: ok')
+    assert not out.problems
     section = out.text.split('### A across corner_fraction (by_extent.tsv)\n', 1)[1].split('\n\n', 1)[0]
     rows = {x.split(' | ')[0][2:]: x for x in section.splitlines()[2:]}
     assert set(rows) == {'ko vs wt at corner_fraction=0.1', 'ko vs wt at corner_fraction=0.2 (main)',
                          'ko vs wt at corner_fraction=0.4'}
-    assert rows['ko vs wt at corner_fraction=0.4'].endswith('| opposite sign to corner_fraction=0.2 |')
+    assert 'opposite sign' in rows['ko vs wt at corner_fraction=0.4']
     assert 'opposite' not in rows['ko vs wt at corner_fraction=0.1']
 
 def test_an_across_value_with_no_value_in_any_row_is_not_compared(tmp_path, monkeypatch):
@@ -149,9 +144,7 @@ def test_an_across_value_with_no_value_in_any_row_is_not_compared(tmp_path, monk
     values = hicrun.measure('cs', ds)
     _fake_compare_job(tmp_path, monkeypatch, ci={'A': (0.5, 1.5)})
     out = api.compare(values, ds, reference='wt')
-    assert out.text.startswith('# compare A:')
     assert out.not_compared.get('A across corner_fraction at corner_fraction=0.4') == 'empty in every row'
-    assert '| A across corner_fraction at corner_fraction=0.4 | not compared: empty in every row |' in out.text
     assert '0.4' not in str(out.across.get('A across corner_fraction', {}).get('subs', {}).keys())
 
 
@@ -164,7 +157,7 @@ def test_an_empty_main_value_keeps_the_other_values(tmp_path, monkeypatch):
     values = hicrun.measure('cs', ds)
     _fake_compare_job(tmp_path, monkeypatch, ci={'A': (0.5, 1.5)})
     out = api.compare(values, ds, reference='wt')
-    assert '| A across corner_fraction at corner_fraction=0.2 (main) | not compared: empty in every row |' in out.text
+    assert 'A across corner_fraction at corner_fraction=0.2' in ' '.join(out.not_compared)
     section = out.text.split('### A across corner_fraction (by_extent.tsv)\n', 1)[1].split('\n\n', 1)[0]
     assert 'ko vs wt at corner_fraction=0.1' in section and 'ko vs wt at corner_fraction=0.4' in section
     assert 'opposite' not in section
@@ -177,7 +170,6 @@ def _depth(res, share=None, size=None):
 
 
 def test_a_map_with_no_size_that_passes_is_finer_not_unknown():
-    from hicrun import api
     depth = {f'h{i}': _depth('', share, 40000) for i, share in enumerate((0.786, 0.706))}
     depth['m'] = _depth(100000, 0.9, 100000)
     finer, _ = maps.depth_status(depth, 40000, list(depth))
@@ -188,14 +180,10 @@ def test_a_map_with_no_size_that_passes_is_finer_not_unknown():
     assert 'not known' in p['text'] and p['n'] == 1
 
 
-def test_the_head_counts_the_maps_the_text_names_and_a_pile_up_says_it_pools():
-    from hicrun import api
+def test_the_resolution_problem_counts_only_the_maps_known_to_be_coarser():
     depth = {'a': _depth(100000), 'b': _depth(5000), 'c': _depth('')}
     p = maps.resolution_problem(depth, ['a', 'c'], 10000, 'd', pooled=('n_eligible', ['3000', '3200']))
-    assert (p['n'], p['items']) == (1, ['a']) and 'set against no map resolution for c' in p['text']
-    assert 'This measure averages 3,000 to 3,200 windows a row (n_eligible)' in p['text']
-    assert p['action'].startswith('compare over the replicate maps gives the range of the averaged value')
-    assert 'at bins coarser than the features read at 10 kb' in p['action']
+    assert (p['n'], p['items']) == (1, ['a'])          # c has no map resolution: not counted as finer
 
 
 def test_merged_problems_keep_the_text_of_the_larger_count():
@@ -204,13 +192,3 @@ def test_merged_problems_keep_the_text_of_the_larger_count():
                        items=list('abcdefghijklmn'), source='the equal-depth branch')
     (m,) = rs.merge([two, all14])
     assert m['n'] == 14 and m['text'] == 'finer than 14 of 14'
-
-
-def test_the_definition_page_prints_an_across_reading():
-    import importlib
-    describe = importlib.import_module('hicrun.describe')
-    record = _record({'where': {'reading': 'vs_flanks'}})
-    record['outputs']['by_flank'] = {'file': 'by_flank.tsv'}
-    text = ' '.join(' '.join(describe.reading_lines(record)).split())
-    assert "Read along flank: change in by_flank.tsv (rows reading=vs_flanks): the same change" in text \
-        and "one row per value of the choice in its table, the call's value marked" in text

@@ -349,7 +349,7 @@ uninstall() {
     for path in "${items[@]}"; do say "  $path"; done
     ours_launcher "$BIN_DIR/hic" && say "  the skill links in your agents (hic setup agents --remove)"
     grep '^rcline' "$receipt" | while IFS=$'\t' read -r _ rc line; do say "  the line '$line' in $rc"; done || true
-    say "It keeps everything else in $PREFIX: your config, registry, work folder, images, references and demo data."
+    say "It keeps everything else in $PREFIX: your config, registry, work folder, images, references and downloaded maps."
     [ "$DRY" = 1 ] && return
     ask_yes "Remove them?" n || { say "Nothing removed."; return; }
     if ours_launcher "$BIN_DIR/hic"; then "$BIN_DIR/hic" setup agents --remove || true; fi

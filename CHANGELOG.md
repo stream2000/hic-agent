@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Published in rounds since 0.9.0 (`hicrun` still says 0.9.0); the project site's `version.json` names the
+commit that is live.
+
 The compartment, boundary and domain, and loop analyses were reworked against published practice and the standard
 pipelines, and the runtime no longer judges readings: a call's page prints what the assets declare and the recipes
 computed. Then what an agent reads before and after a call was made cheaper to read, with no fact left out. The
@@ -109,6 +112,27 @@ a colleague.
   generated; a GC table you supplied keeps priority.
 
 ### For people who use the engine
+
+- **`hic demo` is removed**: `hic register` takes the example maps' public URLs and the agent answers the question;
+  say the sentence in `docs/your-data.md` ("Example data") to your agent instead.
+- **The person talks, the agent types.** `hic` with no arguments, the installer's last screen, the README, the install
+  and your-data pages and the project site start from what to tell your agent, with one sentence to say; the typed
+  commands are folded. The Quick start is one agent-led walk on the demo maps with three cards, and a new Examples
+  page shows each use case in full on published maps. The agent asks before comparing conditions when the user has
+  not said whether the replicates are biological or technical, or the files do not say the assembly.
+- **The session's report without a step.** `hic session answer` makes the session's report and figures, as `hic ask`
+  and `hic serve` do; `hic report --public` cuts absolute paths in the question, the answer and the problem lines; a
+  failed call no longer costs a figure its map; `hic methods` leaves out failed calls and settings a call did not
+  read.
+- **Pipeline QC.** Juicer's statistics beside a `.hic` in `aligned/` are a map's pipeline QC, and `library_batches`
+  reads pair orientation by distance from pairtools stats (`orientation.tsv`, the FR share below 2 kb).
+- **Defaults on fewer layers.** Where the maps do not all store a layer of `loop_calls`' default `dots_resolutions`
+  (the demo has no 25 kb layer), the call uses the shared layers and says so in Choices instead of failing.
+- **Definition pages.** `hic describe <name> --detail` names every parameter with its default under the description,
+  and the other parameters come before the readings.
+- **What a person reads.** Reading a result page opens with the session page in `hic ui`; the session page's Choices
+  table keeps its names whole; the empty Sessions page says to start the agent in the project folder and ask;
+  `hic serve --help` no longer suggests a stock password; the Quick start cards show readable crops.
 
 - **The call result has four parts**: Problems (gates only, each with what it means in full and `->` what to do),
   Choices (one line: yours, decisions left at a default, the rest), Result (one table per section, `reading | value |

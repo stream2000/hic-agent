@@ -748,6 +748,25 @@ def _beside_at(key, spec, params, inputs_given, given):
     return lines
 
 
+def _stored_layers(record, ds, call, params, key):
+    """A list of layers (`key`: loop_calls' dots_resolutions) left at its default keeps the layers every map of the call
+    stores, and the line that says so ('' when every map stores them all); a list the caller gave is read as given."""
+    default = ((record.get('parameters') or {}).get(key) or {}).get('default')
+    if ds is None or key in call['given'] or params.get(key) != default or not isinstance(default, list):
+        return ''
+    chosen = [ds.sample(n) for n in call['samples']] if call['samples'] else [s for s in ds.samples() if maps.has_map(s)]
+    stored = [set(s.resolutions()) for s in chosen if s.resolutions()]
+    shared = set.intersection(*stored) if stored else None
+    kept = [v for v in default if shared is None or int(v) in shared]
+    if not kept or kept == default:
+        return ''
+    params[key] = kept
+    return (f'{key} {default} -> {kept}: {", ".join(str(v) for v in default if v not in kept)} bp is not a layer '
+            f'every map stores (shared layers {sorted(shared)}), so this is made at {", ".join(map(str, kept))} bp '
+            f'alone, without what the other layer adds ({key} on hic describe {record["name"]} --detail); give {key}= '
+            'to choose')
+
+
 def _made(name, record, ds, call, params, changed, inputs_given, draw=None):
     """(card lines, notes) of the inputs a measure makes itself when they are not given (`made_by: {input: {measure,
     params}}`: that measure on the call's samples with these parameters (`all`: every one the call was given), at full
@@ -760,6 +779,15 @@ def _made(name, record, ds, call, params, changed, inputs_given, draw=None):
     for key, spec in (record.get('made_by') or {}).items():
         names = list(call['given']) if spec.get('params') == 'all' else spec.get('params') or []
         (target, over), = (spec.get('each') or {None: None}).items()
+        if ds is not None and key not in inputs_given and clause_matches(spec.get('when') or {}, params):
+            # a list of layers at its default, one made input a layer (here, or in the measure that makes the input):
+            # the layers every map stores
+            inner = [] if over else [m for m in (catalog.get(spec['measure'])[1].get('made_by') or {}).values()
+                                     if clause_matches(m.get('when') or {}, params)]
+            for layers in [over] if over else [x for m in inner for x in (m.get('each') or {}).values() if x in names]:
+                said = _stored_layers(record, ds, call, params, layers)
+                if said:
+                    lines.append(said)
         if not clause_matches(spec.get('when') or {}, params) or (over and len(params[over]) < 2):
             continue
         if key in inputs_given:

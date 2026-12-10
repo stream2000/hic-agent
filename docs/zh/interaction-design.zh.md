@@ -1,10 +1,10 @@
 ---
 title: "交互设计"
 status: current
-source: "docs/interaction-design.md (git blob 9c6fd6ae8c44)"
+source: "docs/interaction-design.md (git blob 489634cfbd0b)"
 ---
 
-> 中文镜像，以英文原文 `docs/interaction-design.md` 为准（git blob 9c6fd6ae8c44，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/interaction-design.md` 为准（git blob 489634cfbd0b，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 交互设计
 
@@ -57,7 +57,7 @@ source: "docs/interaction-design.md (git blob 9c6fd6ae8c44)"
 | 调用之后 | 调用文件夹里的 `RESULT.md`，agent 自己的调用结束时整份打印 | call result | 调用结果 |
 | 调用之后 | `<work>/RUNLOG.md`，agent 发出的每次调用一行 | run log | 运行日志 |
 | 调用进行中 | `hic wait`：步骤或完成的作业数变了才印一行（安静的一分钟印一行短的），最后给出运行日志行和调用结果的路径（5.8） | wait | 等待 |
-| 回头再看 | `<work>/sessions/<id>/session.json`，每次 `hic ask` 一份；`hic history`、`hic ui`（5.9） | session record | 会话记录 |
+| 回头再看 | `<work>/sessions/<id>/session.json`，每个会话一份（`hic ask`、`hic serve` 的作业、`hic_run`、agent 自己的对话）；`hic history`、`hic ui`（5.9） | session record | 会话记录 |
 | 调用结果里 | 量、比较或查询的页面：Problems（门）、Choices、Result（每节一张表）、More（5.5） | decision page | 决策页 |
 | 调用结果里 | 资产声明为读同一件事的几种方式的读数：结论不同时开着（F1..Fk），或这次调用的数据选定一种时 settled | fork | 分岔 |
 | 取数字 | `values.tsv`，每个样本一行 | per-sample values table | 逐样本数值表 |
@@ -156,7 +156,7 @@ source: "docs/interaction-design.md (git blob 9c6fd6ae8c44)"
 - **格式**，三类调用相同，一般 15–40 行：
   1. **标题行** `# <kind> <name>[ (label <label>)]: <status>`，状态是 `ok`、`<g> problem(s)`，有未决分岔时加 `, <f> open fork(s)`（`0 problems, 1 open fork` 不会显示成 `ok`；不印 `0 open forks`），这次调用的数据选定了一种读法时加 `, <s> settled`，或 `failed`；有未决分岔时后面跟 `(F1-Fk in Result)`；第二行写样本、读取的层和文件夹；
   2. **Problems（问题）**，没有就不出：每条一项，形如 `<类别> (<对象>, <n> of <of> <单位>: <前几个>). <发生了什么> <意味着什么>`，然后是 `-> <可以怎么办>`，只能指向登记过的参数值、列或调用。「意味着什么」在每一页上都整句印出（只印第一个分句的页面丢了「0 是设计的下限，不是没有变化」和「抽样噪声」，而决定读法的正是那半句）；`means` 太长的资产自己改短。REPORT.md 对从上游带来的问题再加 `From <步骤或输入>`，并加上问题的事实。从输入结果带来的问题只写一行：`<类别> (<对象>, <数量>: <条目>): the same problem as in its input, written in full there (run log line <n>, <它的 RESULT.md>)`，全文只留在发现它的那次调用的结果里（有一次运行同一条约 900 字的轴问题印了 22 份）。这次调用自己也发现了、或者这里的数量变了，或者输入是这次调用自己做出来的（`made_by`：`input <名字> (<量>, made by this call)`，agent 没看过那次调用自己的页面），才照写全文。查询照旧把各步的问题写全文，只有它自己的设计取代了的步骤门除外：在设计的一部分（一对图）上跑某一步的查询，在它自己的检验回答了这个门时声明它（`QueryResult(replaces=[{kind, object, items}])`），这个门只留在那一步的页上。作业失败的问题给出作业的报错行，最多 1200 个字符，这样配方的拒绝句里点名的每条出路都还在（最后一条往往就是能走通的那条）。Problems 只放硬类别（门），按顺序：failed jobs、left out、balance、resolution、depth、validity、design；
-  3. **Choices（选择）**：每个关键决定写值和怎么来的：agent 的改动（连同默认值）、hicrun 解析出的默认值、`auto` 规则选了什么（几个里有几个）、标了 `decision:` 的参数取默认值（量的或查询的）、跟着深度变的量是否在等深度下重做（没标跟着深度变的量不提深度：库里已经定了）。量的 `depth_sensitive` 写了 `draws: 0` 和 `why_off` 时，库已经定了深度不改它的期望值：图的深度不同只给一行选择 `depth_draws = 0 (default): not redone at equal depth although the maps differ in depth (<比值>), because <why_off>; depth_draws=1 redoes it`，不报深度问题（loop_strength 的深度问题以前一边说期望值不随深度变，一边说差别可能来自深度）。页面上 Choices 是一行，分四组：agent 的取值 `(yours)`；这次调用的数据让它成了问题的默认值 `(default, the data decide)`；停在默认值的决策 `(default, a decision)`（为什么这样选写在定义页上，不在每次调用里印）；然后是其余的。依据这次调用的某个事实定下的决策，把这个事实写在方括号里（`depth_draws=0 [maps differ in depth: depth ratio 12.7, ...] (default, a decision)`）。由数据定的默认值带上事实和能定下它的调用：定义在随深度变的读数上声明了 `check: {ratio, ...}`（量的 `depth_sensitive`、查询的深度参数），被比较的图深度差到这个比值或以上时，demo 上这一项是 `depth_draws=0 [maps differ in depth: 3.8× (median cis contacts of UT and IAA); rerun with depth_draws=1 to read at equal depth] (default, the data decide)`，PROBLEMS.md 把它列进决定里；不到这个比值什么都不印。作业用不上的参数（它要读的列不在输入里）在它那一项末尾写 `; not read: <原因>`；
+  3. **Choices（选择）**：每个关键决定写值和怎么来的：agent 的改动（连同默认值）、hicrun 解析出的默认值、`auto` 规则选了什么（几个里有几个）、标了 `decision:` 的参数取默认值（量的或查询的）、跟着深度变的量是否在等深度下重做（没标跟着深度变的量不提深度：库里已经定了）。量的 `depth_sensitive` 写了 `draws: 0` 和 `why_off` 时，库已经定了深度不改它的期望值：图的深度不同只给一行选择 `depth_draws = 0 (default): not redone at equal depth although the maps differ in depth (<比值>), because <why_off>; depth_draws=1 redoes it`，不报深度问题（loop_strength 的深度问题以前一边说期望值不随深度变，一边说差别可能来自深度）。页面上 Choices 是一行，分四组：agent 的取值 `(yours)`；这次调用的数据让它成了问题的默认值 `(default, the data decide)`；停在默认值的决策 `(default, a decision)`（为什么这样选写在定义页上，不在每次调用里印）；然后是其余的。依据这次调用的某个事实定下的决策，把这个事实写在方括号里（`depth_draws=0 [maps differ in depth: depth ratio 12.7, ...] (default, a decision)`）。由数据定的默认值带上事实和能定下它的调用：定义在随深度变的读数上声明了 `check: {ratio, ...}`（量的 `depth_sensitive`、查询的深度参数），被比较的图深度差到这个比值或以上时，示例图上这一项是 `depth_draws=0 [maps differ in depth: 3.8× (median cis contacts of UT and IAA); rerun with depth_draws=1 to read at equal depth] (default, the data decide)`，PROBLEMS.md 把它列进决定里；不到这个比值什么都不印。作业用不上的参数（它要读的列不在输入里）在它那一项末尾写 `; not read: <原因>`；
   4. **Result（结果）**：一行可选的设计行，然后每节一张表，`| reading | value | basis or range |`（5.5）。量的 `readings` 一节放它的主读数、`also` 和 `beside` 读数，主读数下面是 `on these data` 行。每一行按作者声明它读的东西命名：`<reading> (main: <它 answers 的第一个分句>)`、`<reading> (<它 answers 的第一个分句>)`，带 `differs_by` 的并排读数是 `<reading> (differs by <choice>)`（光秃秃的列名没告诉 agent 是哪个读数回答了问题）。`on these data` 行是作业在自己的数据上算出的、哪种读法适合这份数据（配方的 `on_these_data` 事实；各张图之间只差数字的句子合成一行，每个数写成它的范围，不是每个作业都写的句子写出它的图）。每个 `across` 读数（沿一个选择的各个取值的一张表）自成一节，每个取值一行，主读数所用的取值标 `(main)`。只有一行的读数印它的值和依据。带着条件的各行（跨几个条件的按样本读数）按调用里条件的顺序分条件列出：每个条件三行以内逐个点名，多了就写它们的范围和行数，并点名两头各两行，所以比较的条件一个都不漏；每行保留整个读数给它的标签，一个条件的各行都写着同一个 `column=value` 部分时，只在条件后面写一次（`ΔHDAC8 batch=B1: HDAC8KO_G1_rep1 2.92, HDAC8KO_G1_rep2 2.73`）。其他读数八行以内按值逐行列出；更多的排序后点出两头。across 读数在每个取值上的各行照同样的办法印（每个样本在每个取值上各一项，不是这些行的范围），没有值的行写 `no value` 和配方的 `why_empty` 原因。读数在 `basis` 里点名的文字列照原文印，写成 `<列名>: <文字>`（`chroms_left_out: ...`：接合两次调用对象的量，因为某次调用没读那些染色体而丢掉的部分）。这次没有值的并排读数不印（三次运行印过空的读数：`class_a=A-to-B ,`、`no value in this call`）；主读数照印，没有值时写明原因（作业失败、配方的 `why_empty` 原因、声明的 `absent` 文字：什么时候算、要给什么，或者它的表里没有哪一行有它）。用模式给出的、只在部分行上读的读数写出实际匹配到的行（`rows reading=vs activity_matched`，不是 `vs *`）。声明了要对着哪个数读的读数（`against: {column, label}`：同一条件各图之间的同一读数、什么都没变时的本底），把这个数印在值自己的那句里：`0.52 vs WT among themselves 0.47`（配方算不出时写 `vs WT among themselves: <原因>`），而不是放在第三列末尾：放在那里时 agent 的回答里没写它。
 
      比较的几节：`test`，每个对比的主检验行（检验、n 及其数的是什么、效应、p、这个设计能给的最小 p、q）、任何附加检验，第三列写比较条件的单位落在参照单位取值范围的哪里（之内、之上或之下，不设阈值、不用判定词：有一次运行把落在参照范围内的值写成了小幅增加）；`beside`，和被比较读数由 `differs_by` 与 `of` 连在一起的每个读数（它的基读数、基读数的其他读法、它们自己的），用同一设计比较，每行写出差在哪个选择，第三列写 `same sign` 或 `opposite sign to <被比较的读数>`；每个 across 读数一节，每个对比在每个取值上的效应；`not compared`，没有 `differs_by` 的每个并排读数一行，用和行名同一处声明写它回答什么（`beside <main>: <它回答什么>`；既没有 `differs_by` 也没有 `answers` 时写 `measures something else`）、它的值在哪里，以及只在 compare 能读它时，比较它的调用。
@@ -239,7 +239,7 @@ source: "docs/interaction-design.md (git blob 9c6fd6ae8c44)"
 
 ### 5.8 等一个调用
 
-调用在结束时才返回，所以 shell 会等命令结束的 agent 不需要别的。agent 的 shell 调用有比这次调用更短的时限时（Claude Code 最多 10 分钟；大图上的一次查询要 10 到 30 分钟），agent 用它 shell 工具自己的后台模式启动调用，再运行 `hic wait`。使用说明和技能把这一点说一次，并说不要轮询作业目录、不要循环 `sleep`。
+调用在结束时才返回，所以 shell 会等命令结束的 agent 不需要别的。agent 的 shell 调用有比这次调用更短的时限时（Claude Code 交互使用时最多 10 分钟，在 `hic ask` 和 `hic serve` 下是 2 小时；大图上的一次查询要 10 到 30 分钟），agent 用它 shell 工具自己的后台模式启动调用，再运行 `hic wait`。使用说明和技能把这一点说一次，并说不要轮询作业目录、不要循环 `sleep`。
 
 - **它印什么。**工作目录里每个正在跑的调用（或用调用编号、运行日志编号点名的那一个），步骤或完成的作业数变了才印一行，一分钟里什么都没动时印一行短的，写到目前的时间和它在等的那一步（每分钟查一次）：哪一步、从开始到现在的时间、已发出的作业里完成了几个（查询在每一步开始时才发出那一步的作业，所以总数会涨）。调用结束时：它的运行日志行和调用结果的路径，要整份读。到了 `--max`（默认 9 分钟，比 Claude Code 和 Codex 最长的 shell 调用短）就说调用还在跑、请再运行一次；退出码 0 是结束，1 是失败或不见了，3 是还在跑。
 - **调用比它的 shell 活得长。**在 shell 里敲的 `hic query` 和 `hic measure` 在自己的进程里跑（`hicrun.detach`）：shell 里的命令跟着它、印它印的东西，Ctrl-C 停下它；shell 被杀掉（agent 的 shell 超时、关掉终端）它照样跑，新 shell 里 `hic wait <id>` 接上它。
@@ -252,12 +252,16 @@ source: "docs/interaction-design.md (git blob 9c6fd6ae8c44)"
 
 这些是给用户回头看一次运行、把它交给别人用的；agent 只在被要求时才碰到。
 
-- **会话记录。**`hic ask` 以非交互方式在 `<work>/sessions/<id>/` 里起动 agent 一次，并在那里留 `session.json`：`id`、`question`、`agent`、`agent_version`、`model`、`started`、`ended`（带时区偏移的 ISO 8601）、`status`（`running`、`done`、`failed`、`stopped`）、`data`、`answer`（`answer.md`）、`transcript`（`log/transcript.jsonl`；文件夹的布局由 `hicrun.session_folder` 定，结束时 hic 写一份 `README.md`）、`runlog_from` 和 `runlog_to`（这次会话在 `RUNLOG.md` 里加的行）、`calls`（它们的文件夹：带着这次会话编号的调用，编号由 `hic ask` 通过 agent 的环境传下去，所以同时跑的几次会话各留各的调用）、`command`、`access`（agent 能做什么：Claude Code 在会话和工作文件夹里改文件，并不经提示运行 `hic` 的分析子命令；Codex 在它带网络的 workspace-write 沙箱里运行，而在 Apptainer 主机上——Apptainer 在那个沙箱里起不来——只有用户选过一次完全权限才运行），以及 agent 报告时的用量和花费。`hic demo` 也写一份。这两种记录还有 `pid` 和 `host`；`failed` 表示会话因异常结束（`error` 存报错），或者事后读时一个 `running` 会话的进程已经不在了；`stopped` 表示 Ctrl-C，或对话里的问题在回答前被新问题取代。
-- **agent 自己对话里的会话。**`hic session start "<question>"`（或 `ask "<follow-up>"`）开一份会话记录，`agent` 写对话的来源（`claude chat`、`codex chat`），带 `mode: chat` 和 `turns`（每个问题和提问时间）；到 `hic session answer`（stdin 或 `--file`）之前，这个工作文件夹里发出的调用都带它的编号（由 `<work>/sessions/.open` 指出，排在 `hic ask` 的环境变量和 hic demo 的上下文之后）。答案文件依次是第一次的答案、每个追问和它的答案，所以 `hic ui`、`hic history`、`hic export` 和 `hic methods` 读对话会话和读 `hic ask` 的一样。问题答完、或提问 12 小时后，就不再收调用；在 `hic ask` 下这几个命令什么都不做。由技能让 agent 去跑它们；hic 自己开不了会话，因为它分不清一个对话和另一个，而且只有 agent 有答案。
+- **会话记录。**`hic ask` 以非交互方式在 `<work>/sessions/<id>/` 里起动 agent 一次，并在那里留 `session.json`：`id`、`question`、`agent`、`agent_version`、`model`、`started`、`ended`（带时区偏移的 ISO 8601）、`status`（`running`、`done`、`failed`、`stopped`）、`data`、`answer`（`answer.md`）、`transcript`（`log/transcript.jsonl`；文件夹的布局由 `hicrun.session_folder` 定，结束时 hic 写一份 `README.md`）、`runlog_from` 和 `runlog_to`（这次会话在 `RUNLOG.md` 里加的行）、`calls`（它们的文件夹：带着这次会话编号的调用，编号由 `hic ask` 通过 agent 的环境传下去，所以同时跑的几次会话各留各的调用）、`command`、`access` 和 `own_code`（agent 怎么运行自己的代码：在用 Apptainer 跑作业的机器上，Claude Code 和 Codex 都在评测用的同一个 Apptainer 沙箱里运行，跳过权限确认或完全访问；在别处，Claude Code 只跑 hic 的分析和读文件命令，Codex 在它自己的工作区沙箱里；`hic serve` 的 profile 或提交问题的人可以选方式），以及 agent 报告时的用量和花费。记录还有 `pid` 和 `host`；`failed` 表示会话因异常结束（`error` 存报错），或者事后读时一个 `running` 会话的进程已经不在了；`stopped` 表示 Ctrl-C，或对话里的问题在回答前被新问题取代。
+- **agent 自己对话里的会话。**`hic session start "<question>"`（或 `ask "<follow-up>"`）开一份会话记录，`agent` 写对话的来源（`claude chat`、`codex chat`），带 `mode: chat` 和 `turns`（每个问题和提问时间）；到 `hic session answer`（stdin 或 `--file`）之前，这个工作文件夹里发出的调用都带它的编号（由 `<work>/sessions/.open` 指出，排在 `hic ask` 的环境变量之后）。答案文件依次是第一次的答案、每个追问和它的答案，所以 `hic ui`、`hic history`、`hic export` 和 `hic methods` 读对话会话和读 `hic ask` 的一样。每次 `hic session answer` 都会生成这个会话的报告，和 `hic ask`、`hic serve` 运行结束时一样。问题答完、或提问 12 小时后，就不再收调用；在 `hic ask` 下这几个命令什么都不做。由技能让 agent 去跑它们；hic 自己开不了会话，因为它分不清一个对话和另一个，而且只有 agent 有答案。
 - **历史。**`hic history`、只打 `hic`（它的最后一行）和 `hic ui` 读会话记录和 `RUNLOG.md`。不属于任何会话的调用（对话里没跑 `hic session`）按时间分组，相隔一小时或以上就开新的一组。时间用本地时间显示，带时区。
-- **`hic ui` 的页面。**每一页同一个外框（`ui.shell`）：左侧导航、面包屑、标题、一行说明它是什么、它在服务器上的文件夹，然后是各自有地址的标签页。调用的 Result 标签先放人最先要找的：Problems（处理办法折叠在下面）、Result（demo 会话只有一次调用时，先放会话答案里的那句结论），然后是 RESULT.md 的其余各节、完整报告（只放页面上还没显示的节）和调用卡片，折叠；它的表和图各是一个标签。结果表里的空格写明原因（没算、每个条件一张图、没记录）。agent 读的 RESULT.md 保持自己的顺序。会话页的地址是 `session-<id>.html`（会话增加时不变），给一次答案和它所依据的东西；它的 Log 标签给从对话记录读出的 agent 过程（Claude Code 和 Codex 的：每条 shell 命令和每段对用户说的话，按先后；demo 给它的命令）。答案里落在工作文件夹内的文件路径链接到文件。Sessions 表在每个问题下面显示答案里标明的结论句。
+- **`hic ui` 的页面。**每一页同一个外框（`ui.shell`）：左侧导航、面包屑、标题、一行说明它是什么、它在服务器上的文件夹，然后是各自有地址的标签页。调用的 Result 标签先放人最先要找的：Problems（处理办法折叠在下面）、Result，然后是 RESULT.md 的其余各节、完整报告（只放页面上还没显示的节）和调用卡片，折叠；它的表和图各是一个标签。结果表里的空格写明原因（没算、每个条件一张图、没记录）。agent 读的 RESULT.md 保持自己的顺序。会话页的地址是 `session-<id>.html`（会话增加时不变），给一次答案和它所依据的东西；它的 Log 标签给从对话记录读出的 agent 过程（Claude Code 和 Codex 的：每条 shell 命令和每段对用户说的话，按先后）。答案里落在工作文件夹内的文件路径链接到文件。Sessions 表在每个问题下面显示答案里标明的结论句。
 - **方法段落。**`hic methods` 从一次会话或调用的记账写出方法段落，不靠模型的记忆：查询和量以及每个作业记录下来的参数（调用者给的会标出）、这次运行记录的 hicrun 和资产提交、每个镜像的标识、来源和工具（以及替身所替代的镜像），以及每个资产 `sources:` 里的参考文献（按这次运行的资产提交读）。它是草稿：读数和解释由用户来定。
 - **导出的边界。**`hic export` 只重跑记账里有的东西：库的配方作业，每个带着它的配方、镜像摘要、输入（带摘要）和参数。agent 的回答和它自己的脚本作为记录放进导出包，在重跑之外，所以重跑不需要 agent，并核对它重算的每个输出；声明了却没有摘要的输出算一个缺口，有任何缺口核对就失败。接触图和参考文件是外部输入（校验和与来源）；有公开网址的会下载并按摘要核对。`prefer_light_images` 打开时，资产登记为与作业所记镜像给出相同输出的镜像（`images.yaml` 里的 `same_results_as`）可以用来重跑它；关着时，作业在它所记的镜像里重跑。
+
+### 5.10 通过 MCP
+
+不在服务器上的 agent（笔记本上的 app）通过 `hic serve` 的 MCP 端点做同样的调用。它在那里读到什么、按什么顺序，各在一处定：`initialize` 说明和各工具的描述（`src/hicrun/serve/mcp_http.py`、`src/hicrun/mcp.py`），以及指南（`hic_run argv=["guide"]`：这份使用指南，前面加一段把每条命令对应到工具的说明）。人怎么设置、远程 agent 能做什么不能做什么，见[从笔记本上用，或当服务运行](serve.zh.md)；这里不重复。
 
 ## 6. 一个任务，一步一步
 
@@ -294,6 +298,8 @@ source: "docs/interaction-design.md (git blob 9c6fd6ae8c44)"
 - 没有日志查看命令（`hic log` 加过又去掉了）。
 
 ## 8. 证据
+
+*设计的证据记录：设计当时的数字和发现。现行的行为见 §5。*
 
 **这个设计之前，agent 读什么。**这些数字来自 62 次带轨迹的运行，从它们的 `transcript.jsonl` 数出：
 - **任务提示语：**每次运行都读。
@@ -365,6 +371,8 @@ source: "docs/interaction-design.md (git blob 9c6fd6ae8c44)"
 调用结果之前，五次检验运行每次读运行日志条目 17 到 28 次（按行号范围或 `tail`），用 `grep '^## ' RUNLOG.md` 列标题 8 到 36 次，打开报告或结果卡 0 到 12 次，大多是为了找一张条目没点名的表。
 
 ### 10.3 调用结果之前的问题
+
+*§10 的证据记录：调用结果重新设计之前的状态。*
 
 1. **条目的大部分内容与这次调用无关。**一道题的量条目中位数是 2.5 kB，属于这次调用的约 500 字：状态、改过的参数和两条事实（去掉的区间、去掉的基因）。其余每次调用都一样：
    - 数据集的单位说明；

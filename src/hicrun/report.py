@@ -7,9 +7,10 @@ rests on (what ran, the choices and who set each, what to be careful about, the 
 to reproduce it. It is made after the agent has finished and read by people; no agent sees it, and none of its text is
 written by a model: the same records give the same page.
 
-A session an interactive run ends (`hic serve`, `hic ask`) gets its report when it ends. A batch run (HICRUN_MODE
-unset or `batch`, which is every evaluation) makes none. `--public` leaves out what only the lab needs: the agent's
-steps, the cost, the paths."""
+A session gets its report when an interactive run ends it (`hic serve`, `hic ask`) and each time an agent records
+its answer in its own chat (`hic session answer`). A batch run (HICRUN_MODE unset or `batch`, which is every
+evaluation) makes none. `--public` leaves out what only the lab needs: the agent's steps, the cost, the paths, which
+it cuts to their file names in the question, the answer and the problems."""
 import argparse
 import shutil
 import sys

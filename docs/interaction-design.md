@@ -73,7 +73,7 @@ own discussion; the Chinese name of each is in the Chinese mirror, [zh/interacti
 | After a call | `RESULT.md` in the call's folder, printed whole when the agent's call ends | call result |
 | After a call | `<work>/RUNLOG.md`, one line per call the agent made | run log |
 | While a call runs | `hic wait`: a line when the step or the jobs done change (a short one for a quiet minute), then the run log line and the call result's path (5.8) | wait |
-| Coming back | `<work>/sessions/<id>/session.json`, one per `hic ask`; `hic history`, `hic ui` (5.9) | session record |
+| Coming back | `<work>/sessions/<id>/session.json`, one per session (`hic ask`, a `hic serve` job, `hic_run`, an agent's own chat); `hic history`, `hic ui` (5.9) | session record |
 | Inside a call result | The page of a measure, a comparison or a query: Problems (gates), Choices, Result (a table per section), More (5.5) | decision page |
 | Inside a call result | Readings an asset declared as ways to read one thing: open (F1..Fk) where their conclusions differ, or settled where this call's data choose one | fork |
 | Taking numbers | `values.tsv`, one row per sample | per-sample values table |
@@ -269,7 +269,7 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      in brackets (`depth_draws=0 [maps differ in depth: depth ratio 12.7, ...] (default, a decision)`). A default the
      data decide carries the fact and the call that settles it: where a definition declares `check: {ratio, ...}` on a
      depth-sensitive reading (a measure's `depth_sensitive`, a query's depth parameter) and the compared maps differ in
-     depth by that ratio or more, the line reads, on the demo, `depth_draws=0 [maps differ in depth: 3.8× (median cis
+     depth by that ratio or more, the line reads, on the example maps, `depth_draws=0 [maps differ in depth: 3.8× (median cis
      contacts of UT and IAA); rerun with depth_draws=1 to read at equal depth] (default, the data decide)`, and
      PROBLEMS.md lists it among the decisions. Below the ratio nothing is printed. A parameter a job could not use (the column it reads is not in the input) has `; not read: <reason>` on its line;
   4. **Result**: an optional design line, then one table per section, `| reading | value | basis or range |` (5.5).
@@ -557,7 +557,7 @@ Each part below gives its responsibility, what it holds, what it leaves to other
 ### 5.8 Waiting for a call
 
 A call returns when it has ended, so an agent whose shell waits for the command needs nothing more. When its shell
-call has a time limit shorter than the call (Claude Code: 10 minutes at most; a query on large maps takes 10 to 30),
+call has a time limit shorter than the call (Claude Code: 10 minutes at most interactively, 2 hours under `hic ask` and `hic serve`; a query on large maps takes 10 to 30),
 the agent starts the call with its shell tool's own background mode and runs `hic wait`. The usage guide and the skill
 say this once, and say not to poll job folders or loop on `sleep`.
 
@@ -601,19 +601,20 @@ These are for the user coming back to a run and handing it on; the agent meets t
   (`log/transcript.jsonl`; the folder's layout is `hicrun.session_folder`'s, with a `README.md` hic writes at the
   end), `runlog_from` and `runlog_to` (the lines of `RUNLOG.md` the session added), `calls` (their
   folders: the calls that carry the session's id, which `hic ask` passes in the agent's environment, so sessions
-  that run at the same time keep their own calls), `command`, `access` (what the agent may do: Claude Code edits in its session and work folders and runs
-  the analysis subcommands of `hic` without a prompt; Codex runs in its workspace-write sandbox with network, and on
-  an Apptainer host, which cannot start inside that sandbox, only with full access the user opted into once), and
-  usage and cost where the agent reports them. A
-  `hic demo` writes one too. These two records also hold `pid` and `host`; `failed` means an exception ended the session
+  that run at the same time keep their own calls), `command`, `access` and `own_code` (how the agent runs code of its own: where Apptainer runs the jobs, Claude Code
+  and Codex both run in the same Apptainer sandbox the evaluation uses, with permission prompts skipped or full
+  access; elsewhere Claude Code keeps to hic's analysis and reading commands and Codex to its own workspace sandbox;
+  a `hic serve` profile or the person who submits can choose the mode), and usage and cost where the agent reports
+  them. The record also holds `pid` and `host`; `failed` means an exception ended the session
   (its `error` holds the message) or, read later, that the process of a `running` session is gone; `stopped` means
   Ctrl-C, or a chat question superseded before its answer.
 - **Sessions in the agent's own chat.** `hic session start "<question>"` (or `ask "<follow-up>"`) opens a session
   record with `agent` naming the chat (`claude chat`, `codex chat`), `mode: chat` and `turns` (each question with its
   time); until `hic session answer` (stdin or `--file`), the calls made in that work folder carry its id
-  (`<work>/sessions/.open` names it, after `hic ask`'s environment and hic demo's context). The answer file holds the
+  (`<work>/sessions/.open` names it, after `hic ask`'s environment). The answer file holds the
   first answer, then each follow-up and its answer, so `hic ui`, `hic history`, `hic export` and `hic methods` read a
-  chat session as they read a `hic ask` one. A question stops taking calls when it is answered or 12 hours after it
+  chat session as they read a `hic ask` one. Each `hic session answer` makes the session's report, as the end of a
+  `hic ask` or `hic serve` run does. A question stops taking calls when it is answered or 12 hours after it
   was asked; under `hic ask` the commands do nothing. The skill tells the agent to run them; hic cannot open a
   session itself, since it cannot tell one conversation from another and only the agent has the answer.
 - **History.** `hic history`, a bare `hic` (its last line) and `hic ui` read the session records and `RUNLOG.md`.
@@ -621,13 +622,12 @@ These are for the user coming back to a run and handing it on; the agent meets t
   more starting a new group. Times are shown in local time with the zone.
 - **Pages in `hic ui`.** One frame for every page (`ui.shell`): the side navigation, a breadcrumb, the title, a line
   of what it is, the folder on the server, then tabs that are pages of their own. A call's Result tab puts what a
-  person looks for first: Problems (the ways to handle them folded under it), Result (with the session's answer
-  sentence first when a demo session made one call), then the other sections of RESULT.md, the full report (only its
+  person looks for first: Problems (the ways to handle them folded under it), Result, then the other sections of RESULT.md, the full report (only its
   sections the page has not shown) and the call card, folded; its tables and figures are tabs of their own. Empty
   cells in the result tables say why (not computed, one map per condition, not recorded). RESULT.md, which the agent
   reads, keeps its own order. A session's page, at `session-<id>.html` (stable as sessions are added), gives the
   answer once and what it rests on; its Log tab gives the agent's activity read from its transcript (Claude Code's
-  and Codex's: each shell command and each message to the user, in order; for a demo, its command). File paths in
+  and Codex's: each shell command and each message to the user, in order). File paths in
   the answer that lie in the work folder link to the file. The Sessions table shows the answer's labelled
   conclusion sentence under each question where it has one.
 - **Methods.** `hic methods` writes a methods section from the ledger of one session or call, not from what a model
@@ -641,6 +641,14 @@ These are for the user coming back to a run and handing it on; the agent meets t
   inputs (checksum and source); one with a public URL is downloaded and checked by its digest. With
   `prefer_light_images` on, an image the assets register as giving the same outputs as the one a job recorded
   (`same_results_as` in `images.yaml`) may replay it; off, a job replays in the image it recorded.
+
+### 5.10 Through MCP
+
+An agent that is not on the server (the app on a laptop) reaches the same calls through `hic serve`'s MCP endpoint.
+What it reads there, and in what order, is set in one place each: the `initialize` instructions and the tools'
+descriptions (`src/hicrun/serve/mcp_http.py`, `src/hicrun/mcp.py`), and the guide (`hic_run argv=["guide"]`: this
+usage guide after a preface that maps each command to a tool). [From your laptop, or as a service](serve.md) says how
+a person sets it up and what the remote agent can and cannot do; this page does not repeat it.
 
 ## 6. A task, step by step
 
@@ -725,6 +733,9 @@ What is not done, on purpose:
 - no log viewer command (`hic log` was added and removed).
 
 ## 8. Evidence
+
+*The evidence record of the design: the counts and findings as they were when the design was made. The current
+behaviour is in §5.*
 
 **What agents read, before this design.** These counts come from 62 runs with a transcript, counted from their
 `transcript.jsonl`:
@@ -835,6 +846,8 @@ listed the headings with `grep '^## ' RUNLOG.md` 8–36 times, and opened a repo
 table the entry did not name.
 
 ### 10.3 What was wrong before the call result
+
+*The evidence record of §10: the state before the call result was redesigned.*
 
 1. **Most of an entry is not about the call.** A median measure entry of one question was 2.5 kB. About 500 characters of it
    belong to this call: the status, the changed parameters and two facts (bins left out, genes left out). The rest is

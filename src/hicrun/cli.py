@@ -39,8 +39,6 @@ Looking at the results:
 
 Setting up and serving (each takes --help):
   hic doctor [--disk] [--settings]            is everything ready: one line per item, with the command that fixes it
-  hic demo [--ask]                            no maps at hand: download a small public dataset, register it, run one
-                                              composite analysis
   hic setup images [names...|--all] [--dry-run]   fetch the compute images now (else each is fetched when first needed)
   hic setup references <assembly> [--gc 100000,...]   prepare an assembly's references now (hg38, hg19, mm10, mm39)
   hic setup config | agents [--remove]        write ~/.hicagent/config.yaml; link the skill into your agents
@@ -61,6 +59,8 @@ import threading
 from pathlib import Path
 
 import yaml
+
+from hicrun.setup import EXAMPLE, EXAMPLE_DATA
 
 def _kv(items):
     out = {}
@@ -177,18 +177,23 @@ PYTHON_RUNNER = ('import os, runpy, sys\n'
                  "runpy.run_path(sys.argv[0], run_name='__main__')\n")
 
 
-START = """HiCAgent: Hi-C analyses for AI agents. From here your agent can take over: start it in your project folder
-(cd <project>, then claude or codex) and tell it where your contact maps are and what you want to know. The commands
-below are what it runs; you can type them yourself too.
-  hic register <name> <files or URLs>       your maps as a dataset, from where they are (it prints what it read)
-  then open your coding agent (Claude Code, Codex) in your project folder and ask; it calls hic, and the results go
-  to ./hic there (or from the terminal: hic ask "<question>" --data <name>)
-  hic ui; hic history; hic export <session> <folder>   the results in the browser, one line each, a bundle to rerun
-  hic list [keyword] -> hic describe <name> -> hic describe <name> --detail   what the library can answer
-  hic demo                                  no maps at hand: a public example end to end (also checks the install)
-  hic doctor                                what is ready; hic --help lists every command"""
+def _said(text, first):
+    """`text` in quotes, wrapped under the screen's second column (its first line after `first`)."""
+    import textwrap
+    pad = ' ' * 30
+    return textwrap.fill(f'"{text}"', 118, initial_indent=pad + first, subsequent_indent=pad, break_long_words=False,
+                         break_on_hyphens=False)
 
-SETUP = {'doctor': 'doctor', 'ask': 'ask', 'demo': 'demo', 'session': 'session', 'setup config': 'defaults',
+
+START = f"""HiCAgent: Hi-C analyses that your coding agent runs. You say what you want; the agent types the commands.
+  cd <project>; claude        start your agent (or codex) in your project folder, then say what you want, e.g.
+{_said(EXAMPLE, '')}
+{_said(EXAMPLE_DATA, 'No maps at hand: ')}
+  hic ui                      the folder's questions, answers, calls and figures in the browser
+  hic doctor                  what is ready on this machine, and the command that fixes the rest
+What your agent runs: hic --help"""
+
+SETUP = {'doctor': 'doctor', 'ask': 'ask', 'session': 'session', 'setup config': 'defaults',
          'setup agents': 'agents'}
 
 
@@ -327,6 +332,12 @@ def _main(argv):
                    help='what the numbered replicates are: biological (independent: each is one unit a comparison '
                    'counts) or technical (repeats of one source: a condition\'s replicates are one unit). Not given: a '
                    'comparison counts each library and says the units are unknown')
+    p.add_argument('--paired-control', action='append', default=[], metavar='FILE=CONTROL',
+                   help='the control sample a file was paired with in the experiment (a knockdown and the control '
+                   'grown beside it), once per paired file: per-sample changes then use the pair')
+    p.add_argument('--batch', action='append', default=[], metavar='FILE=BATCH',
+                   help='the sequencing or library batch of a file, once per file: a batch that holds both compared '
+                   'conditions is a block the comparison tests inside')
     p.add_argument('--url', action='append', default=[], metavar='FILE=URL',
                    help='the public download URL of a file, recorded so an export can fetch it again')
     p.add_argument('--check', action='store_true', help='check the registered dataset NAME and its files')

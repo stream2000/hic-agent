@@ -26,7 +26,7 @@ from pathlib import Path
 
 from hicrun import config, engine, fetch
 from hicrun.fetch import _gb
-from hicrun.setup import repo, run_text
+from hicrun.setup import EXAMPLE, EXAMPLE_DATA, repo, run_text
 
 APPTAINER_INSTALL = ('curl -fsSL https://raw.githubusercontent.com/apptainer/apptainer/v1.5.5/tools/'
                      'install-unprivileged.sh | bash -s - ~/.hicagent/apptainer && ln -sf ~/.hicagent/apptainer/bin/apptainer '
@@ -213,7 +213,7 @@ def check_registry():
         return 'fail', 'Registry', f'{":".join(map(str, roots))}: {exc}', 'fix the registration named above'
     shown = ', '.join(names[:6]) + (f' and {len(names) - 6} more' if len(names) > 6 else '')
     return 'ok', 'Registry', f'{":".join(map(str, roots))}: {len(names)} dataset(s){": " + shown if names else ""}', \
-        '' if names else 'hic demo   (registers a small public dataset), or hic register <name> <files>'
+        '' if names else 'tell your agent where your maps are: it registers them (hic register)'
 
 
 def check_work():
@@ -307,48 +307,44 @@ def checks(disk=False):
     return [r for r in rows + check_agents() if r]
 
 
+def codex_sandbox_starts():
+    """Whether Codex's own sandbox can start on this machine (None when it cannot be told): Codex runs each command in
+    bubblewrap, which needs unprivileged user namespaces, and some hosts do not allow them (Ubuntu 24.04's AppArmor
+    rule, a sysctl). Tested as bubblewrap uses them: a user namespace with the caller mapped to root."""
+    unshare = shutil.which('unshare')
+    if not sys.platform.startswith('linux') or not unshare:
+        return None
+    try:
+        return subprocess.run([unshare, '--user', '--map-root-user', 'true'], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def start_lines(registered=None):
-    """What to do next on this machine, read from it: the agents here (with the skill), else in an SSH session the
-    line that installs Claude Code in the home and the laptop routes; on macOS where real data belong; with no map
-    registered, the demo."""
+    """The one next step on this machine, read from it: start the agent here (with the skill) and the sentence to say
+    (the example maps' when no dataset is registered), else install one in the home, or keep it on the laptop."""
     from hicrun.setup import agents
     found = [a['name'] for a in agents.detect()]
-    lines = []
-    if found:
-        skills = agents.status()
-        run = found[0] + (f' (or {", ".join(found[1:])})' if len(found) > 1 else '')
-        linked = [n for n in found if skills.get(n) == 'installed']
-        lines.append((f'The HiCAgent skill is linked into {", ".join(linked)}' if linked else
-                      'Link the HiCAgent skill into your agents: hic setup agents') +
-                     f'; cd to your project folder and run {run}, then ask about your Hi-C data in your own words')
-        if 'codex' in found:
-            lines.append('Codex in its default sandbox: approve running hic outside the sandbox when it asks (the '
-                         'analyses start containers), or start it with --sandbox danger-full-access')
-    elif os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_CLIENT'):
-        lines += [f'No coding agent here. Install Claude Code in your home (no root): {CLAUDE_INSTALL}; then '
-                  'hic setup agents, and run claude in your project folder. From your laptop, VS Code or Cursor '
-                  'Remote-SSH runs the agent here.',
-                  'Or keep the agent on your laptop: hic serve here; hic serve --print-mcp-config prints the lines for the laptop.']
-    else:
-        lines.append(f'No coding agent here: install Claude Code ({CLAUDE_INSTALL}) or Codex, then hic setup agents')
-    if platform.system() == 'Darwin':
-        lines.append('On a Mac: fine for trying and the demo; for real data, install on the server that holds it and '
-                     'reach it by ssh')
     if registered is None:
         from hicrun import data
         try:
             registered = bool(data.datasets())
         except Exception:
             registered = False
-    if not registered:
-        from hicrun.setup import demo
-        try:
-            plan = demo.plan_text().removeprefix('hic demo: ')
-        except Exception:
-            plan = ''
-        lines.append('Your maps: the agent registers them where they are (hic register <name> <folder or files>); '
-                     'no maps at hand: hic demo' + (f' ({plan})' if plan else ''))
-    return lines
+    say = EXAMPLE if registered else EXAMPLE_DATA
+    if found:
+        linked = [n for n in found if agents.status().get(n) == 'installed']
+        run = found[0] + (f' (or {", ".join(found[1:])})' if len(found) > 1 else '')
+        codex = ('. Codex\'s own sandbox cannot start on this machine (it needs user namespaces): start it with codex '
+                 '--sandbox danger-full-access' if 'codex' in found and codex_sandbox_starts() is False else '')
+        return [('' if linked else 'Link the HiCAgent skill into your agents (hic setup agents); then ') +
+                f'cd to your project folder, run {run} and say what you want, e.g. "{say}"{codex}']
+    if os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_CLIENT'):
+        return [f'No coding agent here: install Claude Code in your home (no root: {CLAUDE_INSTALL}), run hic setup '
+                'agents, then run claude in your project folder (from your laptop, VS Code or Cursor Remote-SSH runs '
+                'it here); or keep the agent on your laptop: hic serve --print-mcp-config']
+    return [f'No coding agent here: install Claude Code ({CLAUDE_INSTALL}) or Codex, then hic setup agents']
 
 
 def render(rows, color=False):
@@ -393,7 +389,7 @@ def main(argv=None):
     print('\nReady: nothing blocks a run.')
     if not args.missing:          # the installer runs --missing, then prints the next steps itself (--next)
         registered = not any(r[1] == 'Registry' and r[3] for r in rows)
-        print('Start with:\n' + '\n'.join(f'    {line}' for line in start_lines(registered)))
+        print('Next:\n' + '\n'.join(f'    {line}' for line in start_lines(registered)))
     return 0
 
 

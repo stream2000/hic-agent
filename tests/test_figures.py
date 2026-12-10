@@ -24,7 +24,18 @@ def test_the_reading_is_the_label_of_the_call_that_made_the_job():
     assert figures.call_label(None) is None
 
 
-def test_a_dict_parameter_is_said_by_its_size_and_range_in_the_methods():
-    from hicrun import methods
-    assert methods._value({'chr1': 9184918, 'chr2': 2668}) == '{2 entries, 2,668 to 9,184,918}'
-    assert methods._value({'a': 'x'}) == '{1 entry}' and methods._value([1, 2]) == '[1, 2]'
+def test_a_failed_job_beside_a_finished_one_of_the_same_map_does_not_cost_the_figure(tmp_path, monkeypatch):
+    # loop_pileup of a session where the first call failed on one map and a second call with the same parameters
+    # finished it: the figure draws both maps from the jobs that have the table
+    def job(label, call, done):
+        out = tmp_path / f'{label}-{call}'
+        out.mkdir()
+        if done:
+            (out / 'pileup.tsv').write_text('x\n')
+        return figures.Job(label, out, {'resolution': 10000}, call=call)
+    jobs = [job('A', 8, True), job('B', 8, False), job('B', 9, True)]
+    figure = {'name': 'loop_pileup', 'measure': 'loop_strength', 'reads': ['pileup.tsv']}
+    monkeypatch.setattr(figures, 'catalog', lambda assets=None: {'loop_pileup': figure})
+    monkeypatch.setattr(figures, 'jobs_of', lambda history, calls, work: {'loop_strength': jobs})
+    [(drawn, together, _)] = figures.plan(None, [], None, tmp_path)
+    assert [(j.label, j.call) for j in together] == [('A', 8), ('B', 9)]

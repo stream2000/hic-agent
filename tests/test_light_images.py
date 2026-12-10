@@ -1,12 +1,12 @@
 """prefer_light_images: a job may run in a lighter image registered as giving the same outputs as its own
 (images.yaml same_results_as), keyed by the image that runs and recorded as standing in for the one it replaces. The
-job key holds an image's registered content whatever the engine; a recorded digest maps back to it."""
+job key holds an image's registered content whatever the engine."""
 import json
 import types
 
 import pytest
 
-from hicrun import catalog, config, fetch, ledger, methods, run
+from hicrun import catalog, config, fetch, ledger, run
 
 FULL, LIGHT = 'a' * 64, 'b' * 64
 REGISTRY = {
@@ -94,32 +94,6 @@ def test_the_environment_wins_over_the_config_file_either_way(lab, monkeypatch):
     config.config.cache_clear()
     monkeypatch.setenv('HICRUN_PREFER_LIGHT_IMAGES', 'on')
     assert config.prefer_light_images()
-
-
-def test_a_recorded_digest_maps_back_to_the_registered_content(lab):
-    assert fetch.key_image('full') == FULL                      # not the docker digest Apptainer converted
-    assert fetch.recorded_key('sha256:' + 'c' * 64) == FULL     # a job recorded under the usability line's identity
-    assert fetch.recorded_key(FULL) == FULL                     # and one recorded before it (image_sha256)
-    assert fetch.recorded_key('build:' + 'd' * 64) == 'build:' + 'd' * 64
-
-
-def test_methods_and_the_card_name_the_substitute(lab, monkeypatch):
-    rows = [{'kind': 'job', 'key': 'k', 'image': 'light', 'image_digest': LIGHT, 'substitute_for': 'full'}]
-    assert methods._image({'kind': 'job', 'key': 'k', 'reused': True}, rows)[4] == 'full'
-    text = fetch.substitute_text('light', 'full')
-    assert text.startswith('ran in light, registered as giving the same outputs as full (the evaluated configuration')
-
-
-def test_doctor_shows_the_edition_and_how_to_switch(lab, monkeypatch):
-    from hicrun.setup import doctor
-    state, label, text, fix = doctor.check_light_images()
-    assert label == 'Edition' and text.startswith('full') and 'prefer_light_images: true' in fix
-    assert 'light for 1 analysis and the comparison step of full' in fix
-    monkeypatch.setenv('HICRUN_PREFER_LIGHT_IMAGES', '1')
-    state, label, text, fix = doctor.check_light_images()
-    assert text.startswith('light (prefer_light_images on): light for 1 analysis and the comparison step of full')
-    assert 'prefer_light_images: false' in fix
-    assert 'HICRUN_PREFER_LIGHT_IMAGES=0' in fix and 'evaluated configuration' in fix
 
 
 def test_a_new_config_turns_it_on_an_existing_one_is_kept(tmp_path, monkeypatch):

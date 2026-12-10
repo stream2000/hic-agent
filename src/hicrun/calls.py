@@ -286,7 +286,7 @@ def session_count(work, session_id):
 
 
 def items(work=None):
-    """[(moment, line)] oldest first: each session of `hic ask` (and of `hic demo`), with the calls of it that ended
+    """[(moment, line)] oldest first: each session (of `hic ask`, `hic serve` or a chat), with the calls of it that ended
     without a result on lines of their own under it, and each call made outside one (a call killed outside a session
     too)."""
     from hicrun.ui.history import History, last_activity, when
@@ -329,7 +329,7 @@ def history_text(n=20, work=None):
     now = [f'running now: [{r.get("id")}] {_who(r)}, {_span(_elapsed(r))} (hic wait {r.get("id")})' for r in running]
     if not found:
         return '\n'.join(now) if now else \
-            f'No session or call in {Path(work or config.work())} yet: `hic demo` makes a first one.'
+            f'No session or call in {Path(work or config.work())} yet: ask your agent a question here and its calls appear.'
     shown = found[-n:] if n else found
     head = [f'{len(found) - len(shown)} earlier not shown (hic history -n 0 shows all)'] if len(shown) < len(found) else []
     return '\n'.join(head + [line for _, line in shown] + now +

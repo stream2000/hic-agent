@@ -2,8 +2,9 @@
 what was run, the choices it depended on and who set each, what to be careful about, and the forks the data left open.
 
 Nothing here is written by the agent or by a language model, and nothing reads the agent's answer: the same records
-give the same blocks. The blocks come in the session page's Overview and in the report (hicrun.report). They add nothing to what
-an agent sees: they only read what `hic problems` and the call pages already hold."""
+give the same blocks. The page (ui.Pages.rests) shows them as a short table with these parts folded under it, in the
+session's Overview and in the report (hicrun.report). They add nothing to what an agent sees: they only read what
+`hic problems` and the call pages already hold."""
 import re
 from html import escape
 
@@ -160,7 +161,7 @@ def summary(session, calls):
         lines.append('No problem was raised.')
     lines.append(f'{len(open_forks)} open fork{"" if len(open_forks) == 1 else "s"}: '
                  + '; '.join(f'{f["by"]} ({f["name"]})' for f in open_forks[:3])
-                 if open_forks else 'No open fork: the readings the assets declare as alternatives agree.')
+                 if open_forks else 'No open fork: the readings the library declares as alternatives agree.')
     return lines
 
 
@@ -187,7 +188,7 @@ def ran_html(rows, link=True):
 def decisions_html(groups, asset_link=None):
     if not groups:
         return '<p class="meta">The calls recorded no parameter marked as a decision.</p>'
-    legend = ('<p class="meta">Parameters the assets mark as decisions. <b>Who set it</b> says where the value '
+    legend = ('<p class="meta">Parameters the library marks as decisions. <b>Who set it</b> says where the value '
               'came from; a value set on the call is the one that differs from the definition\'s default.</p>')
     rows = []
     for g in groups:
@@ -201,7 +202,7 @@ def decisions_html(groups, asset_link=None):
         rows.append(f'<tr><td><code>{name}</code><br><span class="meta">{of_html} · {escape(calls_text(g["calls"]))}'
                     f'</span></td><td>{escape(_value(g["value"]))}{default}</td><td>{_chip(g["who"])}{rule}</td>'
                     f'<td>{escape(g["decision"])}</td></tr>')
-    return (legend + '<div class="table-scroll"><table><thead><tr><th>Choice</th><th>Value</th><th>Who set it</th>'
+    return (legend + '<div class="table-scroll"><table class="choices"><thead><tr><th>Choice</th><th>Value</th><th>Who set it</th>'
             '<th>What the other value does</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>')
 
 
@@ -224,7 +225,7 @@ def care_html(entries, link=True):
 
 def forks_html(entries):
     if not entries:
-        return '<p>No open fork in this run: the readings the assets declare as alternatives agree in their conclusions.</p>'
+        return '<p>No open fork in this run: the readings the library declares as alternatives agree in their conclusions.</p>'
     out = []
     for f in entries:
         out.append(f'<h4>{escape(str(f["by"]))} <span class="meta">{escape(f["name"])} · {escape(calls_text(f["calls"]))}'
@@ -233,47 +234,4 @@ def forks_html(entries):
             out.append(f'<li>call {reading["call"]}: ' + '; '.join(
                 f'{escape(str(n))} <b>{escape(str(v))}</b>' for n, v in reading['branches']) + '</li>')
         out.append('</ul>')
-    return ''.join(out)
-
-
-def section(session, calls, asset_link=None, link=True):
-    """The 'What this answer rests on' block: three to five summary lines, then each part folded."""
-    if not calls:
-        return '<section><p class="meta">No analysis call was recorded in this run, so there is nothing an answer rests on.</p></section>'
-    lines = ''.join(f'<li>{escape(line)}</li>' for line in summary(session, calls))
-    ds = decisions(calls, session)
-    problems = care(calls)
-    open_forks = forks(calls)
-    parts = [
-        f'<details><summary>What was run ({len(calls)})</summary>{ran_html(ran(calls), link)}</details>',
-        f'<details><summary>Choices the answer depends on ({len(ds)})</summary>{decisions_html(ds, asset_link)}</details>',
-        f'<details><summary>What to be careful about ({len(problems)})</summary>{care_html(problems, link)}</details>',
-        f'<details><summary>Where the data did not settle it ({len(open_forks)})</summary>{forks_html(open_forks)}'
-        '</details>',
-    ]
-    return ('<section><h2>What this answer rests on</h2><p class="meta">Read from the run\'s records; nothing here is '
-            'written by the agent.</p><div class="panel"><ul class="rests">' + lines + '</ul>' + ''.join(parts)
-            + '</div></section>')
-
-
-def figures_html(entries, src, link=True):
-    """'Figures worth looking at': each drawn figure with what to look for, from figures.json (hicrun.figures).
-    `src` maps a figure's file name to the address of its picture. On a session's Figures tab, and after what the
-    answer rests on in the report: it is what a reader reaches for after the answer and what it rests on."""
-    drawn = [e for e in entries if not e.get('error')]
-    if not entries:
-        return ''
-    out = ['<section><h2>Figures worth looking at</h2><p class="meta">Drawn after the run from the same tables the result was '
-           'read from. The agent did not see them.</p>']
-    for e in drawn:
-        calls = calls_text(e['calls']) if e.get('calls') else ''
-        facts = ' · '.join(filter(None, [calls, f'{len(e["samples"])} sample{"s" if len(e["samples"]) != 1 else ""}',
-                                         f'{e["left_out"]} left out to keep it readable' if e.get('left_out') else '']))
-        out.append(f'<figure class="seen"><img loading="lazy" src="{escape(src(e["file"]))}" alt="{escape(e["title"])}">'
-                   f'<figcaption><strong>{escape(e["title"])}</strong> <span class="meta">{escape(facts)}</span>'
-                   f'<br>Look for: {escape(e["look_for"])}</figcaption></figure>')
-    for e in entries:
-        if e.get('error'):
-            out.append(f'<p class="meta">{escape(e["title"])} was not drawn: {escape(e["error"])}</p>')
-    out.append('</section>')
     return ''.join(out)

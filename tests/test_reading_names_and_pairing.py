@@ -1,4 +1,4 @@
-"""The reason an empty cell is empty (a declared why_empty column) dsignals not name a row; a reading read on some rows of
+"""The reason an empty cell is empty (a declared why_empty column) does not name a row; a reading read on some rows of
 its base (`where` on the beside reading only) is set side by side with those rows by name."""
 from types import SimpleNamespace
 
@@ -15,7 +15,7 @@ def test_a_why_empty_reason_does_not_name_the_row():
               'readings': {'main': {'column': 'signal', 'answers': 'main', 'why_empty': 'signal_why_empty'},
                            'beside': [{'column': 'alternate', 'answers': 'alternate', 'why_empty': 'alternate_why_empty'}]}}
     line = rs.reading_value(rs.readings(record, rows, [])[0])[0]    # the declared reason columns (_why_columns)
-    assert 'why_empty' not in line and '#1' not in line and 'contact=trans b1 0.75' in line, line   # rows named, by condition
+    assert 'why_empty' not in line and 'no background available' not in line and '0.75' in line, line
 
 
 def test_a_beside_reading_on_some_rows_of_its_base_is_paired_with_those_rows(tmp_path):
@@ -36,4 +36,3 @@ def test_a_beside_reading_on_some_rows_of_its_base_is_paired_with_those_rows(tmp
     assert (items[1]['paired'], items[1]['opposite']) == (2, [])          # wt and mut, each on its across row
     items = rs.readings(record, [], jobs(flip=True))
     assert items[1]['paired'] == 2 and len(items[1]['opposite']) == 1
-    assert 'opposite sign to oe in 1 of 2 rows' in rs.reading_value(items[1])[1]

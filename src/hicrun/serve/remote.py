@@ -21,6 +21,7 @@ import threading
 import time
 
 from hicrun import config, session_folder
+from hicrun.mcp import FOLDER
 from hicrun.setup import ask as asked
 
 ALLOWED = ('query', 'measure', 'compare', 'register')
@@ -69,6 +70,16 @@ def page_of(text):
         if re.match(r'# (query|measure|compare) \S', line):
             return '\n'.join(lines[i:])
     return None
+
+
+LONG = ('A first run on large maps takes tens of minutes (each job is computed once and reused after); the call goes '
+        'on whether you wait or not.')
+
+
+def running(rec):
+    """The line on a running call (its record) that hic_run and hic_job give: its step and its jobs done so far."""
+    from hicrun import calls
+    return 'Running now: ' + calls.heartbeat(rec)[len('hic wait: '):]
 
 
 def _folder(sid):
@@ -125,7 +136,9 @@ def output(sid, number, wait=0):
     proc = _RUNS.get((sid, number))
     head = f'Session {sid}, run {number}'
     if proc is not None and not waited(wait, lambda: proc.poll() is not None):
-        return f'{head}: still running. Wait with hic_run(session="{sid}", run={number}, wait=50).'
+        record = call_record(log.read_text(errors='replace'))
+        return '\n'.join([f'{head}: still running. Wait with hic_run(session="{sid}", run={number}, wait=50).',
+                          *([running(record)] if record else []), LONG])
     text = log.read_text(errors='replace').strip()
     if proc is None:       # this server was restarted since the run started: the call's own record says where it is
         from hicrun import calls
@@ -138,8 +151,8 @@ def output(sid, number, wait=0):
         record = found[0]
         state = record and calls.state(record)
         if state == 'running':
-            return (f'{head}: still running (this server was restarted since it started; the call goes on). Wait with '
-                    f'hic_run(session="{sid}", run={number}, wait=50).')
+            return '\n'.join([f'{head}: still running (this server was restarted since it started; the call goes on). '
+                              f'Wait with hic_run(session="{sid}", run={number}, wait=50).', running(record), LONG])
         text = log.read_text(errors='replace').strip()
         state = {'ended': 'finished' if (record or {}).get('status') != 'failed' else 'failed',
                  'stopped': 'stopped', 'gone': 'ended without a result (its process was killed; run the same call '
@@ -200,7 +213,7 @@ def links(sid):
             f'The session as a zip (its folder: answer, scripts, figures, tables; its calls\' results and recorded '
             f'inputs), for your own code: '
             f'{base_url()}/export-{sid}.zip\n'
-            f'Folder on the server (for the user, over ssh): {_folder(sid)}')
+            f'{FOLDER}{_folder(sid)}')
 
 
 GUIDE = """# HiCAgent through the MCP tools

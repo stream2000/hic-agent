@@ -1,16 +1,16 @@
 ---
 title: "运行时配置"
 status: current
-source: "CONFIG.md (git blob af0a39457c82)"
+source: "CONFIG.md (git blob fa9ec8946289)"
 ---
 
-> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob af0a39457c82，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob fa9ec8946289，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 运行时配置
 
 hicrun（`src/hicrun/config.py`）的设置先取自环境变量，再取自一个 YAML 文件，最后取默认值。环境变量优先于文件。文件取 `HICRUN_CONFIG`、`~/.hicagent/config.yaml`、`/etc/hicrun/config.yaml` 中第一个存在的（`config.example.yaml` 列出各个键）。
 
-安装器用 `hic setup config` 写 `~/.hicagent/config.yaml`，重跑安装器时保留它。它在 `~/.hicagent/` 下指定三处：`images`、`references`、`registry`（`hic register` 和 `hic demo` 写到这里），以及所装检出里的资产集。它不写 `work`：结果、运行日志和 `hic ask` 的会话（`hic ui` 显示的就是它）放在命令所在文件夹的 `./hic`，每个项目各有一份。`hic setup config --set images=/data/sif` 只改一个键、其余保留；`--force` 重写整个文件。`hic doctor` 印出正在用的文件和每个文件夹。
+安装器用 `hic setup config` 写 `~/.hicagent/config.yaml`，重跑安装器时保留它。它在 `~/.hicagent/` 下指定三处：`images`、`references`、`registry`（`hic register` 写到这里），以及所装检出里的资产集。它不写 `work`：结果、运行日志和 `hic ask` 的会话（`hic ui` 显示的就是它）放在命令所在文件夹的 `./hic`，每个项目各有一份。`hic setup config --set images=/data/sif` 只改一个键、其余保留；`--force` 重写整个文件。`hic doctor` 印出正在用的文件和每个文件夹。
 
 | YAML key | 环境变量 | 默认值或用途 |
 | --- | --- | --- |

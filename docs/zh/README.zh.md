@@ -1,10 +1,10 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob 97af1d0d5ae8)"
+source: "README.md (git blob 76ccbca73eb4)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob 97af1d0d5ae8，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob 76ccbca73eb4，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
@@ -19,32 +19,33 @@ AI agent 分析 Hi-C 数据时，要随手做很多取决于数据的小选择�
 
 ## 快速开始
 
-```sh
-curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash   # 不要 root，全部装在你的家目录
-```
-
-从这里起可以交给你的 agent：在项目文件夹里启动它（`cd <project>`，然后 `claude` 或 `codex`），告诉它接触图在哪里、你想知道什么。下面的命令就是它运行的；你也可以自己敲。
+装在存放接触图的那台机器上（不要 root，全部装在你的家目录）：
 
 ```sh
-hic doctor                                                                   # 没准备好的每一项，末尾给出修好它的命令
-hic demo                                                                     # 一个公开的小鼠 Micro-C 例子，从头到尾
+curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
 ```
 
-要一个普通用户账号和一个容器引擎（Apptainer、Docker 或 Podman）；分析软件都在镜像里，某个作业第一次用到某个镜像时才下载。`hic demo` 问的是去掉黏连蛋白后 A/B 区室有没有变，第一次约 10 分钟（默认的轻量版下载 3.7 GB），之后 20 秒。HiCAgent 在 Linux 和一台 Apple 芯片的 Mac 上测试过（Colima 加 Rosetta，`hic demo` 约 4 分钟）。[安装细节](install.zh.md)：要求、macOS、轻量版和完整版、卸载、从克隆的仓库用。
+然后在项目文件夹里启动你的编码 agent，说你想要什么；`hic` 命令由 agent 来敲：
+
+```sh
+cd ~/my-project
+claude                                                                       # 或 codex
+```
+
+```text
+My maps are in ~/data/hic (mm10): UT is untreated, IAA is after auxin, two independent replicates each.
+What changes after auxin?
+```
+
+agent 就地登记这些图（不复制），告诉你它读到了什么（核对条件、重复和基因组版本），运行分析并回答。`hic ui` 在浏览器里给出问题、回答、调用和图。手头没有图：请它登记两张公开的[示例图](../your-data.md#example-data)，并告诉你去掉黏连蛋白后有什么变化；这个问题用 Claude Code 花了 15 分钟（第一次还要下载镜像和基因组文件，轻量版 3.3 GB）。
+
+要一个普通用户账号和一个容器引擎（Apptainer、Docker 或 Podman）；分析软件都在镜像里，某个作业第一次用到某个镜像时才下载。HiCAgent 在 Linux 和一台 Apple 芯片的 Mac 上测试过（Colima 加 Rosetta）。[快速开始](quickstart.zh.md)：一个问题从头到尾，以及得到了什么；[例子](examples.zh.md)；[安装细节](install.zh.md)：要求、macOS、轻量版和完整版、卸载、从克隆的仓库用。
 
 ## 怎么用
 
-**在你的编码 agent 里。** 装在存放接触图的那台机器上，agent 也在那里运行：ssh 上去（或用 VS Code、Cursor 的 Remote-SSH），在项目文件夹里打开 Claude Code 或 Codex，像问同事一样提问。安装器把 HiCAgent 技能链接进它找到的 agent（Claude Code、Codex、Gemini CLI、Antigravity）；agent 用 `hic list` 和 `hic describe` 找到分析并运行。
+**在你的编码 agent 里（推荐）。** 装在存放接触图的那台机器上，agent 也在那里运行：ssh 上去（或用 VS Code、Cursor 的 Remote-SSH），在项目文件夹里启动 Claude Code 或 Codex，像问同事一样提问。安装器把 HiCAgent 技能链接进它找到的 agent（Claude Code、Codex、Gemini CLI、Antigravity）；有了技能，agent 会登记你的图、找到分析（`hic list`、`hic describe`）并运行。这里的 agent 什么都能做：读所有结果文件，在库旁边写自己的代码。
 
-**在终端里，agent 无界面。**
-
-```sh
-hic ask "Do TAD boundaries weaken after auxin?" --data untreated=untreated.mcool auxin=auxin.mcool
-```
-
-`hic ask` 把文件（.mcool、.cool 或 Juicer .hic）记成一个数据集，启动 agent（`--agent auto|claude|codex`），并记下这次 session：问题、回答、对话记录和调用。Codex 的沙箱起不了 Apptainer，所以在 Apptainer 主机上用 Codex 时，`hic ask` 会问你一次是否允许完全访问，或改用 `--agent claude`。
-
-**从笔记本上的 app 用，或当服务。** `hic serve` 在放数据的那台机器上跑一个进程：给人用的提交页、给笔记本上 app 里的 agent 用的 MCP 端点，和一个无头 agent 的队列（Claude Code 和 Codex；Agy 是实验性的；模型由你选）。每次提交是一个 session，有自己的文件夹；运行结束时页面给出答案、答案靠什么成立和值得看的图。远程 agent 也可以自己在服务器上登记接触图、运行 `hic query`、`hic measure` 和 `hic compare`（`hic_run`），用只读工具读结果；这些调用记成一个 session，调用之间的串联留在那个 agent 自己的对话里。它只绑 127.0.0.1，没有账号：一条 SSH 隧道就能连到网页和端点，`hic serve --print-mcp-config` 会打印建隧道、登记端点的几行。怎么在 agent 里用得顺（问题怎么给、怎么等、长答案、图、下载）见 [docs/zh/serve.zh.md](serve.zh.md)。
+**从笔记本上的 app 用，或在浏览器里用。** 在放数据的机器上运行 `hic serve`，就有浏览器里的提交页和 session 页，以及给笔记本上 app 里的 agent（Claude Code、Codex、Claude app）用的 MCP 端点，它在那里运行库里的分析，或把整个问题交给服务器上的 agent：[从笔记本上用，或当服务运行](serve.zh.md)。在终端里无界面地运行（`hic ask`）见[命令](../commands.md)。
 
 ## agent 调用的是什么
 
@@ -66,10 +67,10 @@ hic query compartment_comparison my_dataset reference='Normal colon' condition='
 
 ## 之后
 
+`hic ui` 在浏览器里显示每个 session：问题、回答、它靠什么成立、调用、图和文件。其余的事请你的 agent 做（"起草这个 session 的方法部分"、"把它导出给同事"）；下面是它运行的命令，你也可以自己敲：
+
 ```sh
-hic ui                                 # 在浏览器里看历史：问题、调用、结果、图、问题
 hic history                            # 每个 session 和调用，本地时间
-hic register <name> a.mcool b.mcool --condition a.mcool=WT --condition b.mcool=KO   # 把你自己的接触图登记成数据集
 hic methods                            # 按这次运行的账本起草一份方法部分，供核对
 hic export <session> <folder> [--zip]  # 一个不用 agent 就能重跑并核对这次运行的包
 hic clean --dry-run                    # hic 能腾出多少磁盘（只算它下载过、能再下载的）
@@ -85,7 +86,7 @@ hic clean --dry-run                    # hic 能腾出多少磁盘（只算它�
 
 文档站在 <https://hicagent.japaneast.cloudapp.azure.com/docs/>；同样的页面在 [docs/](../index.md)（英文；带中文镜像的页面链到镜像）：
 
-- 入门：[概览](../index.md)、[安装](install.zh.md)、[快速开始](../quickstart.md)
+- 入门：[概览](../index.md)、[安装](install.zh.md)、[快速开始](../quickstart.md)、[例子](../examples.md)
 - 使用：[你自己的数据](../your-data.md)、[读结果页](../results.md)、[找分析](../analyses.md)、[当服务运行](serve.zh.md)、[回头再看和重放](../reproduce.md)、[默认值和库](../customize.md)
 - 参考：[命令](../commands.md)、[常见问题和排错](../faq.md)、[配置](CONFIG.zh.md)、数据集文件字段（`data/registry/FIELDS.md`）、改了什么（`CHANGELOG.md`）
 - 开发：[参与贡献](CONTRIBUTING.zh.md)、[测试](TESTING.zh.md)、[agent 看到的内容的设计](interaction-design.zh.md)、[agent 怎么用 hic](USAGE.zh.md)；库的 `AUTHORING.md` 和 `MEASURE-DESIGN.md` 在 `assets/` 里

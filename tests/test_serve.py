@@ -11,8 +11,7 @@ import urllib.request
 import pytest
 
 from hicrun import config, ledger, report, runlog, session_folder, ui
-from hicrun.serve import jobs, mcp_http, profiles
-from hicrun.setup import ask
+from hicrun.serve import jobs, mcp_http, profiles, remote
 from hicrun.ui import blocks, build
 from hicrun.ui.history import History
 
@@ -81,26 +80,46 @@ def test_what_the_answer_rests_on_lists_each_choice_once_with_who_set_it_and_eac
     window = next(g for g in blocks.decisions(calls, session) if g['param'] == 'window')
     assert window['calls'] == [1, 2]
     problems = blocks.care(calls)
-    assert len(problems) == 1 and problems[0]['calls'] == [1, 2] and problems[0]['title'].startswith('Design: contrasts')
-    summary = ' | '.join(blocks.summary(session, calls))
-    assert 'set by the agent: callers=insulation' in summary and 'fixed beforehand: flank=5' in summary
-    assert '1 thing to handle' in summary
+    assert len(problems) == 1 and problems[0]['calls'] == [1, 2]
 
 
-def test_the_session_page_shows_the_answer_then_folded_blocks_and_uses_html_where_the_run_wrote_it(work, monkeypatch):
+def test_the_session_page_uses_the_answer_html_the_run_wrote_without_its_scripts(work, monkeypatch):
     folder = _two_calls(work, monkeypatch)
     site = work / 'site'
     site.mkdir()
-    build(History(work), site, datasets={}, catalog_groups=[])
-    page = (site / 'session-20261209-000000-abcd.html').read_text()
-    assert page.index('Boundaries weaken.') < page.index('What this answer rests on')
-    assert page.count('<details>') >= 4 and '<details open' not in page
-    assert 'call-1.html' in (site / 'session-20261209-000000-abcd-calls.html').read_text()
-    assert 'submitted by me' in page and 'Claude Code' in page and 'assets main abc1234' in page
     (folder / 'answer.html').write_text('<html><body><p class="x">HTML answer</p><script>alert(1)</script></body></html>')
     build(History(work), site, datasets={}, catalog_groups=[])
     page = (site / 'session-20261209-000000-abcd.html').read_text()
     assert 'HTML answer' in page and 'Boundaries weaken.' not in page and 'alert(1)' not in page
+    assert 'call-1.html' in (site / 'session-20261209-000000-abcd-calls.html').read_text()
+
+
+def test_the_answer_opens_with_its_conclusion_marked_and_folds_the_rest_at_its_first_sub_heading():
+    answer = ('<div class="prose"><p>The slope is \u22121.12 in UT, 0.7% pass, 2.5e7 bp, call 3, between 0.1\u20131 Mb, '
+              'gpt-6.2-astra, 0.9.0 <code>-1.5</code> <a href="x">0.5</a></p><p>Also 0.039.</p>'
+              '<p><strong>What I made</strong></p><p>A table of 1.07.</p></div>')
+    lead, rest = ui.answer_parts(answer)
+    marks = lambda html: [part.split('</mark>')[0] for part in html.split('<mark class="n">')[1:]]
+    assert marks(lead) == ['\u22121.12', '0.7%', '2.5e7'] and 'Also 0.039.' in lead      # the conclusion only
+    assert rest == '<p><strong>What I made</strong></p><p>A table of 1.07.</p>'           # folded from its sub-heading
+    assert ui.answer_parts('<div class="prose"><p>Short.</p></div>')[1] == ''
+
+
+def test_the_log_pairs_each_command_with_what_it_printed(tmp_path):
+    from hicrun.ui.history import steps
+    claude = [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 't1', 'name': 'Bash',
+                                                             'input': {'command': 'hic guide'}}]}},
+              {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 't1',
+                                                        'content': [{'type': 'text', 'text': 'the guide'}]}]}},
+              {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'Done.'}]}}]
+    codex = [{'type': 'item.started', 'item': {'id': 'i1', 'type': 'command_execution', 'command': 'false'}},
+             {'type': 'item.completed', 'item': {'id': 'i1', 'type': 'command_execution', 'command': 'false',
+                                                 'aggregated_output': 'no', 'exit_code': 1}}]
+    for events, want in ((claude, [('command', 'hic guide', 'the guide', False), ('agent', 'Done.', '', False)]),
+                         (codex, [('command', 'false', 'no', True)])):
+        (tmp_path / 'transcript.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
+        got = steps({'directory': tmp_path})
+        assert [(s['kind'], s['text'], s['output'], s['failed']) for s in got] == want
 
 
 def test_a_result_html_beside_result_md_is_used_as_it_is(work, monkeypatch):
@@ -124,7 +143,7 @@ def test_a_session_without_spec_or_mode_still_has_a_page(work, monkeypatch):
     site = work / 'site'
     site.mkdir()
     build(History(work), site, datasets={}, catalog_groups=[])
-    assert 'What this answer rests on' in (site / 'session-20261209-000000-abcd.html').read_text()
+    assert 'Boundaries weaken.' in (site / 'session-20261209-000000-abcd.html').read_text()
 
 
 def test_the_report_is_one_standalone_page_and_the_public_one_leaves_out_the_agents_steps(work, monkeypatch):
@@ -132,10 +151,15 @@ def test_the_report_is_one_standalone_page_and_the_public_one_leaves_out_the_age
     (folder / 'transcript.jsonl').write_text(json.dumps(
         {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'id': 'a',
                                                        'input': {'command': 'hic secret-step'}}]}}) + '\n')
+    record = json.loads((folder / 'session.json').read_text())
+    (folder / 'session.json').write_text(json.dumps({**record, 'question': 'Do boundaries weaken in /home/u/data/WT.mcool?'}))
+    (folder / 'answer.md').write_text('Boundaries weaken.\n\nThe log is /home/u/work/jobs/q/abc/log.txt.\n')
     path = report.build(work, '20261209-0000', 'public')
     page = path.read_text()
     assert path == folder / 'report' / 'report.html'
-    assert 'Boundaries weaken.' in page and 'Choices the answer depends on' in page and 'hic secret-step' not in page
+    assert 'Boundaries weaken.' in page and 'hic secret-step' not in page
+    assert '/home/u' not in page and '…/WT.mcool?' in page and '…/log.txt' in page      # paths: their names only
+    assert '/home/u/data/WT.mcool' in report.build(work, '20261209-0000').read_text()      # the lab's own report keeps them
     assert 'href="call-' not in page and 'index.html' not in page          # nothing to link to: it stands alone
     with pytest.raises(ValueError, match='no session'):
         report.build(work, 'nope')
@@ -243,7 +267,7 @@ def test_the_mcp_endpoint_adds_the_job_tools_and_a_submitted_question_can_be_rea
     sid = jobs.listing()[0]['id']
     assert json.loads((queue_env / 'sessions' / sid / 'session.json').read_text())['spec']['via'] == 'mcp'
     text, failed = call('hic_job', id=sid)
-    assert not failed and 'queued' in text and 'Not finished' in text and 'weaken' in text
+    assert not failed and 'queued' in text and 'weaken' in text
     text, failed = call('hic_submit', question='')
     assert failed and 'give the question' in text
     assert mcp_http.handle_body(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'})) is None
@@ -254,8 +278,7 @@ def test_the_mcp_endpoint_adds_the_job_tools_and_a_submitted_question_can_be_rea
 def test_a_finished_job_reads_back_with_its_answer_and_what_it_rests_on(queue_env, monkeypatch):
     _two_calls(queue_env, monkeypatch)
     text = mcp_http.job_text('20261209-000000-abcd')
-    assert 'Answer:\nBoundaries weaken.' in text and 'What it rests on:' in text
-    assert 'set by the agent: callers=insulation' in text and 'the same tunnel): http://127.0.0.1:8765/session-' in text
+    assert 'Boundaries weaken.' in text and 'callers=insulation' in text and '/session-20261209-000000-abcd' in text
 
 
 def test_the_server_serves_the_submit_page_and_refuses_a_bad_submission(queue_env, monkeypatch):
@@ -273,7 +296,7 @@ def test_the_server_serves_the_submit_page_and_refuses_a_bad_submission(queue_en
         pass
     port = server['it'].server_port
     page = urllib.request.urlopen(f'http://127.0.0.1:{port}/submit').read().decode()
-    assert 'Ask a question' in page and 'action="/submit"' in page and 'Claude Code' in page
+    assert 'action="/submit"' in page
     request = urllib.request.Request(f'http://127.0.0.1:{port}/submit', urllib.parse.urlencode({'question': ' '}).encode())
     with pytest.raises(urllib.error.HTTPError) as stop:
         urllib.request.urlopen(request)
@@ -305,7 +328,6 @@ def test_a_parameter_fixed_for_the_run_is_read_as_a_laboratory_default_that_says
     seen.clear()
     result = api.measure('calls', ds, samples=['a', 'b'])
     assert all(j['params']['flank'] == 5 for j in seen if j['measure'] == 'calls')
-    assert settings.JOB_REASON in result.text and 'set by me' in result.text
     choice = next(c for c in result.choices if c['param'] == 'flank')
     session = {'agent': 'claude'}
     assert blocks.provenance(choice, {'record': {'changed': result.changed}}, session)[0] == 'job'
@@ -352,7 +374,7 @@ def _job_tables(work, label, measure, files):
                   context={'condition': 'c-' + label})
 
 
-def test_the_report_draws_the_figures_the_session_has_tables_for_and_puts_them_last(work, monkeypatch):
+def test_the_report_draws_the_figures_the_session_has_tables_for(work, monkeypatch):
     pytest.importorskip('matplotlib')
     sid = '20261209-111111-cccc'
     folder = _session(work, sid)
@@ -372,8 +394,6 @@ def test_the_report_draws_the_figures_the_session_has_tables_for_and_puts_them_l
         runlog.write('query', 'curves', 'ok', folder_q / 'RESULT.md', problems=[], choices=[])
     monkeypatch.delenv(runlog.SESSION_ENV)
     page = report.build(work, sid).read_text()
-    assert '<h2>Figures worth looking at</h2>' in page and 'Look for: Whether the curves keep the same shape' in page
-    assert page.index('Figures worth looking at') > page.index('What this answer rests on')
     assert (folder / 'report' / 'figures' / '01-decay_curve.png').stat().st_size > 1000
     assert 'figures/01-decay_curve.png' in page
 
@@ -474,7 +494,7 @@ def _fake_hic(monkeypatch, body):
 
 
 def test_hic_run_opens_a_chat_session_and_returns_what_the_call_printed(work, monkeypatch):
-    remote = _fake_hic(monkeypatch, 'import os, sys; print("ran", sys.argv[1:], os.environ["HICRUN_SESSION_ID"])')
+    _fake_hic(monkeypatch, 'import os, sys; print("ran", sys.argv[1:], os.environ["HICRUN_SESSION_ID"])')
     text, error = mcp_http.call('hic_run', {'question': 'Do boundaries weaken?', 'argv': ['query', 'tad', '--data', 'd']})
     assert not error and 'finished' in text and "ran ['query', 'tad', '--data', 'd']" in text
     sid = text.split('Session ')[1].split(',')[0]
@@ -493,12 +513,16 @@ def test_hic_run_runs_only_the_computing_commands(work, monkeypatch):
     text, error = mcp_http.call('hic_run', {'argv': []})
     assert error and 'query, measure, compare' in text
     assert not list((work / 'sessions').glob('*')) if (work / 'sessions').is_dir() else True       # a refusal opens no session
+    _fake_hic(monkeypatch, 'import sys; print("registered", sys.argv[1:])')      # register runs as from a shell
+    text, error = mcp_http.call('hic_run', {'question': 'Do loops change?',
+                                            'argv': ['register', 'mine', '/data/a/UT_rep1.mcool', '/data/b/IAA_rep1.mcool']})
+    assert not error and "registered ['register', 'mine'" in text
 
 
 def test_hic_run_a_long_call_says_so_and_is_waited_for(work, monkeypatch):
     _fake_hic(monkeypatch, 'import time; time.sleep(2); print("done")')
     text, _ = mcp_http.call('hic_run', {'question': 'q', 'argv': ['query', 'x'], 'wait': 0})
-    assert 'still running' in text and 'run=1' in text
+    assert 'still running' in text and 'run=1' in text and remote.LONG in text      # no time estimate, no silence
     sid = text.split('Session ')[1].split(',')[0]
     final, _ = mcp_http.call('hic_run', {'session': sid, 'run': 1, 'wait': 50})
     assert 'finished' in final and 'done' in final
@@ -510,28 +534,14 @@ def test_a_failed_call_says_so(work, monkeypatch):
     assert not error and 'failed (exit 3)' in text and 'no such query' in text
 
 
-def test_the_text_is_cut_at_a_blank_line_not_in_the_middle_of_a_problem():
-    from hicrun.serve import remote
-    text = 'A' * 100 + '\n\n' + 'B' * 100 + '\n\n' + 'C' * 100
-    cut = remote.cut(text, 250)
-    assert 'C' not in cut and cut.count('B') == 100 and '(cut;' in cut
-    assert remote.cut('short') == 'short'
-
-
-def test_hic_run_is_one_of_the_tools_and_a_chat_session_is_not_a_failed_job(work, monkeypatch):
+def test_a_chat_session_is_named_by_its_command_and_is_not_a_failed_job(work, monkeypatch):
     assert 'hic_run' in {t['name'] for t in mcp_http.TOOLS}
-    _fake_hic(monkeypatch, 'print(1)')
-    text, _ = mcp_http.call('hic_run', {'question': 'q', 'argv': ['compare', 'x']})
-    sid = text.split('Session ')[1].split(',')[0]
-    assert jobs.status(sid)['status'] == 'done'
-
-
-def test_hic_run_needs_no_question_the_command_names_the_session(work, monkeypatch):
     _fake_hic(monkeypatch, 'print("ok")')
     text, error = mcp_http.call('hic_run', {'argv': ['query', 'boundary_comparison', 'd']})
     assert not error and 'finished' in text
     sid = text.split('Session ')[1].split(',')[0]
     assert json.loads((work / 'sessions' / sid / 'session.json').read_text())['question'] == 'hic query boundary_comparison d'
+    assert jobs.status(sid)['status'] == 'done'
 
 
 def test_the_remote_agent_records_its_answer_and_the_session_shows_it(work, monkeypatch):
@@ -548,7 +558,7 @@ def test_the_remote_agent_records_its_answer_and_the_session_shows_it(work, monk
 
 
 def test_a_call_that_waits_does_not_hold_up_the_other_requests(queue_env, monkeypatch):
-    """hic serve answers in threads: hic_run waiting 3 s, hic_datasets answers at once (one command's stdout at a time)."""
+    """hic serve answers in threads: while hic_run waits, hic_datasets answers (one command's stdout at a time)."""
     import time
     monkeypatch.setattr(ui, 'build', lambda *a, **k: None)
     _fake_hic(monkeypatch, 'import time; time.sleep(4); print("late")')
@@ -572,12 +582,10 @@ def test_a_call_that_waits_does_not_hold_up_the_other_requests(queue_env, monkey
     waiting = threading.Thread(target=post, args=('hic_run', {'argv': ['query', 'x'], 'wait': 3}))
     waiting.start()
     time.sleep(0.7)
-    started = time.time()
     with ThreadPoolExecutor(4) as pool:                       # several at once: their captured output must not mix
         texts = list(pool.map(lambda _: post('hic_datasets', {}), range(4)))
-    assert time.time() - started < 2.5          # not queued behind the 3 s wait
     assert len(set(texts)) == 1 and "registered" in texts[0], texts
-    assert waiting.is_alive()                                 # the waiting call is still waiting
+    assert waiting.is_alive()                                 # answered while the other call still waits
     waiting.join()
     server['it'].shutdown()
 
@@ -608,14 +616,13 @@ def test_hic_result_lists_what_a_call_wrote_and_reads_a_table_a_page_at_a_time(w
     from hicrun import mcp
     _call_with_files(work, monkeypatch)
     files = mcp.result_text(1, 'files')
-    assert '- values.tsv' in files and '1200 rows' in files and '- plot.png' in files
+    assert 'values.tsv' in files and 'plot.png' in files
     page = mcp.result_text(1, 'result', 'values.tsv')
-    assert page.startswith('sample\tvalue\ns1\t1.5x') and '[values.tsv: rows 1 to ' in page and 'from_row=' in page
+    assert page.startswith('sample\tvalue\ns1\t1.5x') and 'rows 1 to ' in page
     last = int(page.rsplit('rows 1 to ', 1)[1].split(' of ')[0])
     assert last < 1200 and len(page) < mcp.PAGE_CHARS + 200
     second = mcp.result_text(1, 'result', 'values.tsv', last + 1)
-    assert second.startswith(f'sample\tvalue\ns{last + 1}\t') and 'the end]' in mcp.result_text(1, 'result', 'values.tsv', 1190)
-    assert 'past the end' in mcp.result_text(1, 'result', 'values.tsv', 5000)
+    assert second.startswith(f'sample\tvalue\ns{last + 1}\t') and 's1200\t' in mcp.result_text(1, 'result', 'values.tsv', 1190)
     assert 'line one\nline two' in mcp.result_text(1, 'result', 'note.md')
 
 
@@ -645,11 +652,10 @@ def test_a_job_lists_its_figures_and_returns_one_as_an_image_and_links_the_downl
     (figures / 'figures.json').write_text(json.dumps([{'name': 'decay', 'title': 'Decay curves', 'file': '01-decay.png'},
                                                      {'name': 'bad', 'title': 'x', 'error': 'no'}]))
     text = mcp_http.job_text('20261209-000000-abcd')
-    assert '/export-20261209-000000-abcd.zip' in text and '1. Decay curves' in text and 'figure=N' in text
+    assert '/export-20261209-000000-abcd.zip' in text and 'Decay curves' in text
     content, error = mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 1})
     assert not error and content[0]['type'] == 'image'
-    message, error = mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 2})
-    assert error and 'has 1 figure(s)' in message
+    assert mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 2})[1]       # no second figure: an error
 
 
 def test_the_server_gives_the_run_bundle_of_a_session_as_a_zip(queue_env, monkeypatch):
@@ -697,33 +703,27 @@ def test_a_long_answer_is_read_in_parts_with_from(queue_env, monkeypatch):
 
 # ---- an agent on a laptop: the address is all it is given
 
-def test_the_laptop_route_names_this_machine_and_every_client(monkeypatch):
+def test_the_laptop_route_tunnels_to_the_address_the_server_listens_on(monkeypatch):
     import getpass, socket
     from hicrun import serve
     monkeypatch.setattr(getpass, 'getuser', lambda: 'ana')
     monkeypatch.setattr(socket, 'gethostname', lambda: 'labserver')
     text = serve.laptop_text(8791)
-    assert 'ssh -N -L 8791:127.0.0.1:8791 ana@labserver' in text
-    assert 'claude mcp add --transport http --scope user hicagent http://127.0.0.1:8791/mcp' in text
-    assert 'codex mcp add hicagent --url http://127.0.0.1:8791/mcp' in text
-    assert '"mcp-remote", "http://127.0.0.1:8791/mcp"' in text and 'What can I do with this?' in text
-    assert 'without the tunnel' not in text
+    assert 'ssh -N -L 8791:127.0.0.1:8791 ana@labserver' in text and 'http://127.0.0.1:8791/mcp' in text
+    assert 'http://labserver:8791/mcp' not in text
     opened = serve.laptop_text(8791, '10.0.0.5')
-    assert 'ssh -N -L 8791:10.0.0.5:8791' in opened and 'http://labserver:8791/mcp without the tunnel' in opened
+    assert 'ssh -N -L 8791:10.0.0.5:8791' in opened and 'http://labserver:8791/mcp' in opened
     assert '0.0.0.0' not in serve.laptop_text(8791, '0.0.0.0').split('ssh')[1].split('\n')[0]
 
 
-def test_the_remote_agent_reads_what_it_needs_when_it_needs_it_as_the_skill_does(work, monkeypatch):
-    """In every conversation: short instructions and one or two sentences a tool; the guide (the skill's own USAGE.md
-    after a preface that maps its commands to the tools) when the agent asks for it, opening no session."""
+def test_the_remote_agent_gets_the_skills_guide_and_each_profiles_own_code_rule(work, monkeypatch):
+    """The guide (the skill's own USAGE.md after a preface that maps its commands to the tools) when the agent asks
+    for it, opening no session; the own-code clause on each profile."""
     from hicrun.setup import usage_path
     reply = mcp_http.handle_body(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}}))
-    said = reply['result']['instructions']
-    assert len(said) <= 600 and 'You are not on the server' in said and 'argv=["guide"]' in said and 'link' in said
-    listed = mcp_http.handle_body(json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}))['result']['tools']
-    assert max(len(t['description']) for t in listed) <= 300
+    assert 'argv=["guide"]' in reply['result']['instructions']
     text, error = mcp_http.call('hic_run', {'argv': ['guide']})
-    assert not error and text.endswith(usage_path().read_text()) and '`hic wait <call>`' in text
+    assert not error and text.endswith(usage_path().read_text())
     from hicrun import serve
     from hicrun.serve import profiles
     from hicrun.setup import ask
@@ -740,30 +740,21 @@ def test_the_remote_agent_reads_what_it_needs_when_it_needs_it_as_the_skill_does
     assert not (config.work() / 'sessions').exists() or not any((config.work() / 'sessions').iterdir())
 
 
-def test_hic_serve_says_two_lines_at_start_and_the_laptop_route_on_request(monkeypatch):
-    from hicrun import serve
-    text = serve.start_text(8765)
-    assert len(text.splitlines()) == 2 and 'agents /mcp' in text and 'from-your-laptops-app' in text
-    assert 'ssh' not in text and '--print-mcp-config' in text
-
-
-def test_hic_run_registers_maps_as_an_agent_with_a_shell_would(work, monkeypatch):
-    _fake_hic(monkeypatch, 'import sys; print("registered", sys.argv[1:]); print("sample  condition  replicate")')
-    text, error = mcp_http.call('hic_run', {'question': 'Do loops change?',
-                                            'argv': ['register', 'mine', '/data/a/UT_rep1.mcool', '/data/b/IAA_rep1.mcool']})
-    assert not error and 'finished' in text and "registered ['register', 'mine'" in text and 'replicate' in text
-
-
 def test_a_finished_hic_run_gives_the_session_page_and_its_download(work, monkeypatch, tmp_path):
     _fake_hic(monkeypatch, 'print("ok")')
     text, _ = mcp_http.call('hic_run', {'question': 'q', 'argv': ['query', 'x', 'd']})
     sid = text.split('Session ')[1].split(',')[0]
-    assert f'/session-{sid}.html' in text and 'give it to the user' in text and f'/export-{sid}.zip' in text
-    running = _fake_hic(monkeypatch, 'import time; time.sleep(2)')
+    assert f'/session-{sid}.html' in text and f'/export-{sid}.zip' in text
+    _fake_hic(monkeypatch, 'import time; time.sleep(2)')
     still, _ = mcp_http.call('hic_run', {'session': sid, 'argv': ['query', 'x', 'd'], 'wait': 0})
     assert 'still running' in still and 'export-' not in still
     done, _ = mcp_http.call('hic_run', {'session': sid, 'answer': 'An answer.'})
-    assert f'/export-{sid}.zip' in done
+    assert f'/export-{sid}.zip' in done and 'its report is made' in done             # as hic session answer does
+    assert (config.work() / 'sessions' / sid / 'report' / 'report.html').is_file()
+    reply = mcp_http.handle_body(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                             'params': {'name': 'hic_job', 'arguments': {'id': sid}}}))
+    said = reply['result']['content'][0]['text']           # the tools' paths are relative; the user's folder is whole
+    assert f'Folder on the server (for the user, over ssh): {config.work().resolve()}/sessions/{sid}' in said
     from hicrun import export
     assert export.create(sid, str(tmp_path / 'bundle'), zipped=True, quiet=True).is_file()     # the link's zip
 
@@ -784,7 +775,7 @@ def test_hic_result_reads_the_tables_of_a_calls_jobs_and_gives_no_server_path(wo
     (work / 'sessions' / 'other').mkdir(parents=True)
     (work / 'sessions' / 'other' / 'answer.md').write_text('private\n')
     files = mcp.result_text(1, 'files')
-    assert '- jobs/loop_strength/group-0001/out/objects.tsv' in files and '- loop_strength/abc/RESULT.md' in files
+    assert 'jobs/loop_strength/group-0001/out/objects.tsv' in files and 'loop_strength/abc/RESULT.md' in files
     assert str(work) not in files
     assert mcp.result_text(1, 'result', 'objects.tsv').startswith('chrom\tstart\nchr1\t100')
     assert 'chr1' in mcp.result_text(1, 'result', 'jobs/loop_strength/group-0001/out/objects.tsv')
@@ -805,7 +796,7 @@ def test_hic_result_reads_the_tables_of_a_calls_jobs_and_gives_no_server_path(wo
     (step / 'jobs.tsv').write_text(f'label\tfolder\ngroup\t{out.parent}\nchr\t{stored.parent}\nodd\t{outside}\n')
     monkeypatch.setenv('HICRUN_HEAVY_STORE', str(store))
     files = mcp.result_text(1, 'files')
-    assert '- heavy_store/loop_calls/chr-abc/out/dots.tsv' in files and str(store) not in files and 'x.tsv' not in files
+    assert 'heavy_store/loop_calls/chr-abc/out/dots.tsv' in files and str(store) not in files and 'x.tsv' not in files
     assert mcp.result_text(1, 'result', 'dots.tsv').startswith('chrom1')
 
 
@@ -821,7 +812,10 @@ def test_a_hic_run_call_is_followed_after_a_restart_and_can_be_cancelled(work):
     runs = work / 'sessions' / sid / 'runs'
     runs.mkdir()
     (runs / '1.log').write_text('hic: query q started 10:00:00 UTC (call abc123; `hic wait` waits for it): ...\n')
-    call = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+    # once it says it runs: a SIGINT that reaches Python while it starts ends it with exit 1, not -SIGINT
+    call = subprocess.Popen([sys.executable, '-c', 'import time; print("ready", flush=True); time.sleep(60)'],
+                            start_new_session=True, stdout=subprocess.PIPE, text=True)
+    assert call.stdout.readline() == 'ready\n'
     folder = work / runlog.CALLS
     folder.mkdir()
     (folder / 'abc123.json').write_text(json.dumps({

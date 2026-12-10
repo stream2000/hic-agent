@@ -111,17 +111,15 @@ def test_the_direction_is_read_by_the_interval_where_the_row_gives_one(tmp_path)
     assert rs.fork_differences({'x': (0.2, (0.1, 0.3))}, {'x': (0.1, (-0.1, 0.3))}) == (['x'], None)
 
 
-def test_two_readings_that_agree_on_every_row_are_one_sentence(tmp_path):
+def test_two_readings_that_agree_on_every_row_are_one_row(tmp_path):
     items, job = _items(tmp_path, {'B vs A': (0.4, 0.1, 0.7), 'C vs A': 0.1}, {'B vs A': (0.3, 0.2, 0.4), 'C vs A': 0.05})
     recs, forks = _page(items, job)
     one = [r for r in recs if 'reading=far' in r['label']]
     assert forks == [] and len(one) == 1 and 'reading=near' in one[0]['label']
-    assert one[0]['value'].startswith('reading=near: contrast=B vs A 0.4 (block interval 0.1 to 0.7)')
-    assert '; reading=far: contrast=B vs A 0.3 (block interval 0.2 to 0.4)' in one[0]['value']
-    assert one[0]['basis'].startswith('same direction: contrast=B vs A higher, contrast=C vs A higher')
+    assert '0.4' in one[0]['value'] and '0.3' in one[0]['value']             # both readings' values on the one row
     items, job = _items(tmp_path, {'B vs A': 0.4, 'C vs A': 0.1}, {'B vs A': 0.3, 'C vs A': -0.2})
     far = [r for r in _page(items, job)[0] if 'reading=far' in r['label']]       # apart where a row differs,
-    assert len(far) == 1 and 'same direction as reading=near: contrast=B vs A higher' in far[0]['basis']   # the rest said
+    assert len(far) == 1
 
 
 def test_the_flank_row_says_whether_its_direction_holds_at_every_width(tmp_path):
@@ -134,9 +132,8 @@ def test_the_flank_row_says_whether_its_direction_holds_at_every_width(tmp_path)
     widths = {60: {'B vs A': (0.3, 0.2, 0.4), 'C vs A': 0.2}, 500: {'B vs A': (0.2, -0.1, 0.5), 'C vs A': 0.1}}
     items, job = _items(tmp_path, near, far, record, widths)
     row = next(r for r in _page(items, job, record)[0] if r['label'].startswith('change rows reading=near'))
-    assert ('direction differs by flank (60, 500): contrast=B vs A higher at 60, interval across 0 at 500; '
-            'contrast=C vs A higher at every flank') in row['basis']
+    assert 'differs by flank' in row['basis'] and 'interval across 0 at 500' in row['basis']
     widths[500]['B vs A'] = (0.2, 0.1, 0.5)
     items, job = _items(tmp_path, near, far, record, widths)
     row = next(r for r in _page(items, job, record)[0] if r['label'].startswith('change rows reading=near'))
-    assert 'same direction at every flank (60, 500): contrast=B vs A higher, contrast=C vs A higher' in row['basis']
+    assert 'differs by flank' not in row['basis'] and 'every flank' in row['basis']

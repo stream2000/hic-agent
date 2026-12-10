@@ -269,8 +269,11 @@ MAP_SUFFIXES = ('.mcool', '.cool', '.hic')
 # the folders a pipeline writes a sample's map into, below the sample's own folder (CustardPy: <sample>/cool/*.mcool,
 # <sample>/hic/*.hic; Juicer: <sample>/aligned/inter_30.hic)
 MAP_FOLDERS = ('cool', 'hic', 'aligned')
-# the pipeline QC a sample folder holds, first found first: pairtools dedup's own stats (CustardPy writes it with
-# `pairtools dedup --output-stats`), else CustardPy's table made from them (get_qc.py)
+# the pipeline QC a sample folder holds, first found first: pairtools dedup's own stats (CustardPy's cooler branch
+# writes it with `pairtools dedup --output-stats`), else CustardPy's table made from them (get_qc.py). Juicer writes
+# its statistics beside each map it makes, and they are the QC of a map in aligned/: inter.txt (juicer.sh:477-480,
+# the sequencing, duplicate and LibraryComplexity lines), copied to inter_30.txt, to which `pre -s` adds the contacts
+# of inter_30.hic (MAPQ >= 30, juicer.sh:516-518)
 QC_FILES = ('qc_report/pairtools_dedup.stats.txt', 'qc_report/mapping_stats.txt')
 
 
@@ -281,7 +284,8 @@ def _file_record(path):
 
 def beside(path):
     """(folder, alignment_stats, {role: feature record}) found in the sample folder of a pipeline that writes one
-    folder a sample (CustardPy; the map in its cool/, hic/ or aligned/): its pairtools QC, the loop calls it made
+    folder a sample (CustardPy; the map in its cool/, hic/ or aligned/): its pipeline QC (pairtools stats, or Juicer's
+    statistics beside a map in aligned/), the loop calls it made
     (HiCCUPS merged_loops.bedpe per normalization, Mustache loops) and Fit-Hi-C's significant contacts per bin size
     (bin pairs, many a few bins from the diagonal: not loop calls, and named apart).
     Nothing for a map outside such a folder. The files are recorded, not read: the measures read them
@@ -291,7 +295,8 @@ def beside(path):
         return None, None, {}
     folder = path.parent.parent
     written = lambda p: p.is_file() and p.stat().st_size > 0        # a step that failed can leave an empty file
-    qc = next((folder / name for name in QC_FILES if written(folder / name)), None)
+    qc = next((q for q in [*(folder / name for name in QC_FILES),
+                           *([path.with_suffix('.txt')] if path.parent.name == 'aligned' else [])] if written(q)), None)
     loops = folder / 'loops'
     found = {}
     for bedpe in sorted(filter(written, loops.glob('*/merged_loops.bedpe'))):
@@ -331,7 +336,7 @@ def download_map(name, url):
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         print(f'hic register: downloading {url} to {target}', file=sys.stderr, flush=True)
-        fetch.download(url, target, label=file)
+        fetch.download_mirrored(url, target, label=file)   # a portal copy falls back to its upstream (fetch.MIRRORS)
     return target
 
 
@@ -436,10 +441,11 @@ def assembly_fix(dataset):
 
 
 def register(name, files, assembly=None, conditions=None, replicates=None, *, registry=None, interactive=False, urls=None,
-             replicate_kind=None):
+             replicate_kind=None, pairs=None, batches=None):
     """Write a registry YAML and return its path. Conditions and replicates map file paths to labels. replicate_kind
     says what the numbered replicates are: 'biological' (each its own biological unit), 'technical' (the replicates of
-    a condition share one unit, the condition), or None (not said: a comparison then says the units are unknown)."""
+    a condition share one unit, the condition), or None (not said: a comparison then says the units are unknown).
+    `pairs` map a file to the control sample it was paired with (paired_control), `batches` a file to its batch."""
     if replicate_kind not in (None, 'biological', 'technical'):
         raise ValueError("replicates are 'biological' or 'technical'")
     if not re.fullmatch(r'[\w][\w.-]*', name):
@@ -462,6 +468,12 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
     names = [before[1][path].name for path in paths] if before else sample_names(given)
     conditions = _labels(paths, conditions, 'condition', str, names)
     replicates = _labels(paths, replicates, 'replicate', int, names)
+    pairs = _labels(paths, pairs, 'paired control', str, names)
+    batches = _labels(paths, batches, 'batch', str, names)
+    for path, control in pairs.items():
+        if control not in names or control == names[paths.index(path)]:
+            raise ValueError(f'paired control {control!r} of {names[paths.index(path)]} must be another sample of the '
+                             f'dataset ({", ".join(names)})')
     if before:      # the same files again: what is not given now keeps its registered value
         old, by_path = before
         assembly = assembly or (old.assembly if str(old.assembly) != 'unknown' else None)
@@ -529,6 +541,10 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
         if path in urls:
             facts['url'] = urls[path]
         samples[name_in_study] = {'condition': condition, 'replicate': replicate, 'files': {kind: facts}}
+        if path in pairs:
+            samples[name_in_study]['paired_control'] = pairs[path]
+        if path in batches:
+            samples[name_in_study]['batch'] = batches[path]
         folder, qc, features = beside(path)
         if qc:
             samples[name_in_study]['alignment_stats'] = qc
@@ -551,8 +567,8 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
             messages.append(f'these lists are registered as feature files (hic samples {name} gives their paths); give '
                             'a loop list to reference_loops calls={name: path} or loop_strength loops=')
         if any(r.get('alignment_stats') for r in samples.values()):
-            messages.append('library_batches prints the pipeline QC (mapping, duplicates, valid pairs) beside the '
-                            'composition it reads from the maps')
+            messages.append('library_batches prints the pipeline QC (mapping, duplicates, valid pairs; pair orientation '
+                            'by distance where pairtools stats carry it) beside the composition it reads from the maps')
     numbered = [s for s, r in samples.items() if r['replicate'] is not None]
     if numbered and replicate_kind:
         messages.append(f'the numbered replicates are registered as {replicate_kind} (biological_unit: '
@@ -591,13 +607,13 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
 
 def _changes(old, new):
     """What registering the same files again changed: the assembly and each sample's condition, replicate, unit,
-    feature files and pipeline QC."""
+    paired control, batch, feature files and pipeline QC."""
     said = []
     if old.get('assembly') != new.get('assembly'):
         said.append(f'assembly {old.get("assembly")} -> {new.get("assembly")}')
     for sample, entry in new['samples'].items():
         before = (old.get('samples') or {}).get(sample, {})
-        for field in ('condition', 'replicate', 'biological_unit'):
+        for field in ('condition', 'replicate', 'biological_unit', 'paired_control', 'batch'):
             if before.get(field) != entry.get(field):
                 said.append(f'{sample} {field} {before.get(field)} -> {entry.get(field)}')
         for field, now, was in (('feature files', sorted(entry['files'].get('features') or {}),
@@ -654,7 +670,8 @@ def _assignments(values, separator=str.rpartition):
 
 def command(args):
     if args.check:
-        if args.files or args.assembly or args.condition or args.replicate or args.url or args.replicates:
+        if (args.files or args.assembly or args.condition or args.replicate or args.url or args.replicates
+                or args.paired_control or args.batch):
             raise ValueError('--check takes only the name of an existing dataset')
         print(f'OK {check(data.dataset(args.name))}')
     else:
@@ -664,7 +681,8 @@ def command(args):
             urls = _assignments(args.url, str.partition)
         print(register(args.name, args.files, args.assembly, _assignments(args.condition),
                        _assignments(args.replicate), interactive=sys.stdin.isatty(),
-                       urls=urls, replicate_kind=args.replicates), flush=True)
+                       urls=urls, replicate_kind=args.replicates, pairs=_assignments(args.paired_control),
+                       batches=_assignments(args.batch)), flush=True)
         fix = assembly_fix(data.dataset(args.name))
         if fix:
             print(f'hic register: {fix}', file=sys.stderr)

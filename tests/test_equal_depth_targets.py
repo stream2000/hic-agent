@@ -3,7 +3,7 @@
 spelling get the targets they always got. Synthetic tables only."""
 import csv
 
-from hicrun import api, maps
+from hicrun import maps
 
 
 def _depth(tmp_path, maps):

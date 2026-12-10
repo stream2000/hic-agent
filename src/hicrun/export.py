@@ -482,6 +482,8 @@ def _readme(bundle, environment, session=''):
     assets, core = environment['assets_commit'], environment['core_commit']
     text = (session + '\n## The bundle\n\n' if session else '# HiCAgent run bundle\n\n') + f"""\
 Open [results/index.html](results/index.html) for questions, answers, calls, flagged problems, tables and figures.
+The calls' tables are in `results/files/`, each named `call-<number>-<analysis>-<sample>-<table>` (a table of the
+call's own folder: `call-<number>-<its name>`), as on the call's Tables tab (`results/call-<number>-tables.html`).
 Replay reruns only registered recipe jobs. The result pages, agent answers and scripts document the original run. Local paths and recognizable
 credentials are masked in exported text.
 

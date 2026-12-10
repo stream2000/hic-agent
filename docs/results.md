@@ -1,16 +1,52 @@
 ---
 title: Reading a result page
 status: current
-source: "src/hicrun/result.py; src/hicrun/page.py; src/hicrun/design.py; src/hicrun/ledger.py; src/hicrun/ui/files.py; a run of hic measure"
+source: "src/hicrun/result.py; src/hicrun/page.py; src/hicrun/design.py; src/hicrun/ledger.py; src/hicrun/ui/; a run of hic measure"
 ---
 
 # Reading a result page
 
-Every call on your contact maps (`hic measure`, `hic query`, `hic compare`) writes its **result page**, `RESULT.md` in
-the call's folder, prints it whole when it ends and adds one line to the run log. Read the whole page before you use a
-number: the problems and choices that qualify a value are not in its row. The examples are from the demo.
+## The session page
 
-## The four blocks
+`hic ui` and `hic serve` show each question you asked as a session page. A bar across the top leads to Sessions (every
+question asked, the running ones first), Datasets and Analyses; under `hic serve`, New question on the right opens the
+Submit page, beside Settings.
+
+The page opens with the question as its title and the session's state after it: grey when it ended well, amber with a
+problem, red when it failed. A **summary card** under the title gives how long it took, the agent and model, the
+data, the number of calls and of problems (coloured only when there are some), the cost and, on a row of its own, the
+session's folder on the server, to copy into a shell. The list on the **left** holds the page's sections in the order
+you read them, then each call with a dot for its state and its time:
+
+- **Overview**: the answer, what it rests on and the figures.
+    - **Answer**: what the agent wrote, word for word. Its opening is shown, up to its first sub-heading; the rest
+      opens under *Read the whole answer*. The values in the first paragraph, the conclusion, are marked.
+    - **What it rests on**: made from the run's records, not by the agent. A short table lists each failed call, each
+      problem, each choice the agent, the lab or the data made, and each open fork, with the call it comes from. Folded
+      under it: **What was run** (each call, its data and the settings that differ from the default), **Choices the
+      answer depends on** (each data-dependent choice with its value and who set it: the agent, a library default with
+      its reason, or the data), **What to be careful about** (each problem once, with the calls that raised it) and
+      **Where the data did not settle it** (the open forks).
+    - **Figures**: two a row, each with where it came from; a figure drawn from the calls' tables says what to look for.
+- **Figures**: every figure of the session: those drawn from the calls' tables, the agent's own, the calls' own.
+- **Calls**: each call with its analysis, data, result and time.
+- **Files**: the session's folder ([below](#looking-at-the-files-of-a-session)); on the pages of `hic ui` and `hic serve`,
+  not in a copy.
+- **Log**: the agent's steps, a list on the left and the step you choose on the right: a command with what it printed,
+  or a message as the agent wrote it. A command that ran a hic call shows the call's dot and links to it.
+
+![A session page: the question with its state, the summary card, the list of sections and calls on the left, the answer's opening, what it rests on and the figures](images/session-page.png)
+
+Each call opens on its own page, with the session's list still on the left: its result page (below), its tables and
+figures, its files.
+
+## A call's result page
+
+Every call on your contact maps (`hic measure`, `hic query`, `hic compare`) writes its **result page**, `RESULT.md` in
+the call's folder, prints it whole when it ends and adds one line to the run log. Your agent reads it whole before it
+uses a number: the problems and choices that qualify a value are not in its row. The examples are from the [example maps](your-data.md#example-data).
+
+### The four blocks
 
 **Problems** lists only what stops a value from being read as it is, or asks you to act: failed jobs, data left
 out, balancing, resolution, depth, validity, design. Each gives what this call found with its numbers, what it means,
@@ -40,10 +76,10 @@ can show:
 
 **More** names the files behind the page.
 
-## The four forms of a decision tree
+### The four forms of a decision tree
 
 Every data-dependent choice in an analysis is settled by a decision tree in its definition, in one of four forms.
-Each form has one place where you see it. All four occur in the demo's composite analysis:
+Each form has one place where you see it. All four occur in the compartment comparison of the example maps:
 
 <div class="grid cards" markdown>
 
@@ -90,7 +126,7 @@ Each form has one place where you see it. All four occur in the demo's composite
 
 </div>
 
-## The files of a call
+### The files of a call
 
 | File | What it holds |
 |---|---|
@@ -111,13 +147,13 @@ The columns of every table are on `hic describe <name> --detail`. In `./hic` in 
 
 ## Looking at the files of a session
 
-The pages of `hic ui` and `hic serve` show a session's files on its Files tab: the folder as its README lists it
+The pages of `hic ui` and `hic serve` show a session's files under Files in its list: the folder as its README lists it
 (the answer, the scripts, figures and tables the agent made, the report, the log) and each call's files (the result
 page, its tables and figures, its jobs' tables). A picture is shown, code and logs read as text with line numbers, a
 table shows its first 200 rows with its row count, Markdown is rendered, and anything else gives its size and a
-download link. Nothing can be changed there. The line "On the server: cd ..." above the tabs is the same folder, to
-open in a shell ([What is recorded](serve.md#what-is-recorded)).
+download link. Nothing can be changed there. "On the server" in the summary card is the same folder, to open in a
+shell ([What is recorded](serve.md#what-is-recorded)).
 
-![The Files tab of a session](images/files-view.png)
+![The files of a session](images/files-view.png)
 
 **Next:** [Finding an analysis](analyses.md).

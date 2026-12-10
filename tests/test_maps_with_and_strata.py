@@ -1,8 +1,6 @@
 """A measure whose maps input is read only beside another input (`maps_with`, object_change: objects=) reads no map
 without it, and asks for resolution= with it; a measure with a stratum_field parameter gets each sample's stratum
 (auto = the registry field that splits the samples), and other measures get nothing (their job keys do not move)."""
-import types
-
 import pytest
 import yaml
 

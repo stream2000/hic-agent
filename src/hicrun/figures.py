@@ -177,9 +177,10 @@ def plan(history, calls, work, assets=None):
         figure = figures[name]
         tracks = track_jobs(figure, lambda m: by_measure.get(m, []))
         for measure in measures_of(figure):
-            for jobs in _groups(by_measure.get(measure, [])):
-                if all((job.out / file).is_file() for job in jobs for file in reads_of(figure, measure)[:1]):
-                    out.append((figure, jobs, tracks))
+            # a job that left no table (a failed or stopped call) draws nothing, and does not hold a place in a group
+            done = [job for job in by_measure.get(measure, [])
+                    if all((job.out / file).is_file() for file in reads_of(figure, measure)[:1])]
+            out += [(figure, jobs, tracks) for jobs in _groups(done)]
     return out
 
 

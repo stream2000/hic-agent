@@ -1,220 +1,169 @@
 ---
 title: Quick start
 status: current
-source: "src/hicrun/setup/demo.py; src/hicrun/register.py; src/hicrun/setup/ask.py; src/hicrun/cli.py; a run of hic demo"
+source: "src/hicrun/register.py; src/hicrun/setup/session.py; src/hicrun/report.py; scripts/docs/quickstart_figures.py; a session of Claude Code on the example maps"
 ---
 
 # Quick start
 
-After [installing](install.md): check the setup, describe your contact maps, ask your agent, read what it ran.
+Ask your agent one question about two public Hi-C maps and get its answer, with what the answer rests on, in about
+15 minutes. HiCAgent is installed on the machine that holds the maps ([Install](install.md)).
 
-## 1. Check the setup
+## 1. Start your agent
+
+In a terminal on that machine, in a new folder for this project:
 
 ```sh
+mkdir -p ~/my-project && cd ~/my-project
 hic doctor
+claude
 ```
 
-Each line that is not ready ends with the command that fixes it. `Ready: nothing blocks a run` means you can go on.
+`hic doctor` says what is ready and which agents have the HiCAgent skill (`hic setup agents` links it if one lacks
+it); `codex` works the same as `claude`.
 
-From here your agent can take over: start it in your project folder (`cd <project>`, then `claude` or `codex`) and
-tell it where your contact maps are and what you want to know. The commands below are what it runs; you can type them
-yourself too.
+/// details | Where the results go, long runs, what the model sees
 
-## 2. Describe your samples
-
-Work in your project folder: the folder where you run `hic` and your agent; results go into `./hic` there. Give the
-contact maps where they are. `hic register` records which file is which sample, condition and replicate (a sample
-sheet) as a dataset, without copying the files:
-
-```sh
-hic register rad21 maps/UT_rep1.mcool maps/IAA_rep1.mcool \
-  --assembly mm10 --replicates biological
-```
-
-Names such as `UT_rep1` give the condition and the replicate. [Your own data](your-data.md) covers names, replicates,
-public URLs and the design fields.
-
-/// note | No maps at hand
-
-`hic demo` downloads two public Micro-C maps of mouse ES cells (chr1 and chr12; RAD21 degron untreated and after
-auxin, which removes cohesin; Hsieh et al. 2022, GEO GSE178982), describes them as the dataset `demo_rad21` and runs
-one composite analysis: do A/B compartments change when cohesin is removed? It also checks the install end to end.
-It takes about 10 minutes the first time, most of it downloading the maps, one container image and the mm10 genome
-(`hic demo --plan` says what is left to download). The examples below use it.
+Results and the history stay in `./hic` in this folder, one history per folder ([Reading a result page](results.md)).
+For long analyses on a server you reach by ssh, start the agent inside `tmux` or `screen`. Your maps stay on the
+server; the agent's model sees what the agent reads ([FAQ](faq.md)).
 
 ///
 
-## 3. Ask your coding agent
-
-The agent runs on the machine with the data, where you installed HiCAgent: ssh in (or open the folder with VS Code
-or Cursor Remote-SSH) and start it there. To stay in the app on your laptop instead, see
-[From your laptop's app](serve.md#from-your-laptops-app); the agent on the server can do more (see
-[Install](install.md)).
-
-/// tab | In your agent's chat
-
-Open Claude Code or Codex in your project folder and ask, for example:
+## 2. Say what you want
 
 ```text
-In the demo_rad21 dataset, do A/B compartments change when cohesin is removed?
+Register the two example maps at https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool and https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool (RAD21 degron mouse ES cells, untreated UT and auxin IAA, mm10) as demo_rad21, then tell me what changes when cohesin is removed.
 ```
 
-The agent reads `hic guide`, finds the composite analysis with `hic list` and `hic describe`, runs it, reads the
-result page and answers. Results and the history stay in `./hic` in that folder.
+The agent registered the two maps as the dataset `demo_rad21` (`hic register` downloaded them, 0.4 GB:
+[Example data](your-data.md#example-data)), found the analyses of contact decay, loops, compartments and boundaries
+(`hic list`, `hic describe`) and ran them; this took 15 minutes. Its answer started with what it worked on, for you
+to check, and with what limits every number:
+
+```text
+I registered both maps as demo_rad21, with conditions UT and IAA on mm10. [...]
+- One map per condition. There are no replicates, so nothing can be tested statistically. Every number below is
+  a difference between these two maps, not a tested difference between the conditions.
+```
+
+Then, by topic: loops about half as strong (their centre enrichment 2.93 → 1.46), fewer strong TAD boundaries
+(315 → 175), compartments more
+segregated in nearly the same places, and the shoulder of contact decay at a few hundred kb flattened.
+
+/// details | What the agent ran, and the first run's downloads
+
+It ran the compartment comparison at equal depth because the maps differ 3.8× in depth (the boundary analysis reads
+at equal depth by itself). The loop strength is over the 858 loops called on either map; the boundary count is above
+one strength cutoff, at equal depth, on boundaries called on the untreated map (step 5); saddle strength rose by
++0.8 to +1.1 log2 on the different compartment calls (+1.09 at equal depth), and 4.4% of bins switched. The skill lets
+Claude Code run `hic` commands without its permission prompt; anything else still asks. The first time, the server
+also downloads the container images and genome files the analyses need (3.3 GB, into `~/.hicagent`).
 
 ///
 
-/// tab | From the terminal
+## 3. Look at the answer
 
-```console
-$ hic demo --ask
-hic ask: claude 2.1.340 (Claude Code) (the first logged in; logged in)
-  session 20261210-100703-50f8: ~/my-project/hic/sessions/20261210-100703-50f8
-  access: acceptEdits in the session and work folders; hic's analysis commands and reading commands allowed
-  working (Ctrl-C stops the agent); each hic call is shown as it starts:
-  [00:03] hic guide
-  [00:06] hic list compartment; hic samples demo_rad21
-  [00:08] hic describe compartment_comparison --detail
-  [00:11] hic query compartment_comparison demo_rad21 reference=
-  …
-  [03:18] hic query compartment_segregation demo_rad21 reference=
-  …
-  done: 8 hic command(s); 2 call(s) in ~/my-project/hic/RUNLOG.md
-
-## Answer: yes, compartment strength roughly doubles in IAA, but the layout barely moves. This is shown for these two maps only, not tested as a difference between conditions
-
-I ran `compartment_comparison` (UT as reference, IAA compared, 100 kb, chr1 and chr12). The UT map has 3.8× the cis contacts of the IAA map, so I reran the segregation part at equal depth (`compartment_segregation depth_draws=1`). The equal-depth result matched the full-depth one.
-…
-```
-
-`hic demo --ask` puts the demo's question to your agent through `hic ask` (`hic ask "<question>" --data rad21` for
-your own), headless: the screen shows each `hic` call the agent makes, then its answer. Here the agent followed the
-Choices line of the first result page and read the segregation again at equal depth. The question, the calls, the
-agent's transcript and the answer are kept as a session.
-
-///
-
-## 4. Read the result page
-
-Every call prints a **result page**. This is the one `hic demo` prints, shortened where marked `…`, with what each
-block is for:
-
-<div class="annotated" markdown>
-
-<div class="anno-row" markdown>
-<div class="anno-code" markdown>
-
-```text
-# query compartment_comparison: 1 problem
-IAA vs UT, demo_rad21, 100 kb. 14 steps ok. Folder: ~/my-project/hic/queries/compartment_comparison-de20a61d
-```
-
-</div>
-<div class="anno-note" markdown>
-
-**Heading.** What ran, on which data, and its status: `ok`, the number of problems, or `failed`.
-
-</div>
-</div>
-
-<div class="anno-row" markdown>
-<div class="anno-code" markdown>
-
-```text
-## Problems
-1. Design (one unit a condition, 2 of 2 conditions: UT, IAA). One unit a condition for UT, IAA: a reading compared or ordered between these conditions has no test over biological units. This is a difference between these maps; to say it is a difference between the conditions needs biological replicates.
-   -> say it as a difference between these maps; …
-```
-
-</div>
-<div class="anno-note" markdown>
-
-**Problems.** What stops a value from being read as it is, with this call's numbers and `->` what to do. Here: one
-map per condition, so no test between conditions is possible.
-
-</div>
-</div>
-
-<div class="anno-row" markdown>
-<div class="anno-code" markdown>
-
-```text
-## Choices
-reference=UT, condition=IAA (yours); depth_draws=0 [maps differ in depth: 3.8× (median cis contacts of UT and IAA); rerun with depth_draws=1 to read at equal depth] (default, the data decide); class_set=both (default, a decision)
-```
-
-</div>
-<div class="anno-note" markdown>
-
-**Choices.** The parameters you gave, and the defaults that settle a data-dependent choice. Here the data put one default in
-question: the maps differ 3.8× in depth, and the line gives the call that reads them at equal depth.
-
-</div>
-</div>
-
-<div class="anno-row" markdown>
-<div class="anno-code" markdown>
-
-```text
-## Result
-### switching (UT -> IAA, one map each)
-| reading | value | basis or range |
-|---|---|---|
-| switched, all bins | 4.4% (133 of 3,026) |  |
-| E1 r per chromosome (median) | IAA vs UT 0.966 |  |
-…
-### segregation (IAA minus UT, no test)
-| reading | IAA minus UT | note |
-|---|---|---|
-| saddle strength, own E1 classes (log2 change) | +1.06 (A +0.547, B +0.516) | no test |
-| saddle strength, pooled-map classes (log2 change) | +0.964 | no test |
-| saddle strength, fixed UT classes (log2 change) | +0.805 | no test |
-…
-```
-
-</div>
-<div class="anno-note" markdown>
-
-**Result.** One table per question: one value a row (the `reading` column names it) and what the value rests on.
-Rows that answer different questions about one thing stand side by side (here, segregation on three class sets).
-
-</div>
-</div>
-
-<div class="anno-row" markdown>
-<div class="anno-code" markdown>
-
-```text
-## More
-REPORT.md (every line in full, the steps, every table) - values.tsv (one row per sample) - steps.tsv (14 steps, each with its result file)
-```
-
-</div>
-<div class="anno-note" markdown>
-
-**More.** The files behind the page: the full report, the per-sample table, each step's own result page.
-
-</div>
-</div>
-
-</div>
-
-The demo then sums up in one line:
-
-```text
-In short: After cohesin loss (IAA) 4.4% of bins switch between A and B and A and B segregate more (saddle strength +1.06 log2); one map per condition, so this is a difference between these two maps, not yet between conditions.
-```
-
-[Reading a result page](results.md) explains each block in full.
-
-## 5. Look at it in the browser
+In a second terminal in the same folder:
 
 ```sh
 hic ui
 ```
 
-Run in your project folder, `hic ui` serves its history on `http://127.0.0.1:8765`: each session with its question
-and answer, each call with its result page, problems and figures. On a remote machine, forward the port
-(`ssh -L 8765:127.0.0.1:8765 <host>`).
+Open `http://127.0.0.1:8765` (from a laptop, through `ssh -L 8765:127.0.0.1:8765 <host>`). Each answer the agent
+records makes the session's page, with its figures; reload for later answers.
 
-**Next:** [Your own data](your-data.md).
+<figure markdown>
+![The session's page: the question, the agent's answer, what the answer rests on, with the problems and the choices opened](img/quickstart/walk-result-page.png)
+<figcaption markdown>**1** the agent's answer; **2** the problems that limit it; **3** the choices it depends on and who
+made each. Everything under "What this answer rests on" comes from the run's records, not from the agent.</figcaption>
+</figure>
+
+## 4. Ask a follow-up
+
+```text
+How does contact frequency fall with distance in the two? Show me the curves.
+```
+
+<figure markdown>
+![Contact frequency against distance, untreated and IAA, with the local slope beside it](img/quickstart/walk-decay.png)
+<figcaption markdown>P(s) against distance and its local slope: the untreated slope peaks near 100 kb and dips near
+1 Mb, the shoulder that loops make; in the IAA map it stays near −1.1.</figcaption>
+</figure>
+
+## 5. What HiCAgent pointed out
+
+The page gathers the problems under **2**, and the agent carries them into its answer:
+
+- **One map per condition**: every number is a difference between these two maps, not yet an effect of removing
+  cohesin. With two or more biological replicates per condition, the same calls test between conditions.
+- **Boundaries read where they were called**: called on the untreated map and read on it, which favours that map.
+
+/// details | How small a p a test can give with few replicates
+
+The test is exact: with two maps a side the smallest p is 1/3 (0.5 when each map is paired with its own control);
+three a side give 0.1 and four 0.03 (paired: 0.25, 0.125). The page prints that floor beside the effect. For the
+boundaries, the page says what removes the bias: more untreated maps, or boundaries called on other data.
+
+///
+
+## 6. Take it away
+
+```text
+Write the methods for what we ran today, and make a page I can send to a colleague.
+```
+
+The agent drafts the methods from the record of the run (`hic methods`) and makes the session's page without your
+paths (`hic report last --public`). [Coming back and replaying](reproduce.md) covers rerunning a session.
+
+## What else to ask
+
+Each card is shown in full on [Examples](examples.md), from one session on ten published Hi-C maps (RPE-1 cells,
+cohesin and CTCF knockdowns).
+
+<div class="grid cards" markdown style="grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr))">
+
+-   **Check the libraries and the replicates**
+
+    ![Clustered similarity of ten maps](img/quickstart/card-replicates.png){ style="width:100%; height:auto" }
+
+    ```text
+    Here are my CustardPy folders. Does any library look off, and do the replicates agree?
+    ```
+
+    [Libraries and replicates](examples.md#libraries-and-replicates)
+
+-   **Look at one region**
+
+    ![The region in the control and after RAD21 knockdown](img/quickstart/card-region.png){ style="width:100%; height:auto" }
+
+    ```text
+    Show me chr21:24-32 Mb in all conditions, with the insulation and compartment tracks under the maps.
+    ```
+
+    [A region with its tracks](examples.md#a-region-with-its-tracks)
+
+-   **Ask whether the loops got weaker**
+
+    ![Control loops piled up in the control and after RAD21 knockdown](img/quickstart/card-loops.png){ style="width:100%; height:auto" }
+
+    ```text
+    Are the control loops weaker after each knockdown? Use the loops already called on the controls.
+    ```
+
+    [Loops from the calls on disk](examples.md#loops-from-the-calls-on-disk)
+
+</div>
+
+## Now your own data
+
+Say where the maps are (`.mcool`, `.cool` or `.hic` files, or a pipeline's folders), what each condition is, the
+genome, and what you know of the replicates:
+
+```text
+My maps are in ~/data/hic (mm10): UT is untreated, IAA is after auxin, two independent replicates each.
+What changes after auxin?
+```
+
+The agent registers them where they are and tells you what it read; [Your own data](your-data.md) says what to
+check. From the app on your laptop instead: [From your laptop's app](serve.md#from-your-laptops-app).

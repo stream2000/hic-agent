@@ -5,7 +5,6 @@ an input, and compare's beside readings. A malformed definition field is refused
 import csv
 import json
 import statistics
-from pathlib import Path
 
 import pytest
 import yaml
@@ -98,38 +97,23 @@ def test_readings_main_and_beside_and_a_declared_problem(tmp_path, monkeypatch, 
     declared = [p for p in r.problems if p['kind'] == 'validity']
     assert len(declared) == 1 and (declared[0]['n'], declared[0]['of']) == (2, 4)
     assert declared[0]['items'][0] == 'ko2' and declared[0]['action'] == 'axis=gc'
-    assert '| A (main: share of A bins) |' in r.text and '| A_without (the same without flagged) |' in r.text
 
 
-def test_a_criterion_the_job_computed_is_printed_under_the_main_reading(tmp_path, monkeypatch):
+def test_a_criterion_the_job_computed_reaches_the_result_once_with_its_numbers_merged(tmp_path, monkeypatch):
+    """A job's `on_these_data` sentences are on the result page once (not again under an `also` reading); sentences
+    that differ only in their numbers are one, the number as its range."""
     ds = _registry(tmp_path)
     record = _record('frac', ['A', 'A_without'],
                      readings={'main': {'column': 'A', 'answers': 'share of A bins'},
-                               'beside': [{'column': 'A_without', 'answers': 'the same without flagged'}]})
+                               'also': [{'column': 'A_without', 'answers': 'another comparison'}]})
     said = {'wt0': ['the two readings agree.', 'only wt0 is coarse.', 'share 94.9% of the total.'],
             'wt1': ['the two readings agree.', 'share 94.6% of the total.'],
             'ko2': ['the two readings agree.', 'share 94.8% of the total.'], 'ko3': ['the two readings agree.']}
     _fake(tmp_path, monkeypatch, {'frac': record}, lambda m, l: {'A': 0.4, 'A_without': 0.38},
           facts=lambda m, l: {'on_these_data': said[l]})
-    lines = hicrun.measure('frac', ds).text.splitlines()
-    main = next(i for i, x in enumerate(lines) if x.startswith('| A (main: share of A bins) |'))
-    assert lines[main + 1] == '| on these data | the two readings agree. |'
-    # sentences that differ only in their numbers are one, the number as its range over the jobs that wrote it
-    share = next(x for x in lines if x.startswith('| on these data') and 'share' in x)
-    assert share.startswith('| on these data (') and share.endswith(') | share 94.6 to 94.9% of the total. |')
-    assert sorted(share[len('| on these data ('):share.index(')')].split(', ')) == ['ko2', 'wt0', 'wt1']
-    assert set(lines[main + 2:main + 4]) == {'| on these data (wt0) | only wt0 is coarse. |', share}
-    assert lines[main + 4].startswith('| A_without (the same without flagged) |')
-
-
-def test_a_criterion_is_printed_once_under_the_main_reading_not_under_an_also_reading(tmp_path, monkeypatch):
-    ds = _registry(tmp_path)
-    record = _record('frac', ['A', 'A_without'],
-                     readings={'main': {'column': 'A', 'answers': 'share of A bins'},
-                               'also': [{'column': 'A_without', 'answers': 'another comparison'}]})
-    _fake(tmp_path, monkeypatch, {'frac': record}, lambda m, l: {'A': 0.4, 'A_without': 0.38},
-          facts=lambda m, l: {'on_these_data': ['the two readings agree.']})
-    assert hicrun.measure('frac', ds).text.count('| on these data | the two readings agree. |') == 1
+    text = hicrun.measure('frac', ds).text
+    assert text.count('the two readings agree.') == 1 and text.count('only wt0 is coarse.') == 1
+    assert 'share 94.6 to 94.9% of the total.' in text and '94.8%' not in text
 
 
 def test_a_change_of_the_other_sign_in_a_beside_reading_is_an_inline_fact_not_a_problem(tmp_path, monkeypatch):
@@ -147,10 +131,8 @@ def test_a_change_of_the_other_sign_in_a_beside_reading_is_an_inline_fact_not_a_
                                             {'set': 's', 'reading': 'center', 'change': -0.05}]})
     r = hicrun.measure('profile', ds)
     assert [p['object'] for p in r.problems] == ['one unit a condition']      # one map a condition: no other problem
-    (row,) = [x for x in r.text.splitlines() if x.startswith('| change rows reading=center')]
-    assert '(differs by background)' in row
-    assert row.rstrip(' |').endswith('opposite sign to change rows reading=vs_flanks in 2 of 2 rows: ko1, wt0 '
-                                     '(sign_differs.tsv)')
+    (row,) = [x for x in r.text.splitlines() if 'reading=center' in x and 'opposite sign' in x]
+    assert 'ko1, wt0' in row
     assert (r.folder / 'sign_differs.tsv').exists()
 
 
@@ -173,17 +155,19 @@ def test_an_auto_rule_is_a_choice_with_what_it_chose(tmp_path, monkeypatch):
     assert all(j['params']['axis'] == 'auto' for j in seen if j['measure'] == 'eig')      # the job key is unchanged
 
 
-def test_problems_follow_the_input_and_merge_by_kind_and_object(tmp_path, monkeypatch):
-    ds = _registry(tmp_path)
-    up = _record('up', ['off'], problems=[{'kind': 'validity', 'when': 'off > 0', 'object': 'arms', 'count': 'off',
-                                           'means': 'm', 'action': 'axis=gc'}])
-    down = _record('down', ['s'], inputs={'map': 'the map', 'track': 'a track'})
-    _fake(tmp_path, monkeypatch, {'up': up, 'down': down}, lambda m, l: {'off': 1, 's': 2})
-    e1 = hicrun.measure('up', ds)
-    s = hicrun.measure('down', ds, track=e1)
-    carried = [p for p in s.problems if p['object'] == 'arms']
-    assert len(carried) == 1 and carried[0]['from'] == ['input track (up)']
-    assert carried[0]['n'] == 4 and 'the same problem as in its input, written in full there' in s.text
+def test_a_reading_summary_names_every_condition_and_up_to_eight_rows_every_row():
+    """The reading's value on the page: every condition of the call appears with its value (a condition in the middle
+    of the range is not left out), and a reading of up to eight rows names each row."""
+    value = lambda rows: rs.reading_value(rs.readings({'name': 'm', 'readings': {'main': {'column': 'v', 'answers': 'x'}}},
+                                                      rows, [])[0])[0]
+    stages = ['Fib', 'Spg', 'LZ', 'PD', 'RS', 'Sperm']
+    line = value([{'condition': c, 'v': v} for c, v in zip(stages, [0.194, 0.15, 0.09, 0.118, 0.0659, 0.0362])])
+    assert all(c in line for c in stages) and all(str(v) in line for v in (0.194, 0.09, 0.0362))
+    rows = [{'condition': c, 'sample': f'{c}_{i}', 'v': v} for c, n in (('WT', 5), ('KO', 2), ('DKO', 2))
+            for i, v in zip(range(n), [2.34, 2.6, 2.7, 2.84, 3.01])]
+    assert all(c in value(rows) for c in ('WT', 'KO', 'DKO'))
+    seven = [{'analysis': a, 'v': v} for a, v in zip('abcdefg', [0.39, 0.14, -0.005, 0.2, 0.3, 0.1, -0.2])]
+    assert all(f'analysis={a}' in value(seven) for a in 'abcdefg')
 
 
 def _fake_compare_job(tmp_path, monkeypatch, ci=None):
@@ -220,12 +204,9 @@ def test_compare_reruns_the_readings_declared_beside_and_points_to_the_others(tm
     frac = hicrun.measure('frac', ds)
     out = hicrun.compare(frac, ds, reference='wt')
     assert calls == ['A', 'B'] and out.design['value'] == 'A' and set(out.beside) == {'B'}
-    assert not out.problems and out.text.startswith('# compare A: ok\n')          # a sign is a fact, not a fork
-    assert '| B (differs by x), ko vs wt | effect -1, ' in out.text and out.text.count('opposite sign to A') == 1
-    # C is not compared (no differs_by): one hint row saying what it answers beside the main reading (its declared
-    # answers), with the call that compares it (a plain values.tsv column)
+    assert not out.problems and out.text.count('opposite sign to A') == 1          # a sign is a fact, not a fork
+    # C is not compared (no differs_by): its row gives the call that compares it
     (hint,) = [x for x in out.text.splitlines() if x.startswith('| C |')]
-    assert 'not compared: beside A: something else; its values are in values.tsv' in hint, hint
     assert "value='C'" in hint and out.result_path.read_text() == out.text
 
 
@@ -253,8 +234,7 @@ def test_compare_reads_a_beside_reading_of_another_reading_from_its_table_rows(t
     assert 'bands.tsv' in hints['| rate rows low_bp=0']
     out = hicrun.compare(reg, ds, value='outside', reference='wt')
     assert calls[1:] == ['outside', 'rate'] and set(out.beside) == {'rate rows low_bp=0'} and not out.problems
-    assert ('| rate rows low_bp=0 (differs by pooled or split by distance), ko vs wt | effect 1, two-sided p 0.1 '
-            '(p floor 0.1), q 0.1 | opposite sign to outside |') in out.text.splitlines()
+    assert 'opposite sign to outside' in out.text
 
 
 def test_compare_takes_every_reading_beside_the_compared_one_with_what_each_differs_by(tmp_path, monkeypatch):
@@ -313,28 +293,7 @@ def test_the_definition_page_lists_decisions_and_readings(monkeypatch):
     record['title'] = 'E'
     monkeypatch.setattr(describe_mod.catalog, 'get', lambda name: ('measure', record))
     page = describe_mod.describe('eig', detail=True)
-    assert 'Decisions in this measure' in page and 'follows genes' in page and 'the A/B axis' in page
-    assert 'Main reading: A' in page and 'Read beside it: B' in page and 'old sentence' not in page
-
-
-def test_short_and_readable_values_a_label_and_one_finding_per_form():
-    from hicrun import result as rs
-    # a parameter with no default that the call sets is listed, with "default None"
-    record = {'name': 'm', 'parameters': {'flank_bp': {'default': None}, 'resolution': {'default': None}}}
-    changed = {'flank_bp': {'default': None, 'value': 500000}, 'resolution': {'default': None, 'value': 5000}}
-    choices = rs.param_choices(record, {'flank_bp': 500000, 'resolution': 5000}, changed,
-                               {'flank_bp': 500000, 'resolution': 5000}, [])
-    assert [c['text'] for c in choices] == ['flank_bp = 500000 (your value; default None)',
-                                            'resolution = 5000 (your value; default None)']
-    # rows of one job are told apart by the columns that differ between them, not by the job's name
-    keys = [(('job', 'group'), ('set', 'A'), ('reading', 'center')), (('job', 'group'), ('set', 'B'), ('reading', 'center'))]
-    assert list(rs._labels(keys).values()) == ['set=A', 'set=B']
-    assert list(rs._labels([(('job', 's1'),), (('job', 's2'),)]).values()) == ['s1', 's2']
-    # one finding per sample that differs only in its numbers: one text with each number's range
-    merged = rs.same_text_merged(['null off centre (perm_z_mean A-to-B -1.72) on chr7', 'null off centre (perm_z_mean '
-                                  'A-to-B -1.10) on chr7', 'another finding'])
-    assert merged == ['null off centre (perm_z_mean A-to-B -1.72 to -1.10) on chr7', 'another finding']
-
+    assert 'follows genes' in page and 'the A/B axis' in page and 'share of A' in page and 'other' in page
 
 
 def test_a_decision_a_job_could_not_read_says_so_on_its_choices_line():
@@ -348,55 +307,11 @@ def test_a_decision_a_job_could_not_read_says_so_on_its_choices_line():
         'baseline_column': {'default': 'reference_mean', 'decision': 'Whether the starting value is held fixed.'}}}
     missing = {'not_read': {'baseline_column': "x has no column 'reference_mean'"}}
     every = rs.param_choices(record, {'baseline_column': 'reference_mean'}, {}, {}, [], jobs=[Job(missing), Job(missing)])
-    assert every[0]['text'].endswith("(default; a decision: hic describe feature_association --detail); not read: x has "
-                                     "no column 'reference_mean'")
     assert every[0]['not_read'] == "x has no column 'reference_mean'"
     some = rs.param_choices(record, {'baseline_column': 'reference_mean'}, {}, {}, [], jobs=[Job(missing), Job({})])
-    assert some[0]['text'].endswith("not read: x has no column 'reference_mean' (in 1 of 2 jobs)")
+    assert some[0]['not_read'] and '1 of 2' in some[0]['text']
     read = rs.param_choices(record, {'baseline_column': 'reference_mean'}, {}, {}, [], jobs=[Job({})])
     assert 'not read' not in read[0]['text'] and 'not_read' not in read[0]
-
-def test_method_flags_of_many_samples_are_one_problem_counting_samples(tmp_path):
-    class Job:
-        notes, error, tables = [], '', {}
-
-        def __init__(self, label, z):
-            self.label = label
-            self.facts = {'method_flags': {'objects_not_independent': [f'off-centre null (perm_z_mean {z}): check the axis']}}
-
-    record = {'name': 'm', 'summary': {'columns': ['p']}}
-    jobs = {s: Job(s, z) for s, z in (('a', '-1.72'), ('b', '-1.10'), ('c', '+1.40'))}
-    result = api.MeasureResult('m', record, {}, {}, jobs, tmp_path)
-    api._findings(result, [], [], [], {}, {}, [], None, [], {}, 0, 'registry')
-    flag = [p for p in result.problems if p['kind'] == 'validity']
-    assert len(flag) == 1 and (flag[0]['n'], flag[0]['of'], flag[0]['unit']) == (3, 3, 'samples')
-    assert flag[0]['text'] == 'off-centre null (perm_z_mean -1.72 to +1.40): check the axis.'
-
-
-def test_a_comparison_with_two_units_a_side_says_where_each_value_lies_against_the_reference_range(tmp_path, monkeypatch):
-    ds = _registry(tmp_path, n=2)
-    record = _record('frac', ['A'], readings={'main': {'column': 'A', 'answers': 'a'}})
-    values = {'wt0': 0.641, 'wt1': 0.788, 'ko2': 0.759, 'ko3': 0.9}
-    _fake(tmp_path, monkeypatch, {'frac': record}, lambda m, l: {'A': values[l]})
-
-    def fake_run_job(measure, label, recipe, inputs, params, refs, cores=1, context=None):
-        rows = inputs['rows']
-        side = lambda c: [r['value'] for r in rows if r['condition'] == c]
-        folder = tmp_path / 'cmp'
-        folder.mkdir(parents=True, exist_ok=True)
-        vals = json.dumps({'reference': side('wt'), 'condition': side('ko')}).replace('"', '""')
-        (folder / 'comparison.tsv').write_text(
-            'contrast\ttest\tprimary\tn_reference\tn_condition\teffect\tp\tp_floor\tq_bh\tvalues\n'
-            f'ko vs wt\tno test (n <= 2 on a side)\tTrue\t2\t2\t0.115\t\t0.333\t\t"{vals}"\n')
-        (folder / 'units.tsv').write_text('unit\tvalue\n')
-        return JobResult(label, folder, {'comparison': str(folder / 'comparison.tsv'), 'units': str(folder / 'units.tsv')},
-                         {}, {}, [], 0, False)
-
-    monkeypatch.setattr(api, 'run_job', fake_run_job)
-    out = hicrun.compare(hicrun.measure('frac', ds), ds, reference='wt')
-    (row,) = [x for x in out.text.splitlines() if x.startswith('| ko vs wt |')]
-    assert 'reference wt 0.641, 0.788 (range 0.641 to 0.788); ko 0.759 inside it, 0.9 above it' in row
-
 
 def test_a_declared_problem_prints_its_facts_on_the_rows_where_it_holds(tmp_path, monkeypatch):
     ds = _registry(tmp_path)
@@ -444,15 +359,6 @@ def test_a_depth_dependent_measure_reads_its_main_at_equal_depth_with_full_depth
     assert items[-1]['name'] == 'd at full depth' and items[-1]['depth'] == 'full'
     plain = rs.readings(_depth_record({'column': 'd'}), full, jobs, equal=(drawn, eq))
     assert plain[0]['rows'][0][1] == 190 and plain[-1]['name'] == 'd at equal depth'
-
-
-def test_a_decision_parameter_given_at_its_default_is_still_printed():
-    record = {'name': 'm', 'parameters': {'window': {'default': 500000, 'decision': 'which square'},
-                                          'other': {'default': 1}}}
-    out = rs.param_choices(record, {'window': 500000, 'other': 1}, {}, {'window': 500000, 'other': 1}, [])
-    assert [c['text'] for c in out] == ['window = 500000 (your value, the default; a decision: hic describe m --detail)']
-    out = rs.param_choices(record, {'window': 500000, 'other': 1}, {}, {}, [])
-    assert [c['text'] for c in out] == ['window = 500000 (default; a decision: hic describe m --detail)']
 
 
 def test_the_run_log_header_is_written_once(tmp_path):

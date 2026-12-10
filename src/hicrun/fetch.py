@@ -658,9 +658,9 @@ def download(url, dest, sha256=None, progress=True, *, size=None, md5=None, over
 
 
 # Copies of public upstream files on the project portal, tried first because the upstream servers are slow at times (the
-# demo's maps from OSF, the mm10 genome from UCSC: 4 minutes apart between two clean-home runs, 12-08). The bytes are
-# the upstream's, checked by the md5 given here; an unreachable or wrong copy falls back to the upstream URL, and records
-# (registrations, reference.yaml) keep naming the upstream.
+# example maps from OSF, the mm10 genome from UCSC: 4 minutes apart between two clean-home runs, 12-08). The bytes are
+# the upstream's, checked by the md5 given here; an unreachable or wrong copy falls back to the upstream URL. A copy's
+# own URL, given as it is (the example maps of docs/your-data.md), falls back the same way.
 PORTAL_DATA = 'https://hicagent.japaneast.cloudapp.azure.com/data'
 UCSC = 'https://hgdownload.soe.ucsc.edu/goldenPath'
 MIRRORS = {   # upstream url: (copy on the portal, md5)
@@ -675,14 +675,16 @@ MIRRORS = {   # upstream url: (copy on the portal, md5)
 
 def download_mirrored(url, dest, progress=True, *, md5=None, **kwargs):
     """download(url, dest, ...) from its copy on the portal (MIRRORS) when there is one, else, or when the copy fails,
-    from url itself. A copy is checked by md5 (the caller's, or the one MIRRORS pins)."""
-    copy, pinned = MIRRORS.get(url, (None, None))
+    from the upstream. A copy is checked by md5 (the caller's, or the one MIRRORS pins); `url` may be the upstream or
+    the copy itself."""
+    upstream = next((up for up, (copy, _) in MIRRORS.items() if copy == url), url)
+    copy, pinned = MIRRORS.get(upstream, (None, None))
     if copy and (md5 or pinned):
         try:
             return download(copy, dest, progress=progress, md5=md5 or pinned, **kwargs)
         except (FetchError, OSError) as exc:
-            _say(f'{copy} failed ({exc}); downloading from {url} instead', progress)
-    return download(url, dest, progress=progress, md5=md5, **kwargs)
+            _say(f'{copy} failed ({exc}); downloading from {upstream} instead', progress)
+    return download(upstream, dest, progress=progress, md5=md5 or (pinned if upstream != url else None), **kwargs)
 
 
 def read_mirrored(url):

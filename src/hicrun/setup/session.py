@@ -138,10 +138,13 @@ def answer(text, out=print):
     _calls(work, record)
     record.update(status='done', ended=asked.now())
     asked.write_session(folder, record)
-    session_folder.finish(work, record['id'])
+    # the session's report (its figures drawn from the calls' tables) is made here, as hic ask and hic serve make it
+    # when their session ends: the session page shows it and hic report --public copies it to send
+    record = session_folder.finish(work, record['id'], report=True, out=out)
     _point(work, record['id'], False)
     out(f'hic session {record["id"]}: answer recorded ({calls.session_count(work, record["id"])} in this session). '
-        f'See it: hic ui; export it: hic export {record["id"]} <folder>')
+        f'See it with its figures: hic ui; a copy to send without paths: hic report {record["id"]} --public; export '
+        f'it: hic export {record["id"]} <folder>')
     return record
 
 

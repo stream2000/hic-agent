@@ -301,11 +301,12 @@ def describe(*names, detail=False):
 
 
 def _describe(name, seen=None):
-    """The page in the order a call is composed: what it does, the parameters the question sets, the decisions, the
-    readings, what to read first (cautions, method notes, limits), the call (inputs, depth), the other parameters, the
-    output tables, the sources, the cost and where the definition is. Each thing is said once, and what the first part
-    gives (what it answers and what not) is left to it; a query's steps are here in full, the first part names their
-    measures."""
+    """The page in the order a call is composed: what it does, one line naming every parameter with its default, the
+    parameters (those the question sets, the decisions, the others: what is computed and at which resolution, all
+    before the long blocks), the readings, what to read first (cautions, method notes, limits), the call (inputs,
+    depth), the output tables, the sources, the cost and where the definition is. Each thing is said once, and what
+    the first part gives (what it answers and what not) is left to it; a query's steps are here in full, the first
+    part names their measures."""
     kind, r = catalog.get(name)
     if kind == 'method':
         return _describe_method(name, r)
@@ -325,11 +326,19 @@ def _describe(name, seen=None):
     decided = [k for k, v in spec.items() if isinstance(v, dict) and (v.get('decision') or v.get('auto'))
                and k not in question]
     rest = [k for k in spec if k not in question and k not in decided]
+    if spec:
+        default = lambda k: param_entry(k, spec[k] if isinstance(spec[k], dict) else {'default': spec[k]}).get('default')
+        parts = (('for your question', question), ('decisions', decided), ('others' if question or decided else 'all', rest))
+        lines += [_para('Parameters (each below; unknown names are refused): ' + '; '.join(
+            f'{what}: ' + ', '.join(f'{k}={default(k)!r}' for k in keys) for what, keys in parts if keys)), '']
     if question:
         lines += ['Set for your question (each with its options):', *_param_lines(spec, question, seen, name), '']
     if decided:
         lines += [f'Decisions in this {kind} (each call lists their values under Choices):',
                   *_param_lines(spec, decided, seen, name), '']
+    if rest:
+        lines += [('Other parameters' if question or decided else 'Parameters')
+                  + ' (default unless you set one):', *_param_lines(spec, rest, seen, name), '']
     if r.get('readings'):
         lines += [*reading_lines(r), '']
     elif r.get('readings_by_section'):
@@ -375,9 +384,6 @@ def _describe(name, seen=None):
                                else '')), '']
         if r.get('p_counts'):
             lines += [_para('p and q count: ' + '; '.join(f'{k} = {v}' for k, v in r['p_counts'].items())), '']
-    if rest:
-        lines += [('Other parameters' if question or decided else 'Parameters')
-                  + ' (default unless you set one; unknown names are refused):', *_param_lines(spec, rest, seen, name), '']
     if kind == 'measure' and r.get('outputs'):
         lines += ['Output tables (file) and their columns:', *output_lines(r), '']
     if r.get('sources'):

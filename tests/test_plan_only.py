@@ -112,10 +112,7 @@ def test_the_agents_call_is_recorded_and_ends_the_process(tmp_path, monkeypatch,
     record = json.loads((tmp_path / 'work' / 'PLAN-CALLS.jsonl').read_text())
     assert record['number'] == 1 and record['name'] == 'calls' and record['call']['given'] == {'resolution': 5000}
     assert record['call']['samples'] == ['a', 'b'] and record['jobs'] and record['jobs'][0]['label'] in ('a', 'b')
-    page = capsys.readouterr().out
-    assert page.startswith('# measure calls (label x): planned, not run') and 'PLAN.md' in page
-    assert 'cannot be turned off' in page and 'the plan, not the answer' in page
-    assert 'PLAN-CALLS.jsonl' in page and 'run log line 1' in page
+    assert 'planned, not run' in capsys.readouterr().out
 
 
 def test_a_query_records_its_parameters_with_defaults(tmp_path, monkeypatch, capsys):

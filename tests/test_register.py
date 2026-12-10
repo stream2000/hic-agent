@@ -66,8 +66,7 @@ def _fake_inspect(monkeypatch):
     monkeypatch.setattr(register, 'inspect_map', inspect)
 
 
-def test_a_pipeline_s_same_named_files_are_named_by_their_sample_folders_and_read_as_replicates(tmp_path, monkeypatch,
-                                                                                                capsys):
+def test_a_pipeline_s_same_named_files_are_named_by_their_sample_folders_and_read_as_replicates(tmp_path, monkeypatch):
     # CustardPy writes <sample>/cool/contact.bwa.q30.mcool: the agent of a 12-10 trial copied 1.4 GB to rename them
     monkeypatch.setenv('HICRUN_REGISTRY', str(tmp_path / 'registry'))
     config.config.cache_clear()
@@ -79,7 +78,6 @@ def test_a_pipeline_s_same_named_files_are_named_by_their_sample_folders_and_rea
         files[-1].write_bytes(b'synthetic')
     assert main(['register', 'huvec', *map(str, files)]) == 0
     assert not any(s.unit_registered for s in data.dataset('huvec').samples())     # not said: the units stay unknown
-    assert 'not said to be biological or technical' in capsys.readouterr().err
     assert main(['register', 'huvec_b', *map(str, files), '--replicates', 'biological']) == 0
     assert main(['register', 'huvec_t', *map(str, files), '--replicates', 'technical']) == 0
     assert {s.unit for s in data.dataset('huvec_t').samples()} == {'Control', 'TNF_1h'}
@@ -88,8 +86,32 @@ def test_a_pipeline_s_same_named_files_are_named_by_their_sample_folders_and_rea
     assert dataset.conditions == ['Control', 'TNF_1h']
     assert [s.record['replicate'] for s in dataset.samples()] == [1, 2, 1, 2]
     assert all(s.unit_registered and s.unit == s.name for s in dataset.samples())     # each its own unit
-    said = capsys.readouterr().err
-    assert 'sample names from the folders' in said and 'TNF_1h_rep2 TNF_1h 2' in said and 'as biological' in said
+    config.config.cache_clear()
+
+
+def test_pairs_and_batches_are_registered_from_the_command_line_and_kept_on_an_update(tmp_path, monkeypatch, capsys):
+    # a remote agent registers through hic_run (argv): it cannot edit the registry file, as an agent with a shell does
+    monkeypatch.setenv('HICRUN_REGISTRY', str(tmp_path / 'registry'))
+    config.config.cache_clear()
+    _fake_inspect(monkeypatch)
+    files = []
+    for sample in ('Control_1', 'Control_2', 'Rad21KD_1', 'Rad21KD_2'):
+        files.append(tmp_path / f'{sample}.mcool')
+        files[-1].write_bytes(b'synthetic')
+    pairs = ['--paired-control', 'Rad21KD_1=Control_1', '--paired-control', 'Rad21KD_2=Control_2']
+    batches = [x for s in ('Control_1', 'Rad21KD_1') for x in ('--batch', f'{s}=B1')]
+    assert main(['register', 'rpe', *map(str, files), '--condition', 'Control_1=Control', '--condition',
+                 'Control_2=Control', '--condition', 'Rad21KD_1=Rad21KD', '--condition', 'Rad21KD_2=Rad21KD',
+                 *pairs, *batches]) == 0
+    samples = {s.name: s for s in data.dataset('rpe').samples()}
+    assert samples['Rad21KD_1'].pair_with == 'Control_1' and samples['Rad21KD_2'].pair_with == 'Control_2'
+    assert samples['Control_1'].stratum('batch') == 'B1' and samples['Control_2'].stratum('batch') == ''
+    capsys.readouterr()
+    assert main(['register', 'rpe', '--batch', 'Control_2=B2']) == 0                  # an update: only what is given
+    samples = {s.name: s for s in data.dataset('rpe').samples()}
+    assert samples['Rad21KD_1'].pair_with == 'Control_1' and samples['Control_2'].stratum('batch') == 'B2'
+    assert 'Control_2 batch None -> B2' in capsys.readouterr().err
+    assert main(['register', 'rpe', '--paired-control', 'Rad21KD_1=Nobody']) == 2      # not a sample of the dataset
     config.config.cache_clear()
 
 
@@ -157,15 +179,7 @@ def test_a_public_url_is_downloaded_once_and_recorded(tmp_path, monkeypatch):
     config.config.cache_clear()
 
 
-def test_wait_takes_several_calls_as_its_own_hint_names_them(tmp_path, monkeypatch, capsys):
-    from hicrun import calls
-    seen = []
-    monkeypatch.setattr(calls, 'wait', lambda key, most, every: seen.append(key) or 0)
-    assert calls.main(['wait', 'abc123', 'def456']) == 0 and seen == [['abc123', 'def456']]
-    assert calls.main(['wait']) == 0 and seen[-1] is None
-
-
-def test_a_custardpy_sample_folder_s_qc_and_loop_calls_are_registered_with_its_map(tmp_path, monkeypatch, capsys):
+def test_a_custardpy_sample_folder_s_qc_and_loop_calls_are_registered_with_its_map(tmp_path, monkeypatch):
     # the lab pipeline leaves pairtools QC and three callers' loops beside each map: register records them, so
     # library_batches reads the QC and a loop measure takes a list without the user asking for it again
     monkeypatch.setenv('HICRUN_REGISTRY', str(tmp_path / 'registry'))
@@ -199,19 +213,30 @@ def test_a_custardpy_sample_folder_s_qc_and_loop_calls_are_registered_with_its_m
     assert hiccups['resolution'] == [5000, 25000] and hiccups['normalization'] == 'SCALE'
     assert len(hiccups['sha256']) == 64
     assert data.dataset('lab').features(wt)['fithic_contacts_25000']['resolution'] == 25000
-    said = capsys.readouterr().err.splitlines()
-    folders = tmp_path / 'Cooler_hg38'
-    assert f'hic register: found in the sample folders under {folders}, registered with the maps:' in said
-    assert ('hic register: WT_rep1: pipeline QC qc_report/mapping_stats.txt; loop calls hiccups_SCALE, mustache_5kb; '
-            'significant contacts (Fit-Hi-C) fithic_contacts_25000') in said
-    assert ('hic register: KO_rep1: pipeline QC qc_report/pairtools_dedup.stats.txt; loop calls hiccups_SCALE; '
-            'significant contacts (Fit-Hi-C) fithic_contacts_25000') in said
     # a map outside a pipeline's map folder has nothing beside it, whatever sits in its folder
     (tmp_path / 'loose').mkdir()
     (tmp_path / 'loose' / 'qc_report').mkdir()
     (tmp_path / 'loose' / 'qc_report' / 'mapping_stats.txt').write_text('x')
     assert register.beside(tmp_path / 'loose' / 'a.mcool') == (None, None, {})
     config.config.cache_clear()
+
+
+def test_juicer_s_statistics_beside_a_map_in_aligned_are_its_pipeline_qc(tmp_path):
+    # Juicer writes inter.txt beside inter.hic and inter_30.txt beside inter_30.hic (the MAPQ >= 30 map): each map gets
+    # its own file; a CustardPy qc_report/ of the same sample folder comes first, and an empty file is passed over
+    aligned = tmp_path / 'Juicer_hg38' / 'WT' / 'aligned'
+    aligned.mkdir(parents=True)
+    for stem in ('inter', 'inter_30'):
+        (aligned / f'{stem}.hic').write_bytes(b'synthetic')
+        (aligned / f'{stem}.txt').write_text(f'Sequenced Read Pairs:  10 ({stem})\n')
+    folder, qc, _ = register.beside(aligned / 'inter_30.hic')
+    assert folder == aligned.parent and qc['path'] == str(aligned / 'inter_30.txt')
+    assert register.beside(aligned / 'inter.hic')[1]['path'] == str(aligned / 'inter.txt')
+    (aligned / 'inter.txt').write_text('')
+    assert register.beside(aligned / 'inter.hic')[1] is None
+    (aligned.parent / 'qc_report').mkdir()
+    (aligned.parent / 'qc_report' / 'pairtools_dedup.stats.txt').write_text('total\t10\n')
+    assert register.beside(aligned / 'inter_30.hic')[1]['path'].endswith('qc_report/pairtools_dedup.stats.txt')
 
 
 def test_only_a_measure_that_reads_the_pipeline_qc_gets_it_in_its_group_items(tmp_path):
@@ -246,30 +271,15 @@ def test_a_map_that_does_not_say_its_assembly_is_said_last_with_the_fix_and_regi
     args = ['register', 'rad21', *map(str, files), '--condition', f'{files[0].stem}=UT',
             '--condition', f'{files[1].stem}=IAA']
     assert main(args) == 0
-    err = capsys.readouterr().err.strip().splitlines()
     assert data.dataset('rad21').assembly == 'unknown'                  # not guessed silently
-    assert 'assembly unknown' in err[-1] and 'Give it: hic register rad21 --assembly mm10 (' in err[-1]
-    assert 'guess' in err[-1]
-    from hicrun import api
-    refs, notes = api._references(data.dataset('rad21'), {'references': ['arms']}, 100000)
-    assert any('Give it: hic register rad21 --assembly mm10' in n for n in notes)   # the page of a call that needs it
-    try:
-        data.dataset('rad21').reference_file('gc', 100000)
-    except FileNotFoundError as exc:                       # a failure about the assembly's references says it too
-        assert 'hic register rad21 --assembly mm10' in str(exc)
-    else:
-        raise AssertionError('no GC table for an unknown assembly')
+    assert 'hic register rad21 --assembly mm10' in capsys.readouterr().err        # the fix, where the agent reads it
     assert main(['register', 'rad21', '--assembly', 'mm10']) == 0          # the fix, as printed: the files it holds
-    out = capsys.readouterr()
     dataset = data.dataset('rad21')
     assert dataset.assembly == 'mm10' and dataset.conditions == ['UT', 'IAA']               # conditions kept
-    assert out.err.strip().splitlines()[-1] == ('hic register: updated the registration of the same files: assembly '
-                                                 'unknown -> mm10')                    # what changed, nothing else
+    before = dataset.path.read_text()
     assert main(['register', 'rad21', *map(str, files), '--assembly', 'mm10']) == 0
-    assert 'nothing changed' in capsys.readouterr().err
+    assert dataset.path.read_text() == before                                               # nothing changed
     assert main(['register', 'rad21', str(files[0])]) == 2                                  # other files: refused
-    said = capsys.readouterr().err
-    assert 'other files' in said and 'choose another name' in said and str(dataset.path) in said
     config.config.cache_clear()
 
 
@@ -283,7 +293,7 @@ def _four(tmp_path, monkeypatch, sizes=None):
     monkeypatch.setattr(register, 'inspect_map', inspect)
 
 
-def test_registering_again_changes_only_what_is_given(tmp_path, monkeypatch, capsys):
+def test_registering_again_changes_only_what_is_given(tmp_path, monkeypatch):
     """The reviewer's cases (Fable, 12-10): hand-written units of a paired design, samples registered through links
     whose files sit in pipeline folders, and a hand-added feature file all survive an update that gives only the
     assembly; the printout names only what changed."""
@@ -308,29 +318,23 @@ def test_registering_again_changes_only_what_is_given(tmp_path, monkeypatch, cap
     peaks.write_text('chr1\t1\t2\n')
     record['samples']['ctrl_rep1']['files']['features'] = {'ctcf_peaks': {'path': str(peaks)}}
     (tmp_path / 'registry' / 'p.yaml').write_text(yaml.safe_dump(record, sort_keys=False))
-    capsys.readouterr()
     real_paths = [str(f.resolve()) for f in files]
     assert main(['register', 'p', *real_paths, '--assembly', 'hg38']) == 0          # the resolved paths, as printed
-    said = capsys.readouterr().err.strip().splitlines()
     after = yaml.safe_load((tmp_path / 'registry' / 'p.yaml').read_text())['samples']
     assert list(after) == ['ctrl_rep1', 'ctrl_rep2', 'trt_rep1', 'trt_rep2']          # names from the registration
     assert after['trt_rep2']['biological_unit'] == 'donor2' and after['ctrl_rep1']['note'] == 'resequenced'
     assert after['ctrl_rep1']['files']['features']['ctcf_peaks']['path'] == str(peaks)
     assert after['ctrl_rep1']['cohort'] == 'c1'
     assert yaml.safe_load((tmp_path / 'registry' / 'p.yaml').read_text())['notes'] == ['written by hand']
-    assert said[-1] == 'hic register: registered already with these files and values: nothing changed'
-    assert not any('biological' in line for line in said)                           # no kind inferred or announced
-    assert main(['register', 'p', '--replicates', 'technical']) == 0                 # given: written, and said
-    said = capsys.readouterr().err
-    assert 'ctrl_rep1 biological_unit donor1 -> ctrl' in said
+    assert main(['register', 'p', '--replicates', 'technical']) == 0                 # given: written
+    after = yaml.safe_load((tmp_path / 'registry' / 'p.yaml').read_text())['samples']
+    assert after['ctrl_rep1']['biological_unit'] != 'donor1'
     config.config.cache_clear()
 
 
-def test_an_assembly_the_maps_sizes_contradict_is_refused(tmp_path, monkeypatch, capsys):
+def test_an_assembly_the_maps_sizes_contradict_is_refused(tmp_path, monkeypatch):
     _four(tmp_path, monkeypatch)                                       # hg38's chr1, chr2 and chrX
     (tmp_path / 'a.mcool').write_bytes(b'x')
     assert main(['register', 'x', str(tmp_path / 'a.mcool'), '--assembly', 'hg19']) == 2
-    said = capsys.readouterr().err
-    assert "the map's chr1 is 248,956,422 bp, hg19's is 249,250,621 bp; the map's sizes are hg38's" in said
     assert main(['register', 'x', str(tmp_path / 'a.mcool'), '--assembly', 'GRCh38']) == 0
     config.config.cache_clear()

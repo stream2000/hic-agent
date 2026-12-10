@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from hicrun import catalog, config, ledger, run
+from hicrun import catalog, config, run
 
 
 @pytest.fixture

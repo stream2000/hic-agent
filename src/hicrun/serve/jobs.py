@@ -111,9 +111,9 @@ def validate(question, data_items, profile_name, model=None, own_code=None):
     registered = data.datasets()
     for item in items:
         label, sep, file = item.partition('=')
-        if item not in registered and not Path(file if sep else item).expanduser().is_file():
+        if item not in registered and not Path(file if sep else item).expanduser().exists():
             raise ValueError(f'{item!r} is not a registered dataset ({", ".join(registered) or "none"}) and not a '
-                             'file on this server')
+                             'file or folder on this server')
     for item in items:
         if item in registered and (gone := _unreadable_maps(item)):
             raise ValueError(f'{item}: the registered map {gone} is not on this server (is its disk mounted, is the registry '
