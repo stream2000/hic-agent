@@ -237,12 +237,17 @@ def check_agents():
         skill = skills.get(a['name'], 'missing')
         login = a['logged_in'] or 'not logged in'
         text = f'{a["version"] or a["path"]}; {login}; skill {skill}'
-        if skill != 'installed':
-            fix = 'hic setup agents' if skill in ('missing', 'outdated') else \
-                f'{agents.link_path(a["name"])} is not hic\'s: move it away, then hic setup agents'
-            rows.append(('warn', a['name'], text, fix))
-        elif not a['logged_in']:
-            rows.append(('warn', a['name'], text, a['login_command']))
+        skill_fix = '' if skill == 'installed' else 'hic setup agents' if skill in ('missing', 'outdated') else \
+            f'{agents.link_path(a["name"])} is not hic\'s: move it away, then hic setup agents'
+        if not a['logged_in']:            # the agent says so itself (agents.detect asks it): its run cannot start
+            from hicrun.setup import start
+            blocker = start.logged_out(a['name']) if a['name'] in ('claude', 'codex') else None
+            also = f', and {skill_fix}' if skill_fix else ''
+            fix = f'{blocker.fix}{also}; then {start.THEN_DOCTOR}' if blocker else a['login_command'] + also
+            rows.append(('warn', a['name'], f'{a["version"] or a["path"]}; not logged in (its login has expired, or '
+                         f'was never made); skill {skill}', fix))
+        elif skill_fix:
+            rows.append(('warn', a['name'], text, skill_fix))
         else:
             rows.append(('ok', a['name'], text, ''))
     return rows
@@ -279,16 +284,27 @@ def check_disk():
 
 
 def check_own_code():
-    """How headless Claude Code and Codex (hic ask, hic serve) run code of their own here: hicrun.setup.ask.decide, the
-    rule each run follows."""
-    from hicrun.setup import ask
+    """How headless Claude Code and Codex (hic ask, hic serve) run code of their own here (hicrun.setup.ask.decide, the
+    rule each run follows), each started once as a run would start it (hicrun.setup.start.check: `--version`, in the
+    Apptainer sandbox when the run uses one). Rows: the agents that start, then one warn row a blocker with its fix (a
+    login is said on the agent's own line)."""
+    from hicrun.setup import agents, ask, start
     eng = engine_info().get('name')
-    said = {}
+    installed = {a['name'] for a in agents.detect()}
+    said, rows = {}, []
     for agent, label in (('claude', 'Claude Code'), ('codex', 'Codex')):
-        access = ask.decide(agent, eng)
-        note = f'refused: {access.refusal.removeprefix("hic ask: ")}' if access.refusal else access.note
-        said.setdefault(note, []).append(label)
-    return ('ok', 'Own code', '; '.join(f'headless {" and ".join(who)}: {note}' for note, who in said.items()), '')
+        access = ask.decide(agent, eng, cli=True)
+        found = [b for b in start.check(agent, max_age=600, cli=True) if b.kind not in ('login', 'installed')] \
+            if agent in installed else [b for b in [access.blocker] if b]
+        if found:
+            rows += [('warn', 'Own code', f'headless {label}: {b.reason}', f'{b.fix}; then {start.THEN_DOCTOR}')
+                     for b in found]
+        else:
+            said.setdefault(access.note + ('' if agent in installed else ' (not installed)'), []).append(label)
+    if said:
+        rows.insert(0, ('ok', 'Own code', '; '.join(f'headless {" and ".join(who)}: {note}'
+                                                    for note, who in said.items()), ''))
+    return rows
 
 
 def checks(disk=False):
@@ -301,7 +317,7 @@ def checks(disk=False):
     if disk:
         rows += check_disk()
     rows.append(('ok', 'CPU budget', config.cores_text(), ''))
-    rows.append(check_own_code())
+    rows += check_own_code()
     from hicrun import settings
     rows.append(settings.doctor_row())
     return [r for r in rows + check_agents() if r]
@@ -386,7 +402,12 @@ def main(argv=None):
     if blocking:
         print(f'\n{len(blocking)} blocking: {", ".join(blocking)}')
         return 1
-    print('\nReady: nothing blocks a run.')
+    from hicrun.setup import agents
+    act = list(dict.fromkeys(r[1] for r in rows if r[0] == 'warn' and (r[1] in agents.AGENTS or r[1] == 'Own code')))
+    if act:          # the library runs; an agent's run (hic ask, hic serve) waits for these
+        print(f'\nReady for analyses. Before an agent runs here (hic ask, hic serve), act on: {", ".join(act)} (above).')
+    else:
+        print('\nReady: nothing blocks a run.')
     if not args.missing:          # the installer runs --missing, then prints the next steps itself (--next)
         registered = not any(r[1] == 'Registry' and r[3] for r in rows)
         print('Next:\n' + '\n'.join(f'    {line}' for line in start_lines(registered)))

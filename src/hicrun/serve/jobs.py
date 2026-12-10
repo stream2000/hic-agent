@@ -120,18 +120,32 @@ def validate(question, data_items, profile_name, model=None, own_code=None):
                              'path right?), so every analysis of it would fail')
     profile = as_chosen(profiles.get(profile_name), model, own_code)
     found = {a['name']: a for a in agent_setup.detect()}
-    agent = found.get(profile['harness'])
-    if agent is None:
+    if profile['harness'] not in found:
         raise ValueError(f'{profile["name"]}: {profile["harness"]} is not on PATH of this server')
-    if not agent['logged_in'] and not profile['env']:
-        raise ValueError(f'{profile["name"]}: {profile["harness"]} is not logged in on this server '
-                         f'({agent["login_command"]})')
     access = ask_setup.decide(profile['harness'], ask_setup.engine_name(), profile)
-    if access.refusal:
-        raise ValueError(access.refusal)
-    if own_code and access.mode != own_code:          # asked for a sandbox that does not start here
+    if own_code and not access.blocker and access.mode != own_code:      # asked for a sandbox that does not start here
         raise ValueError(f'own_code {own_code} cannot run here: {access.note}')
+    found = blockers(profile)
+    if found:
+        raise Refused(found)
     return profile, items
+
+
+class Refused(ValueError):
+    """A submission whose profile cannot start here: its blockers (hicrun.setup.start), said with `then`."""
+
+    def __init__(self, found, then=None):
+        from hicrun.setup import start
+        super().__init__(' '.join(b.say(then or start.THEN_SUBMIT) for b in found))
+        self.blockers = found
+
+
+def blockers(profile, max_age=300):
+    """What keeps `profile` from starting here ([] when it starts): hicrun.setup.start.check, kept for some minutes."""
+    from hicrun.setup import start
+    if profile['harness'] not in ('claude', 'codex'):
+        return []
+    return start.check(profile['harness'], profile, max_age=max_age)
 
 
 def parse_parameters(text):
@@ -202,11 +216,14 @@ def run_queued(sid):
         return ask_setup.ask(spec['question'], profile['harness'], spec['data'], profile['model'] or None,
                              session=sid, profile=profile, via=spec.get('via', 'web'))
     except SystemExit as exc:
-        return _fail(folder, record, str(exc))
+        return _fail(folder, record, str(exc), getattr(exc, 'blockers', None))
 
 
-def _fail(folder, record, message):
+def _fail(folder, record, message, blockers=None):
     record.update(status='failed', ended=now(), error=message)
+    if blockers:            # it could not start: what the person does (hicrun.setup.start), shown as Needs action
+        from hicrun.setup import start
+        record['needs_action'] = start.records(blockers)
     ask_setup.write_session(folder, record)
     return record
 

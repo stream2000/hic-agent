@@ -500,7 +500,7 @@ class Pages:
     def session_head(self, session, calls, tab):
         going = session.get('status') in ('queued', 'running')
         facts = session_folder.about(session)
-        state = str(session.get('status') or 'unknown')
+        state = 'needs action' if session.get('needs_action') else str(session.get('status') or 'unknown')
         total, problems, failed = _counts(calls)
         summary = []
         if going:
@@ -533,7 +533,11 @@ class Pages:
         if self.submit and not going:
             actions.append(('Download', f'export-{quote(session["id"])}.zip'))
         notes = []
-        if session.get('error'):
+        if session.get('needs_action'):      # it could not start: what the person does (hicrun.setup.start)
+            from hicrun.setup import start
+            then = start.THEN_RUN_AGAIN if self.submit else start.THEN_ASK
+            notes += [f'<p class="warn">{escape(start.said([entry], then))}</p>' for entry in session['needs_action']]
+        elif session.get('error'):
             notes.append(f'<p class="fail">{escape(str(session["error"]))}</p>')
         if ambiguous := session.get('ambiguous_calls'):
             notes.append(f'<p class="warn">Calls {", ".join(map(str, ambiguous))} have ambiguous attribution in '

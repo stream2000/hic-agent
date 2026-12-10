@@ -61,12 +61,38 @@ def submit_page(pages, notice='', form=None):
         found = profiles.load()
     except ValueError as exc:
         found, notice = [], notice or str(exc)
+    from hicrun.setup import start
+    blocked = {}
+    for p in found:          # a profile that cannot start here is shown, with why and the fix, and cannot be chosen
+        try:
+            blocked[p['name']] = jobs.blockers(p)
+        except ValueError:
+            blocked[p['name']] = []
+    usable = [p for p in found if not blocked[p['name']]]
     agents = ''.join(f'<option value="{escape(p["name"])}" data-model="{escape(p["model"])}"'
-                     + (' selected' if form.get('profile') == p['name'] else '')
-                     + f'>{escape(p["name"])}' + (f' — {escape(p["note"])}' if p['note'] else '') + '</option>'
+                     + (' disabled' if blocked[p['name']] else ' selected' if form.get('profile') == p['name'] else '')
+                     + f'>{escape(p["name"])}' + (' — unavailable' if blocked[p['name']] else
+                                                  f' — {escape(p["note"])}' if p['note'] else '') + '</option>'
                      for p in found)
-    models = ''.join(f'<option value="{escape(m)}">' for m in dict.fromkeys(p['model'] for p in found if p['model']))
+    unavailable = ''.join(f'<p class="warn">{"" if said.startswith(name) else escape(name) + ": "}{escape(said)}</p>'
+                          for name, why in blocked.items() if why
+                          for said in [" ".join(b.say(start.THEN_RELOAD) for b in why)])
+    found = usable or found
     chosen = next((p for p in found if p['name'] == form.get('profile')), found[0] if found else None)
+    # the models each usable profile can use here, read from its agent and configuration (start.models): the profile's
+    # own first, then "other…" for a full id; the page shows the chosen profile's
+    asked = form.get('model') or ''
+    listed = {p['name']: start.models(p['harness'], p, max_age=300) for p in found if not blocked[p['name']]}
+    other = bool(asked) and chosen is not None and asked not in listed.get(chosen['name'], [])
+    models = ''.join(
+        f'<option value="" data-profile="{escape(p["name"])}"' + (' hidden' if p is not chosen else '')
+        + (' selected' if p is chosen and not asked else '') + '>'
+        + (f'{escape(p["model"])} (the profile\'s default)' if p['model'] else 'the agent\'s default') + '</option>'
+        + ''.join(f'<option value="{escape(m)}" data-profile="{escape(p["name"])}"' + (' hidden' if p is not chosen else '')
+                  + (' selected' if p is chosen and m == asked else '') + f'>{escape(m)}</option>'
+                  for m in listed.get(p['name'], []) if m != p['model'])
+        for p in found if p['name'] in listed)
+    models += f'<option value="other"{" selected" if other else ""}>other…</option>'
     # the own-code modes each profile can run here, with decide()'s sentence; the page shows the chosen profile's
     modes = ''.join(f'<option value="{m}" data-profile="{escape(p["name"])}"'
                     + (' selected' if form.get('own_code') == m and p is chosen else '')
@@ -92,9 +118,9 @@ def submit_page(pages, notice='', form=None):
 <label>Question<textarea name="question" required rows="5">{escape(form.get("question", ""))}</textarea></label>
 <label>Data<select name="data"><option value="">(none: the agent lists the registered datasets)</option>{options}</select></label>
 <label>Or files on this server<input name="files" placeholder="path/to/a.mcool or condition=path/to/b.mcool, separated by spaces" value="{escape(form.get("files", ""))}"></label>
-<label>Agent<select name="profile" id="profile">{agents}</select></label>
-<label>Model<input name="model" list="models" id="model" value="{escape(form.get("model", ""))}" placeholder="{escape((chosen or {}).get("model") or "the agent's default model")}"></label>
-<datalist id="models">{models}</datalist>{advanced}
+<label>Agent<select name="profile" id="profile">{agents}</select></label>{unavailable}
+<label>Model<select name="model" id="model">{models}</select></label>
+<label id="model-other-label"{"" if other else " hidden"}>Model id<input name="model_other" id="model-other" value="{escape(asked if other else "")}" placeholder="a full model id the agent accepts"></label>{advanced}
 <p class="meta">The data stay on this server whichever agent is chosen. The choices are recorded with the run.</p>
 <button type="submit" class="primary">Submit</button> <span class="meta">opens the run's page; it refreshes while the run goes on</span>
 </form>'''
@@ -186,7 +212,8 @@ class App:
         try:
             sid = jobs.submit(form.get('question', ''), items, form.get('profile') or None, via='web',
                               assets=form.get('assets') or None, parameters=form.get('parameters', ''),
-                              model=form.get('model') or None, own_code=form.get('own_code') or None)
+                              model=(form.get('model_other') if form.get('model') == 'other' else form.get('model'))
+                              or None, own_code=form.get('own_code') or None)
         except ValueError as exc:
             self._send(handler, 400, submit_page(self.pages(), str(exc), form))
             return True

@@ -61,22 +61,47 @@ def _env(*names):
     return 'API key in the environment' if any(os.environ.get(n) for n in names) else ''
 
 
-def _claude_login():
-    if (_claude_home() / '.credentials.json').is_file():
-        return 'logged in'
-    return _env('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN')
+def _said(argv):
+    """(exit code, output) of an agent's own status command, asked with a short timeout (no model request), or None
+    when it cannot be asked (an older CLI without it, a hang)."""
+    import subprocess
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.returncode, done.stdout + done.stderr
 
 
-def _codex_login():
-    if (_codex_home() / 'auth.json').is_file():
-        return 'logged in'
+def _claude_login(path='claude'):
+    """How Claude Code is logged in, as it says itself (`claude auth status`: an expired login is not logged in), or
+    ''. A key in the environment counts as it is."""
+    if key := _env('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+        return key
+    said = _said([path, 'auth', 'status'])
+    try:
+        status = json.loads(said[1]) if said else None
+    except ValueError:
+        status = None
+    if isinstance(status, dict) and 'loggedIn' in status:
+        return f'logged in ({status.get("authMethod") or "?"})' if status['loggedIn'] else ''
+    return 'logged in' if (_claude_home() / '.credentials.json').is_file() else ''    # a CLI without auth status
+
+
+def _codex_login(path='codex'):
+    """How Codex reaches its model, as it says itself (`codex login status`), or ''. A model provider of its own in
+    config.toml (a gateway) or a key in the environment counts as it is."""
     conf = _codex_home() / 'config.toml'
     if conf.is_file() and re.search(r'^\s*model_provider\s*=\s*"(?!openai")', conf.read_text(errors='replace'), re.M):
         return 'a model provider in config.toml'
-    return _env('OPENAI_API_KEY', 'CODEX_API_KEY')
+    if key := _env('OPENAI_API_KEY', 'CODEX_API_KEY'):
+        return key
+    said = _said([path, 'login', 'status'])
+    if said is None:
+        return 'logged in' if (_codex_home() / 'auth.json').is_file() else ''
+    return 'logged in' if said[0] == 0 else ''
 
 
-def _gemini_login():
+def _gemini_login(path=None):
     if (Path.home() / '.gemini' / 'oauth_creds.json').is_file():
         return 'logged in'
     return _env('GEMINI_API_KEY', 'GOOGLE_API_KEY')
@@ -84,7 +109,7 @@ def _gemini_login():
 
 # name: (command, config home, skills folder, login check, how to log in)
 AGENTS = {
-    'claude': ('claude', _claude_home, lambda: _claude_home() / 'skills', _claude_login, 'claude, then /login'),
+    'claude': ('claude', _claude_home, lambda: _claude_home() / 'skills', _claude_login, 'claude auth login'),
     'codex': ('codex', _codex_home, shared_skills, _codex_login, 'codex login'),
     'agy': ('agy', lambda: Path.home() / '.gemini', lambda: Path.home() / '.gemini/config/skills', _gemini_login,
             'agy, then sign in'),
@@ -102,7 +127,7 @@ def detect():
             continue
         version = run_text([path, '--version']).splitlines()
         found.append({'name': name, 'path': path, 'version': version[0] if version else '', 'home': str(cfg()),
-                      'logged_in': login(), 'login_command': login_cmd, 'skills': str(skills())})
+                      'logged_in': login(path), 'login_command': login_cmd, 'skills': str(skills())})
     return found
 
 

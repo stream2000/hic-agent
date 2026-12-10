@@ -18,12 +18,22 @@ def test_one_rule_for_both_harnesses_and_each_launched_as_the_evaluation_launche
         assert ask.decide(agent, 'apptainer').mode == 'sandbox'
         assert ask.decide(agent, 'docker').mode == 'off'                  # the jobs could not start inside
         assert ask.decide(agent, 'apptainer', {'own_code': 'host'}).mode == 'host'
-        assert ask.decide(agent, '').refusal.startswith('hic ask: no container engine')
+        assert ask.decide(agent, '').refusal.startswith('No container engine is usable on this machine')
     off = ask.decide('claude', 'apptainer', {'own_code': 'off'})
     assert off.mode == 'off' and '(own_code: off in the profile)' in off.note and off.prompt == ask.NO_OWN_CODE
     monkeypatch.setattr(sandbox, 'available', lambda: False)
     assert ask.decide('claude', 'apptainer').note.startswith(f'own code off ({ask.NO_SANDBOX})')
-    assert 'only in an Apptainer sandbox' in ask.decide('codex', 'apptainer').refusal       # never raised here
+    assert 'only in the Apptainer sandbox' in ask.decide('codex', 'apptainer').refusal      # never raised here
+    assert 'hic ask --agent claude' in ask.decide('codex', 'apptainer', cli=True).refusal
+    # Codex with own code off: the true reason, and the ways out, own_code: host offered with what it means
+    from hicrun.setup import doctor
+    monkeypatch.setattr(doctor, 'codex_sandbox_starts', lambda: False)         # no user namespaces (Ubuntu 24.04)
+    off = ask.decide('codex', 'apptainer', {'own_code': 'off'}).refusal
+    assert off.startswith('Codex cannot run its own sandbox on this machine (it needs user namespaces')
+    assert 'Choose own code in the sandbox (the default) or Claude Code' in off and 'no sandbox)' in off
+    monkeypatch.setattr(doctor, 'codex_sandbox_starts', lambda: True)
+    assert 'Apptainer, which runs every hic analysis, cannot start inside it' in \
+        ask.decide('codex', 'apptainer', {'own_code': 'off'}).refusal
     argv = ask.agent_command('claude', '/opt/agent/claude', Path('/s'), Path('/w'), 'm', 'sandbox')
     assert '--dangerously-skip-permissions' in argv and argv[-2:] == ['--model', 'm']
     assert '--allowedTools' in ask.agent_command('claude', 'claude', Path('/s'), Path('/w'), None, 'off')

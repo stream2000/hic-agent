@@ -113,6 +113,14 @@ a colleague.
 
 ### For people who use the engine
 
+- **An agent that cannot start says what to do.** "Logged in" is what Claude Code (`claude auth status`) and Codex
+  (`codex login status`) say themselves, not that a login file exists. `hic doctor`'s Own code starts each headless
+  agent once as a run would (`--version`, in the Apptainer sandbox) and names the step that fails. A Codex installed
+  with npm runs in the sandbox (the native program its `codex.js` runs is bound, not the script). `hic serve` refuses a
+  profile that cannot start at submit, on the page and over MCP; the Submit page shows it as unavailable; a job that
+  could not start shows Needs action. Each says the reason and one fix: who acts, the command, then what happens.
+  Codex with own code off on a machine without user namespaces says so (not "no sandbox"). The Submit page and
+  `hic_profiles` list the models each agent can use here, read from the agent and its configuration.
 - **`hic demo` is removed**: `hic register` takes the example maps' public URLs and the agent answers the question;
   say the sentence in `docs/your-data.md` ("Example data") to your agent instead.
 - **The person talks, the agent types.** `hic` with no arguments, the installer's last screen, the README, the install

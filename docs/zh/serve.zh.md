@@ -1,10 +1,10 @@
 ---
 title: "从笔记本上用，或当服务运行"
 status: current
-source: "docs/serve.md (git blob 9659df7644ae)"
+source: "docs/serve.md (git blob 03792d40dc7c)"
 ---
 
-> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob 9659df7644ae，2026-12-10 翻译）。原文改了，这里在同一个提交里跟着改。
+> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob 03792d40dc7c，2026-12-10 翻译）。原文改了，这里在同一个提交里跟着改。
 
 # 从笔记本上用，或当服务运行
 
@@ -102,7 +102,7 @@ agent 在服务器上以运行 `hic serve` 的那个用户登录。`hic_profiles
 
 做完整的分析用这种方式：无头 agent 像评测里那样在服务器上工作，用 hic，也在沙箱里跑自己的代码（画图、做表），它的对话也有记录。
 
-**模型和自己的代码。** 提交页上 Agent 旁边有一个 Model 栏：留空就用 profile 的模型，也可以填 agent 的登录或网关能用的任何模型（`hic_submit model=`）。hic 不维护模型名单：agent 不认的模型名会让作业马上失败，agent 自己的报错显示在页面上和 `hic_job` 里。Advanced 里的 Own code 只列出这台机器上能运行的方式（`hic_submit own_code=`；留空就用 profile 的设置）；每种方式是什么意思、谁能选，见[无头 agent 自己的代码](#the-headless-agents-own-code)。作业实际用的 agent、模型和自己代码的运行方式都会记录下来，显示在它页面的摘要卡和卡下那一行里，Run again 从它们开始填。通过工具工作的 agent 除非你要求，不会填这两项。
+**模型和自己的代码。** 提交页上 Agent 旁边有一个 Model 列表：所选 profile 的 agent 在这里能用的模型，profile 的默认模型排第一，另有 other… 可以填任何完整的模型 id（`hic_submit model=`；`hic_profiles` 列出同样的模型）。hic 不维护模型名单：这些名字从 agent 和它的配置里读（profile 自己的网关，它响应 `/v1/models` 时；Codex 的模型目录，`codex debug models`；Claude Code 的 `--help` 里写的别名）。agent 不认的模型名会让作业马上失败，agent 自己的报错显示在页面上和 `hic_job` 里。agent 在这里起不来的 profile（没有登录、沙箱起不来）显示为不可用，并写出原因和解决办法，`hic_submit` 也同样拒绝；没能开始的作业显示 Needs action 和解决办法，做完后按 Run again。Advanced 里的 Own code 只列出这台机器上能运行的方式（`hic_submit own_code=`；留空就用 profile 的设置）；每种方式是什么意思、谁能选，见[无头 agent 自己的代码](#the-headless-agents-own-code)。作业实际用的 agent、模型和自己代码的运行方式都会记录下来，显示在它页面的摘要卡和卡下那一行里，Run again 从它们开始填。通过工具工作的 agent 除非你要求，不会填这两项。
 
 ///
 

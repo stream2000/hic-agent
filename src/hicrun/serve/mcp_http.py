@@ -123,7 +123,10 @@ def job_text(sid, wait=0, start=0):
         lines.append('Not finished: call hic_job again with wait=50.')
         return '\n'.join(lines)
     _SAID.pop(sid, None)
-    if record.get('error'):
+    if record.get('needs_action'):          # it could not start: what the user does (hicrun.setup.start)
+        from hicrun.setup import start as starting
+        lines.append(f'Needs action: {starting.said(record["needs_action"], starting.THEN_SUBMIT)} {starting.RELAY}')
+    elif record.get('error'):
         lines.append(f'Error: {record["error"]}')
     folder = jobs.sessions_dir() / sid
     answer = (folder / (record.get('answer') or 'answer.md'))
@@ -169,22 +172,35 @@ def call(name, args):
         if name == 'hic_profiles':
             from hicrun.setup import ask
             eng = ask.engine_name()
-            lines = ['Profiles:'] + [f'- {p["name"]} ({p["harness"]}{", " + p["model"] if p["model"] else ""})'
-                                     + (f': {p["note"]}' if p['note'] else '') + '; ' + OWN_CODE[
-                                         ask.decide(p['harness'], eng, p).mode in ('sandbox', 'host')]
-                                     for p in profiles.load()]
+            from hicrun.setup import start
+            lines = ['Profiles:']
+            for p in profiles.load():
+                head = (f'- {p["name"]} ({p["harness"]}{", " + p["model"] if p["model"] else ""})'
+                        + (f': {p["note"]}' if p['note'] else ''))
+                found = jobs.blockers(p)
+                if found:                # cannot start here: why and the fix, for the user
+                    lines.append(f'{head}; unavailable: {" ".join(b.say() for b in found)}')
+                    continue
+                listed = start.models(p['harness'], p, max_age=300)
+                lines.append(f'{head}; {OWN_CODE[ask.decide(p["harness"], eng, p).mode in ("sandbox", "host")]}'
+                             + (f'; models: {", ".join(listed[:12])}' + (f' (and {len(listed) - 12} more)'
+                                                                         if len(listed) > 12 else '') if listed else ''))
             from hicrun.serve import assets as asset_versions
             offered = asset_versions.refs()
-            lines += ['hic_submit model= takes any model the agent\'s login or gateway serves.', '',
+            lines += ['hic_submit model= takes one of these, or any full model id the agent\'s login or gateway serves.', '',
                       'Asset versions: the version this server runs with' + ''.join(
                 f'; {v["ref"]} ({v["sha"][:7]}, {v["date"]})' for v in offered)]
             return '\n'.join(lines), False
         if name == 'hic_submit':
             items = args.get('data') or []
             items = [items] if isinstance(items, str) else list(items)
-            sid = jobs.submit(args.get('question') or '', items, args.get('profile'), via='mcp', user='mcp',
-                              assets=args.get('assets') or None, parameters=args.get('parameters') or [],
-                              model=args.get('model'), own_code=args.get('own_code'))
+            try:
+                sid = jobs.submit(args.get('question') or '', items, args.get('profile'), via='mcp', user='mcp',
+                                  assets=args.get('assets') or None, parameters=args.get('parameters') or [],
+                                  model=args.get('model'), own_code=args.get('own_code'))
+            except jobs.Refused as exc:          # the reason and the fix, for the user; the agent relays it
+                from hicrun.setup import start
+                return f'Not submitted: {exc} {start.RELAY}', True
             return (f'Job {sid} queued. Read it with hic_job(id="{sid}", wait=50); the page will be at '
                     f'{base_url()}/session-{sid}.html'), False
         if name == 'hic_run':

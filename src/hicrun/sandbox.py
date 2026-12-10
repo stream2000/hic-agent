@@ -8,13 +8,15 @@ A bind is (source on the host, target inside, 'ro' or 'rw').
   available()                          True when Apptainer can run a sandbox here (the binary and /dev/fuse)
   host_binds()                         the host's /usr and the few files of /etc a program needs, read-only
   engine_binds()                       what Apptainer needs inside, so a job image can start in the sandbox
-  agent_binds(agent, home)             the agent's binary at /opt/agent and its login in the sandbox's home
+  agent_launch(agent)                  the agent's program at /opt/agent (a launcher script: the program it runs)
+  agent_binds(agent, home)             agent_launch's binds and the agent's login in the sandbox's home
   build(root, binds)                   the private root: a mount point for each bind, /etc/passwd and /etc/group
   command(root, binds, env, pwd, ...)  the `apptainer exec` argv, ending in `env -i <env>`: the agent's argv follows
 
 The login file is bound read-write so a token refresh inside reaches the user's own file; the callers keep it out of
 what they archive (agent_binds returns its path in the home as a secret)."""
 import os
+import platform
 import re
 import shutil
 from pathlib import Path
@@ -49,22 +51,87 @@ def engine_binds():
     return binds
 
 
+ELF_MACHINE = {'x86_64': 62, 'amd64': 62, 'aarch64': 183, 'arm64': 183}       # e_machine of this machine's programs
+
+
+def _elf_machine(path):
+    """The e_machine of an ELF program (62 x86-64, 183 aarch64), or None for anything else (a script)."""
+    try:
+        with open(path, 'rb') as handle:
+            head = handle.read(20)
+    except OSError:
+        return None
+    if len(head) < 20 or head[:4] != b'\x7fELF':
+        return None
+    return int.from_bytes(head[18:20], 'little' if head[5] == 1 else 'big')
+
+
+def _node_script(path):
+    """True for a Node.js launcher: a .js, .cjs or .mjs file, or one whose first line runs node."""
+    if path.suffix in ('.js', '.cjs', '.mjs'):
+        return True
+    try:
+        with open(path, 'rb') as handle:
+            first = handle.readline(200)
+    except OSError:
+        return False
+    return first.startswith(b'#!') and b'node' in first
+
+
+def launched(path, name):
+    """The file a command really runs. `path` itself when it is a program; a launcher script (npm's codex.js, which
+    execs the native program of its platform package; an old Claude Code cli.js) is followed to the program named
+    `name` (or `name`.exe) built for this machine inside its package, else inside the node_modules folder that holds
+    the package. When there is none, the script itself (agent_launch runs it with node)."""
+    if _elf_machine(path) is not None or not _node_script(path):
+        return path
+    package = next((p for p in path.parents if (p / 'package.json').is_file()), None)
+    if package is None:
+        return path
+    machine = ELF_MACHINE.get(platform.machine().lower())
+    tree = next((p for p in package.parents if p.name == 'node_modules'), None)
+    for place in [package] + ([tree] if tree else []):
+        found = sorted((p for p in place.rglob('*') if p.name in (name, f'{name}.exe') and p.is_file()
+                        and os.access(p, os.X_OK) and _elf_machine(p) == machine), key=lambda p: (len(p.parts), str(p)))
+        if found:
+            return found[0]
+    return path
+
+
 def agent_binary(agent):
+    """The program the agent's command runs (launched), or None when it is not on PATH."""
     found = shutil.which(agent)
-    return Path(found).resolve() if found else None
+    return launched(Path(found).resolve(), agent) if found else None
+
+
+def agent_launch(agent, binary=None):
+    """(binds, argv inside) of the agent's program: a program at /opt/agent (Codex: its folder, for the helpers beside
+    it; Claude Code: the file, at /opt/agent/claude); a script with no program beside it (launched): node at
+    /opt/agent/node and the script's package at its own path, run as node <script>. ValueError when nothing runs."""
+    program = launched(Path(binary), agent) if binary else agent_binary(agent)
+    if program is None:
+        raise ValueError(f'no `{agent}` on PATH: the sandbox binds the agent\'s own program')
+    if not _node_script(program):
+        if agent == 'codex':
+            return [(program.parent, AGENT_DIR, 'ro')], [f'{AGENT_DIR}/{program.name}']
+        return [(program, f'{AGENT_DIR}/{agent}', 'ro')], [f'{AGENT_DIR}/{agent}']
+    node = shutil.which('node')
+    if not node:
+        raise ValueError(f'{program} is a Node.js script with no program of this machine beside it, and node is not on '
+                         'PATH')
+    package = next((p for p in program.parents if (p / 'package.json').is_file()), program.parent)
+    return ([(Path(node).resolve(), f'{AGENT_DIR}/node', 'ro'), (package, str(package), 'ro')],
+            [f'{AGENT_DIR}/node', str(program)])
 
 
 def agent_binds(agent, home, binary=None, env=None):
-    """(binary bind, login binds, secrets) for the agent: its binary at /opt/agent (codex: its folder, for the helpers
-    beside it; claude: the versioned file the launcher points to); its login file inside `home` (the host folder that is
-    the sandbox's home), bound read-write, and Codex's config.toml read-only with the model catalog it names
-    (model_catalog_json) at its own path: bound after the home. The login is found from `env` (CODEX_HOME,
-    CLAUDE_CONFIG_DIR; default this process's environment). `secrets` are those files' paths relative to `home`."""
+    """(the program's binds, login binds, secrets) for the agent: agent_launch's binds; its login file inside `home`
+    (the host folder that is the sandbox's home), bound read-write, and Codex's config.toml read-only with the model
+    catalog it names (model_catalog_json) at its own path: bound after the home. The login is found from `env`
+    (CODEX_HOME, CLAUDE_CONFIG_DIR; default this process's environment). `secrets` are those files' paths relative to
+    `home`."""
     env = os.environ if env is None else env
-    binary = binary or agent_binary(agent)
-    if binary is None:
-        raise ValueError(f'no `{agent}` on PATH: the sandbox binds the agent\'s own binary')
-    own = (binary.parent, AGENT_DIR, 'ro') if agent == 'codex' else (binary, f'{AGENT_DIR}/claude', 'ro')
+    own, _ = agent_launch(agent, binary)
     binds, secrets = [], []
     if agent == 'codex':
         login = Path(env.get('CODEX_HOME') or '~/.codex').expanduser()

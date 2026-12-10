@@ -175,14 +175,14 @@ The end of a fresh install on a Linux server over ssh (Apptainer, three agents f
 ```text
 ==> Doctor
 HiCAgent doctor: hicrun 0.9.0 (a62cff4) at ~/.hicagent/hic-agent (12 items ok)
-  warn  claude  2.1.340 (Claude Code); not logged in; skill installed
-                -> claude, then /login
-  warn  codex   codex-cli 0.172.0; not logged in; skill installed
-                -> codex login
+  warn  claude  2.1.340 (Claude Code); not logged in (its login has expired, or was never made); skill installed
+                -> On the server, as the account that runs hic, run claude auth login (for a service that runs unattended: claude setup-token, and set CLAUDE_CODE_OAUTH_TOKEN in the profile's environment); then run hic doctor again
+  warn  codex   codex-cli 0.172.0; not logged in (its login has expired, or was never made); skill installed
+                -> On the server, as the account that runs hic, run codex login (or set OPENAI_API_KEY in the profile's environment); then run hic doctor again
   warn  agy     1.5.27; not logged in; skill installed
                 -> agy, then sign in
 
-Ready: nothing blocks a run.
+Ready for analyses. Before an agent runs here (hic ask, hic serve), act on: claude, codex, agy (above).
 
 HiCAgent is installed in ~/.hicagent (~/.local/bin/hic; config ~/.hicagent/config.yaml).
   Agents:   claude (not logged in), codex (not logged in), agy (not logged in)

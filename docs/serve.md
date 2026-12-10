@@ -136,9 +136,14 @@ handle, the choices left open (open forks) and the figures worth looking at. A l
 Use this for a whole analysis: the headless agent works on the server as the evaluation runs it, with hic and with
 code of its own (a figure, a table) in a sandbox, and its conversation is recorded.
 
-**The model and the own code.** The Submit page has a Model field beside Agent: leave it empty for the profile's
-model, or give any model the agent's login or gateway serves (`hic_submit model=`). hic keeps no list of model names:
-a name the agent rejects fails the job at once, with the agent's own message on the page and in `hic_job`. Under
+**The model and the own code.** The Submit page has a Model list beside Agent: the models the chosen profile's agent
+can use here, the profile's default first, and other… for any full model id (`hic_submit model=`; `hic_profiles` lists
+the same). hic keeps no list of model names: they are read from the agent and its configuration (a profile's own
+gateway, when it answers `/v1/models`; Codex's model catalog, `codex debug models`; Claude Code's aliases, as its
+`--help` names them). A name the agent rejects fails the job at once, with the agent's own message on the page and in
+`hic_job`. A profile whose agent cannot start here (not logged in, its sandbox does not start) is shown as unavailable,
+with the reason and the fix, and `hic_submit` refuses it the same way; a job that could not start shows Needs action
+with the fix, and Run again after it. Under
 Advanced, Own code offers the modes that can run on this machine (`hic_submit own_code=`; empty is the profile's
 setting); what each mode means and who may choose it are in
 [The headless agent's own code](#the-headless-agents-own-code). The agent, the model and the own-code mode a job ran

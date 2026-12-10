@@ -38,7 +38,17 @@ def home(tmp_path, monkeypatch):
     catalog.images.cache_clear()
 
 
-def fake_command(home, name, body='echo "{name} 1.0"'):
+# A fake agent answers its login status as the real CLIs do (claude auth status: JSON; codex login status: the exit
+# code), from its login file: the tests log it in by writing that file.
+AGENT = """case "$1 $2" in
+  "auth status") if [ -f "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/.credentials.json" ]; then echo '{{"loggedIn": true}}'; else echo '{{"loggedIn": false}}'; exit 1; fi;;
+  "login status") if [ -f "${{CODEX_HOME:-$HOME/.codex}}/auth.json" ]; then echo 'Logged in'; else echo 'Not logged in'; exit 1; fi;;
+esac
+echo "{name} 1.0"
+"""
+
+
+def fake_command(home, name, body=AGENT):
     path = home / 'bin' / name
     text = body.format(name=name)
     path.write_text(text if text.startswith('#!') else f'#!/bin/sh\n{text}\n')
@@ -246,7 +256,7 @@ def test_the_hic_part_of_a_shell_command(command, call):
 
 CLAUDE_FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
-if sys.argv[1:] == ['--version']:
+if '-p' not in sys.argv:            # --version, auth status: not a run
     sys.exit(print('fake 1.0'))
 prompt = sys.stdin.read()
 open(os.path.join(os.getcwd(), 'argv.json'), 'w').write(json.dumps(sys.argv[1:]))
@@ -270,7 +280,7 @@ emit({"type": "result", "result": "The answer: " + prompt.splitlines()[0], "usag
 
 CODEX_FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
-if sys.argv[1:] == ['--version']:
+if 'exec' not in sys.argv:          # --version, login status: not a run
     sys.exit(print('fake 1.0'))
 prompt = sys.stdin.read()
 argv = sys.argv[1:]
@@ -371,11 +381,11 @@ def test_ask_refuses_without_an_engine_and_codex_where_no_sandbox_starts(home, m
     monkeypatch.setenv('OPENAI_API_KEY', 'x')
     sessions = home.parent / 'hic' / 'sessions'
     monkeypatch.setattr(ask, 'engine_name', lambda: '')
-    with pytest.raises(SystemExit, match='no container engine'):
+    with pytest.raises(SystemExit, match='No container engine is usable'):
         ask.ask('Q?', out=lambda line: None)
     monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
     monkeypatch.setattr(sandbox, 'available', lambda: False)
-    with pytest.raises(SystemExit, match='only in an Apptainer sandbox'):
+    with pytest.raises(SystemExit, match='only in the Apptainer sandbox.*--agent claude'):
         ask.ask('Q?', out=lambda line: None)
     assert not sessions.exists() or not any(sessions.iterdir())          # nothing started, no session left
     monkeypatch.setattr(ask, 'engine_name', lambda: 'docker')
@@ -461,7 +471,7 @@ def test_ask_stops_the_agent_on_sigterm(home):
     import signal
     defaults.write()
     fake_command(home, 'claude', '#!/usr/bin/env python3\nimport os, signal, sys, time\n'
-                 'if sys.argv[1:] == ["--version"]:\n    sys.exit(print("fake 1.0"))\n'
+                 'if "-p" not in sys.argv:\n    sys.exit(print("fake 1.0"))\n'      # --version, auth status
                  'sys.stdin.read()\nos.kill(os.getppid(), signal.SIGTERM)\ntime.sleep(30)\n')
     (home / '.claude').mkdir(exist_ok=True)
     (home / '.claude' / '.credentials.json').write_text('{}')

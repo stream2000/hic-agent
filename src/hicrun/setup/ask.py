@@ -195,23 +195,26 @@ NO_SANDBOX = 'no sandbox here'
 @dataclass(frozen=True)
 class Access:
     """How a headless run's agent runs code of its own: the mode, the run's `access:` line, the prompt's paragraph,
-    and why it cannot start here ('' when it can)."""
+    and why it cannot start here (a hicrun.setup.start.Blocker, None when it can; `refusal` is its text)."""
     mode: str
     note: str
     prompt: str = ''
-    refusal: str = ''
+    blocker: object = None
+
+    @property
+    def refusal(self):
+        return self.blocker.say() if self.blocker else ''
 
 
-def decide(agent, eng, profile=None):
+def decide(agent, eng, profile=None, cli=False):
     """The Access of a headless run, one rule for Claude Code and Codex (the module text): 'sandbox' where Apptainer
     runs the jobs and the sandbox starts; 'host' only when a profile says own_code: host; else 'off', with the reason
     (no sandbox here, or the profile's own_code: off). The run's first lines, `hic doctor` and hic serve read it."""
     from hicrun import sandbox
+    from hicrun.setup import start
     asked = (profile or {}).get('own_code') or 'sandbox'
     if not eng:
-        from hicrun.setup.doctor import APPTAINER_INSTALL
-        return Access('off', '', refusal='hic ask: no container engine is usable (`hic doctor` says why), and every hic '
-                      f'analysis runs in one. Install one: {APPTAINER_INSTALL}')
+        return Access('off', '', blocker=start.no_engine())
     if agent == 'agy':
         return Access('off', 'accept-edits mode in its own sandbox; hic calls under its own approval')
     if asked == 'sandbox' and eng == 'apptainer' and sandbox.available():
@@ -224,28 +227,29 @@ def decide(agent, eng, profile=None):
     if agent == 'claude':
         return Access('off', f'own code off ({why}): hic\'s analysis and reading commands only, edits in the session and '
                       'work folders', NO_OWN_CODE)
-    refusal = '' if eng in ('docker', 'podman') else (
-        f'hic ask: Codex runs here only in an Apptainer sandbox, and none starts on this machine (`hic doctor`: Own '
-        f'code); {eng} cannot start inside Codex\'s own sandbox. Use --agent claude, or a hic serve profile with '
-        'own_code: host (no sandbox, at the operator\'s risk).')
+    blocker = None
+    if eng not in ('docker', 'podman'):
+        from hicrun.setup.doctor import codex_sandbox_starts
+        blocker = start.codex_without_sandbox(asked, codex_sandbox_starts() if asked == 'off' else None, cli)
     return Access('off', f'own code off ({why}): Codex in its own workspace sandbox, with network and the hic folders '
-                  'writable', refusal=refusal)
+                  'writable', blocker=blocker)
 
 
 def agent_command(agent, binary, folder, work, model=None, mode='off'):
     """The agent's argv from its binary (the prompt on stdin; agy's as -p): the harnesses differ only here. In a
     sandbox or on the host, as eval/run.py launches them; off, Claude Code's allowed tools or Codex's own sandbox."""
     free = mode in ('sandbox', 'host')
+    binary = list(binary) if isinstance(binary, (list, tuple)) else [binary]     # a program, or node and its script
     if agent == 'claude':
-        argv = [binary, '-p', '--output-format', 'stream-json', '--verbose'] + (
+        argv = [*binary, '-p', '--output-format', 'stream-json', '--verbose'] + (
             ['--dangerously-skip-permissions'] if free else
             ['--add-dir', str(work), '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
              '--allowedTools', *CLAUDE_TOOLS])
         return argv + (['--model', model] if model else [])
     if agent == 'agy':       # experimental: only the final result event is read (see Follower)
-        return [binary, '--output-format', 'stream-json', '--add-dir', str(work), '--mode', 'accept-edits',
+        return [*binary, '--output-format', 'stream-json', '--add-dir', str(work), '--mode', 'accept-edits',
                 '--sandbox'] + (['--model', model] if model else [])
-    argv = [binary, 'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', str(folder),
+    argv = [*binary, 'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', str(folder),
             '-o', str(folder / 'answer.md'), '-c', 'approval_policy="never"']
     if free:
         argv += ['--sandbox', 'danger-full-access']
@@ -322,8 +326,8 @@ def _sandbox_in(box, folder, work, env, keep, agent, side=()):
     for place in (home, tmp, var_tmp):
         place.mkdir(parents=True, exist_ok=True)
     own, logins, _ = sandbox.agent_binds(agent, home, env=env)
-    binds = sandbox.host_binds() + [own, (work, str(work), 'rw'), (home, '/home/agent', 'rw'), (tmp, '/tmp', 'rw'),
-                                              (var_tmp, '/var/tmp', 'rw')]
+    binds = sandbox.host_binds() + own + [(work, str(work), 'rw'), (home, '/home/agent', 'rw'), (tmp, '/tmp', 'rw'),
+                                          (var_tmp, '/var/tmp', 'rw')]
     binds += logins + sandbox.engine_binds()
     seen = {str(work)}
 
@@ -516,9 +520,14 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
     work = config.work().expanduser().resolve()
     chosen, why = choose_agent(agent, allow_agy=profile is not None)
     eng = engine_name()
-    access = decide(chosen['name'], eng, profile)
-    if access.refusal:            # before anything starts
-        raise SystemExit(access.refusal)
+    access = decide(chosen['name'], eng, profile, cli=profile is None)
+    from hicrun.setup import start
+    # before anything starts: what decide refuses, the agent's own login and one start of it as the run would start it
+    blockers = [access.blocker] if access.blocker else start.check(
+        chosen['name'], profile, max_age=300, cli=profile is None) if chosen['name'] in ('claude', 'codex') else []
+    if blockers:
+        raise start.Blocked(blockers, start.THEN_ASK if profile is None else start.THEN_RUN_AGAIN,
+                            'hic ask: ' if profile is None else '')
     work.mkdir(parents=True, exist_ok=True)
     if session:
         sid = session
@@ -539,7 +548,8 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
                    'the parameter; do not change them): '
                    + '; '.join(f'{p["target"]}.{p["param"]}={p["value"]}' for p in fixed) + '.\n')
     session_folder.log(folder, 'prompt.md').write_text(prompt)
-    binary = f'/opt/agent/{chosen["name"]}' if access.mode == 'sandbox' else chosen['path']
+    from hicrun import sandbox
+    binary = sandbox.agent_launch(chosen['name'])[1] if access.mode == 'sandbox' else [chosen['path']]
     argv = agent_command(chosen['name'], binary, folder, work, model, access.mode)
     out(f'  access: {access.note}')
     first = len(runlog_lines(work)) + 1
@@ -632,6 +642,16 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
     if status == 'failed':     # what the Session page shows later: the exit and the agent's last lines on stderr
         record['error'] = ((f'the agent exited with {proc.returncode}' if proc.returncode
                             else 'the agent ended without an answer') + (': ' + ' / '.join(tail) if tail else ''))
+    if status == 'failed' and not follower.hic_calls:      # it ended at its start: what the person does, if it says
+        from hicrun.setup import start
+        said = (stderr.read_text(errors='replace') if stderr.is_file() else '') + '\n'.join(
+            session_folder.log(folder, 'transcript.jsonl').read_text(errors='replace').splitlines()[-20:])
+        blocker = start.after_failure(chosen['name'], said, proc.returncode, profile)
+        if blocker:
+            record['needs_action'] = start.records([blocker])
+            if follower.final and answer.is_file() and answer.read_text().strip() == follower.final.strip():
+                answer.unlink()          # the agent's error result, written above as if it were the answer
+            out('  needs action: ' + blocker.say(start.THEN_ASK if profile is None else start.THEN_RUN_AGAIN))
     record.update({'ended': now(), 'status': status, 'calls': session_folders(work, sid),
                    'usage': follower.usage, 'cost_usd': follower.cost, 'exit_code': proc.returncode,
                    'model': model or follower.model or ''})

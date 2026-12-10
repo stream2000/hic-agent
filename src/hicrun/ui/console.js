@@ -16,10 +16,18 @@ if (state) state.addEventListener('change', filter);
 if (text) text.addEventListener('input', filter);
 var profile = document.getElementById('profile');
 if (profile) profile.addEventListener('change', function () {
-  var chosen = profile.options[profile.selectedIndex], own = document.getElementById('own-code');
-  document.getElementById('model').placeholder = chosen.dataset.model || "the agent's default model";
-  for (var i = 0; i < own.options.length; i++) {
-    if (own.options[i].dataset.profile) own.options[i].hidden = own.options[i].dataset.profile !== chosen.value;
-  }
-  own.value = '';
+  var chosen = profile.options[profile.selectedIndex];
+  ['own-code', 'model'].forEach(function (id) {       // each profile's own options; the first of them chosen
+    var select = document.getElementById(id), first = null;
+    for (var i = 0; i < select.options.length; i++) {
+      var option = select.options[i];
+      if (option.dataset.profile) option.hidden = option.dataset.profile !== chosen.value;
+      if (option.dataset.profile === chosen.value && first === null) first = option;
+    }
+    if (id === 'own-code') select.value = ''; else if (first) first.selected = true;
+  });
+  showOther();
 });
+var model = document.getElementById('model'), other = document.getElementById('model-other-label');
+function showOther() { if (model && other) other.hidden = model.value !== 'other'; }
+if (model) model.addEventListener('change', showOther);

@@ -224,6 +224,7 @@ img{max-width:100%}
 
 /* forms: one solid button, the page's main action */
 .form{max-width:800px}
+.form label[hidden]{display:none}
 .form label{display:grid;gap:var(--sp-1);margin-bottom:var(--sp-4);font-size:var(--fs-second);color:var(--muted)}
 input,select,textarea{font:inherit;font-size:var(--fs-body);color:var(--ink);background:var(--surface);
   border:1px solid var(--field);border-radius:6px;padding:var(--sp-2) var(--sp-3);width:100%}
