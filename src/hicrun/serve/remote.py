@@ -1,6 +1,6 @@
 """hic_run: an agent that is not on this machine (Claude in an app on a laptop, through the MCP endpoint of `hic serve`)
 runs `hic query`, `hic measure` and `hic compare` on the server, as an agent with a shell would, and reads what they
-printed. The read-only tools (hic_list, hic_describe, hic_result, hic_problems, ...) already cover the rest.
+printed; `hic register` the same way, so that it registers the user's maps (server paths or public URLs) itself. The read-only tools (hic_list, hic_describe, hic_result, hic_problems, ...) already cover the rest.
 
 A conversation is a chat session of the work folder (what `hic session start` records): its first hic_run may give the
 user's question (the command line stands in for it), the id that comes back goes with the next calls to keep them together, and every call it makes is that session's call, so the
@@ -20,10 +20,10 @@ import sys
 import threading
 import time
 
-from hicrun import config
+from hicrun import config, session_folder
 from hicrun.setup import ask as asked
 
-ALLOWED = ('query', 'measure', 'compare')
+ALLOWED = ('query', 'measure', 'compare', 'register')
 LIMIT = 3000
 PAGE_LIMIT = 24000          # a result page is read whole: the length of a definition page (hicrun.describe.PAGES_BUDGET)
 COMMAND = [sys.executable, '-m', 'hicrun']        # what runs `hic` here; a test swaps it
@@ -89,22 +89,28 @@ def open_session(question, argv=()):
     return sid
 
 
+def waited(seconds, done, step=1):
+    """Wait up to `seconds` (at most 50) until done() is true; done()'s last value."""
+    deadline = time.time() + min(max(int(seconds or 0), 0), 50)
+    while not done() and time.time() < deadline:
+        time.sleep(step)
+    return done()
+
+
 def start(sid, argv):
-    """Start `hic <argv>` as a call of session `sid`; its run number."""
-    if not argv or argv[0] not in ALLOWED:
-        raise ValueError(f'hic_run runs {", ".join(ALLOWED)} (argv starts with one of them); the other tools read')
+    """Start `hic <argv>` as a call of session `sid` (run() checks the command); its run number."""
     folder = _folder(sid)
     if not (folder / 'session.json').is_file():
         raise ValueError(f'no session {sid!r}: leave session out and give question to open one')
-    runs = folder / 'runs'
+    runs = session_folder.log(folder, 'runs')
     runs.mkdir(exist_ok=True)
     with _LOCK:
         number = len(list(runs.glob('*.log'))) + 1
         env = {**os.environ, 'HICRUN_WORK': str(config.work().expanduser().resolve()), 'HICRUN_MODE': 'interactive',
                'HICRUN_SESSION_ID': sid}
         with open(runs / f'{number}.log', 'w') as log:
-            proc = subprocess.Popen([*COMMAND, *argv], env=env, cwd=folder, stdout=log, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+            proc = subprocess.Popen([*COMMAND, *argv], env=env, cwd=folder, stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
         (runs / f'{number}.json').write_text(json.dumps({'argv': list(argv), 'started': asked.now()}))
         _RUNS[(sid, number)] = proc
     return number
@@ -113,19 +119,33 @@ def start(sid, argv):
 def output(sid, number, wait=0):
     """The text of run `number`: what it printed when it has ended, else that it still goes."""
     folder = _folder(sid)
-    log = folder / 'runs' / f'{number}.log'
+    log = session_folder.found(folder, 'runs') / f'{number}.log'
     if not log.is_file():
         raise ValueError(f'session {sid} has no run {number}')
     proc = _RUNS.get((sid, number))
-    deadline = time.time() + min(max(int(wait or 0), 0), 50)
-    while proc is not None and proc.poll() is None and time.time() < deadline:
-        time.sleep(1)
     head = f'Session {sid}, run {number}'
-    if proc is not None and proc.poll() is None:
+    if proc is not None and not waited(wait, lambda: proc.poll() is not None):
         return f'{head}: still running. Wait with hic_run(session="{sid}", run={number}, wait=50).'
     text = log.read_text(errors='replace').strip()
-    if proc is None:
-        state = 'ended (this server was restarted since it started; if the output is incomplete, run the same call again: finished jobs are reused)'
+    if proc is None:       # this server was restarted since the run started: the call's own record says where it is
+        from hicrun import calls
+        found = [call_record(text)]
+
+        def ended():
+            found[0] = call_record(log.read_text(errors='replace'))
+            return not found[0] or calls.state(found[0]) != 'running'
+        waited(wait, ended)
+        record = found[0]
+        state = record and calls.state(record)
+        if state == 'running':
+            return (f'{head}: still running (this server was restarted since it started; the call goes on). Wait with '
+                    f'hic_run(session="{sid}", run={number}, wait=50).')
+        text = log.read_text(errors='replace').strip()
+        state = {'ended': 'finished' if (record or {}).get('status') != 'failed' else 'failed',
+                 'stopped': 'stopped', 'gone': 'ended without a result (its process was killed; run the same call '
+                 'again: its finished jobs are reused)'}.get(state) or (
+            'ended (this server was restarted since it started, and no record of the call is left; if the output is '
+            'incomplete, run the same call again: finished jobs are reused)')
     else:
         state = 'finished' if proc.returncode == 0 else f'failed (exit {proc.returncode})'
     ended = asked.now()
@@ -135,9 +155,86 @@ def output(sid, number, wait=0):
     page = page_of(text)
     if page is not None:             # the steps' progress lines are in the log; the agent reads the page
         body = cut(page, PAGE_LIMIT, 'hic_result has the rest of the page')
+    elif proc is not None and proc.returncode == 0:      # a registration: the samples it read, to check
+        body = cut(text, PAGE_LIMIT, 'hic_samples has them all')
     else:                            # a refusal or a failure: the end of the output says why
         body = text if len(text) <= LIMIT else '…' + text[-LIMIT:]
-    return f'{head}: {state}\n\n{body}'
+    return f'{head}: {state}\n\n{body}\n\n' + links(sid)
+
+
+def call_record(text):
+    """The call record (<work>/.calls/<id>.json) of the call a run's output names in its start line, or None."""
+    found = re.search(r'\(call ([0-9a-f]{6})', text or '')
+    if not found:
+        return None
+    from hicrun import calls
+    return next((r for r in calls.records() if r.get('id') == found[1]), None)
+
+
+def stop(sid, number=None):
+    """hic_cancel on a session of hic_run calls: stop its running calls, or the call of run `number` (hicrun.detach);
+    the text that says what was stopped."""
+    from hicrun import detach
+    if not (_folder(sid) / 'session.json').is_file():
+        raise ValueError(f'no session {sid!r}')
+    only = None
+    if number:
+        log = session_folder.found(_folder(sid), 'runs') / f'{int(number)}.log'
+        if not log.is_file():
+            raise ValueError(f'session {sid} has no run {number}')
+        record = call_record(log.read_text(errors='replace'))
+        only = [record['id']] if record else []
+    stopped = detach.stop(sid, only=only)
+    what = f'run {number}' if number else 'its calls'
+    return (f'Session {sid}: stopped {what} ({", ".join(stopped)}); a rerun of the same call reuses its finished jobs'
+            if stopped else f'Session {sid}: {what}: nothing running')
+
+
+def links(sid):
+    """Where the remote agent and its user see a session and take it home: its page, its bundle as a zip (the session
+    folder's layout with the calls' results and recorded inputs; the same download as a handed-over job's) and, last,
+    its folder on the server, for the user who works there over ssh (the paths the tools take stay relative)."""
+    from hicrun.serve import base_url
+    return (f'Result page (give it to the user; it opens in their browser through the same tunnel): '
+            f'{base_url()}/session-{sid}.html\n'
+            f'The session as a zip (its folder: answer, scripts, figures, tables; its calls\' results and recorded '
+            f'inputs), for your own code: '
+            f'{base_url()}/export-{sid}.zip\n'
+            f'Folder on the server (for the user, over ssh): {_folder(sid)}')
+
+
+GUIDE = """# HiCAgent through the MCP tools
+
+You are not on the server: the guide below is written for an agent with a shell there. Each command it names is a tool:
+
+| The guide says | Through these tools |
+|---|---|
+| `hic list`, `hic describe <names> [--detail]` | `hic_list`, `hic_describe names=[...] detail=true` (`code=true`: the code behind one) |
+| `hic datasets`, `hic samples <dataset>` | `hic_datasets`, `hic_samples dataset=<name>` |
+| `hic query`, `measure`, `compare`, `register` ... | `hic_run argv=["query", "<name>", "<dataset>", "key=value", ...]`; a first call takes `question=` (the user's words) and opens a session: give `session=<id>` with the next calls |
+| `hic wait <call>` | `hic_run session=<id> run=<n> wait=50`, again until it ends |
+| `RESULT.md`, `REPORT.md`, a call's tables and figures | `hic_result call=<n>` (`page=card`, `report` or `files`; `file=<name>`, `from_row=`) |
+| `RUNLOG.md`, `PROBLEMS.md`, `hic methods` | `hic_history`, `hic_problems`, `hic_methods` |
+| `hic session answer` | `hic_run session=<id> answer=<your answer>`: recorded beside the calls, with the session's report |
+| `hic export` | the zip link a finished call gives |
+
+- Register the user's maps with the server's paths (or public URLs, downloaded on the server). Check the conditions and
+  replicates it prints against what the user said. When it says the assembly is unknown, run the command it gives.
+- The Python section and `hic python` are for an agent on the server: you cannot run code there. To work on the tables
+  with your own code, download the session's zip.
+- A whole question can go to the agent on the server: `hic_submit` (`hic_profiles` lists its agents and models, and
+  whether each runs code of its own there), then `hic_job id=<id> wait=50`.
+- Paths in the replies are relative to the server's work folder. Each finished call gives the link to its result
+  page: give it to the user to open in their browser.
+
+"""
+
+
+def guide():
+    """hic_run argv=["guide"]: the guide the local skill reads (USAGE.md, `hic guide`), after a short preface that maps
+    its commands to these tools. One guide, not two."""
+    from hicrun.setup import usage_path
+    return GUIDE + usage_path().read_text()
 
 
 def record_answer(sid, text):
@@ -156,14 +253,10 @@ def record_answer(sid, text):
     turn['answered'] = asked.now()
     work = config.work().expanduser().resolve()
     record.update(status='done', ended=asked.now(), calls=asked.session_folders(work, sid))
-    try:
-        from hicrun import report
-        record['report'] = str(report.build(work, sid).relative_to(folder))
-    except Exception as exc:
-        record['report_error'] = f'{type(exc).__name__}: {exc}'
     asked.write_session(folder, record)
+    record = session_folder.finish(work, sid, report=True)
     return f'Session {sid}: answer recorded ({len(record["calls"])} call(s))' + (
-        f'; no report: {record["report_error"]}' if record.get('report_error') else '; its report is made')
+        f'; no report: {record["report_error"]}' if record.get('report_error') else '; its report is made') + '\n' + links(sid)
 
 
 def run(args):
@@ -177,8 +270,11 @@ def run(args):
     if number:
         return output(sid, int(number), args.get('wait') or 0)
     argv = [str(a) for a in args.get('argv') or []]
+    if argv == ['guide']:
+        return guide()
     if not argv or argv[0] not in ALLOWED:           # refused before a session is opened for it
-        raise ValueError(f'hic_run runs {", ".join(ALLOWED)} (argv starts with one of them); the other tools read')
+        raise ValueError(f'hic_run runs {", ".join(ALLOWED)} (argv starts with one of them), or argv=["guide"]; '
+                         'the other tools read')
     if not sid:
         sid = open_session(args.get('question'), argv)
     number = start(sid, argv)

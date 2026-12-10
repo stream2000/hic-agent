@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 from functools import lru_cache
+from pathlib import Path
 
 from hicrun import config
 
@@ -65,6 +66,20 @@ def _probe(name):
     if got.returncode:
         return None, None, f'{name} --version failed: {got.stderr.strip()[:200]}', False
     return path, got.stdout.strip().split()[-1] if got.stdout.strip() else '', '', False
+
+
+CODEX_SANDBOX_HINT = ('hic is running inside Codex\'s sandbox, where a job\'s container cannot start: approve running '
+                      'this hic command outside the sandbox, or start Codex with --sandbox danger-full-access')
+
+
+def in_codex_sandbox(proc=Path('/proc')):
+    """True inside Codex's Linux sandbox: a pid namespace of its own whose first process is codex-linux-sandbox (12-10:
+    seen in `codex` 0.172's default sandbox, where Codex sets no variable of its own that says so; an Apptainer job
+    started there fails with `FATAL: socket communication error ... operation not permitted`)."""
+    try:
+        return (proc / '1' / 'cmdline').read_bytes().split(b'\0')[0].endswith(b'codex-linux-sandbox')
+    except OSError:
+        return False
 
 
 @lru_cache(maxsize=None)

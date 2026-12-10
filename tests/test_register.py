@@ -130,10 +130,10 @@ def test_names_that_nothing_tells_apart_are_refused_before_any_file_is_read(tmp_
 
 
 def test_a_public_url_is_downloaded_once_and_recorded(tmp_path, monkeypatch):
-    from hicrun import fetch, setup
+    from hicrun import fetch
     monkeypatch.setenv('HICRUN_REGISTRY', str(tmp_path / 'registry'))
     config.config.cache_clear()
-    monkeypatch.setattr(setup, 'home', lambda: tmp_path / 'hicagent')
+    monkeypatch.setenv('HICRUN_DATA', str(tmp_path / 'hicagent' / 'data'))
     _fake_inspect(monkeypatch)
     got = []
 
@@ -163,3 +163,174 @@ def test_wait_takes_several_calls_as_its_own_hint_names_them(tmp_path, monkeypat
     monkeypatch.setattr(calls, 'wait', lambda key, most, every: seen.append(key) or 0)
     assert calls.main(['wait', 'abc123', 'def456']) == 0 and seen == [['abc123', 'def456']]
     assert calls.main(['wait']) == 0 and seen[-1] is None
+
+
+def test_a_custardpy_sample_folder_s_qc_and_loop_calls_are_registered_with_its_map(tmp_path, monkeypatch, capsys):
+    # the lab pipeline leaves pairtools QC and three callers' loops beside each map: register records them, so
+    # library_batches reads the QC and a loop measure takes a list without the user asking for it again
+    monkeypatch.setenv('HICRUN_REGISTRY', str(tmp_path / 'registry'))
+    config.config.cache_clear()
+    _fake_inspect(monkeypatch)
+    files = []
+    for sample in ('WT_rep1', 'KO_rep1'):
+        folder = tmp_path / 'Cooler_hg38' / sample
+        (folder / 'cool').mkdir(parents=True)
+        files.append(folder / 'cool' / 'contact.bwa.q30.mcool')
+        files[-1].write_bytes(b'synthetic')
+        (folder / 'qc_report').mkdir()
+        (folder / 'qc_report' / 'mapping_stats.txt').write_text('Total Read Pairs  10  100%\n')
+        for sub in ('loops/SCALE', 'loops/fithic/25000', 'loops/mustache'):
+            (folder / sub).mkdir(parents=True)
+        (folder / 'loops/SCALE/merged_loops.bedpe').write_text('chr1\t0\t5000\tchr1\t50000\t55000\n')
+        for size in (5000, 25000):
+            (folder / f'loops/SCALE/postprocessed_pixels_{size}.bedpe').write_text('')
+        (folder / f'loops/fithic/25000/{sample}_25000.merged.gz').write_bytes(b'\x1f\x8b')
+        (folder / 'loops/mustache/loop.cool.5kb.tsv').write_text('BIN1_CHR\n' if sample == 'WT_rep1' else '')
+    # a dedup stats file the pipeline left empty is passed over for the table made from the same counts
+    (tmp_path / 'Cooler_hg38/WT_rep1/qc_report/pairtools_dedup.stats.txt').write_text('')
+    (tmp_path / 'Cooler_hg38/KO_rep1/qc_report/pairtools_dedup.stats.txt').write_text('total\t10\n')
+    assert main(['register', 'lab', *map(str, files)]) == 0
+    wt, ko = data.dataset('lab').sample('WT_rep1'), data.dataset('lab').sample('KO_rep1')
+    assert wt.alignment_stats().endswith('WT_rep1/qc_report/mapping_stats.txt')
+    assert ko.alignment_stats().endswith('KO_rep1/qc_report/pairtools_dedup.stats.txt')
+    assert list(data.dataset('lab').features(wt)) == ['hiccups_SCALE', 'fithic_contacts_25000', 'mustache_5kb']
+    assert list(data.dataset('lab').features(ko)) == ['hiccups_SCALE', 'fithic_contacts_25000']   # an empty file is no list
+    hiccups = data.dataset('lab').features(wt)['hiccups_SCALE']
+    assert hiccups['resolution'] == [5000, 25000] and hiccups['normalization'] == 'SCALE'
+    assert len(hiccups['sha256']) == 64
+    assert data.dataset('lab').features(wt)['fithic_contacts_25000']['resolution'] == 25000
+    said = capsys.readouterr().err.splitlines()
+    folders = tmp_path / 'Cooler_hg38'
+    assert f'hic register: found in the sample folders under {folders}, registered with the maps:' in said
+    assert ('hic register: WT_rep1: pipeline QC qc_report/mapping_stats.txt; loop calls hiccups_SCALE, mustache_5kb; '
+            'significant contacts (Fit-Hi-C) fithic_contacts_25000') in said
+    assert ('hic register: KO_rep1: pipeline QC qc_report/pairtools_dedup.stats.txt; loop calls hiccups_SCALE; '
+            'significant contacts (Fit-Hi-C) fithic_contacts_25000') in said
+    # a map outside a pipeline's map folder has nothing beside it, whatever sits in its folder
+    (tmp_path / 'loose').mkdir()
+    (tmp_path / 'loose' / 'qc_report').mkdir()
+    (tmp_path / 'loose' / 'qc_report' / 'mapping_stats.txt').write_text('x')
+    assert register.beside(tmp_path / 'loose' / 'a.mcool') == (None, None, {})
+    config.config.cache_clear()
+
+
+def test_only_a_measure_that_reads_the_pipeline_qc_gets_it_in_its_group_items(tmp_path):
+    from hicrun import design
+    registry = tmp_path / 'd.yaml'
+    registry.write_text(yaml.safe_dump({'assembly': 'hg38', 'samples': {
+        'a': {'condition': 'A', 'replicate': 1, 'alignment_stats': {'path': 'qc/a.txt'}},
+        'b': {'condition': 'B', 'replicate': 1}}}))
+    a, b = data.Dataset('d', registry).samples()
+    none = lambda s: {}
+    reads = design.alignment_stats_of({'alignment_stats': True})
+    assert design.group_item(a, '/m.cool', 'registry', none, reads)['alignment_stats'] == str(tmp_path / 'qc' / 'a.txt')
+    assert 'alignment_stats' not in design.group_item(b, '/m.cool', 'registry', none, reads)
+    assert 'alignment_stats' not in design.group_item(a, '/m.cool', 'registry', none, design.alignment_stats_of({}))
+
+
+def test_a_map_that_does_not_say_its_assembly_is_said_last_with_the_fix_and_registering_again_updates(
+        tmp_path, monkeypatch, capsys):
+    # 12-10 trial: the demo maps (chr1 and chr12 only) were registered as assembly unknown with exit 0; the first query
+    # failed two calls later, and registering the name again was refused, which left a dead dataset behind
+    monkeypatch.setenv('HICRUN_REGISTRY', str(tmp_path / 'registry'))
+    config.config.cache_clear()
+
+    def inspect(path):
+        return 'mcool', {'path': str(path), 'resolutions': {
+            5000: {'chromsizes': {'chr1': 195471971, 'chr12': 120129022}, 'weight_columns': ['weight']}}}, ['']
+    monkeypatch.setattr(register, 'inspect_map', inspect)
+    files = []
+    for stem in ('dRAD21_UT.mm10.mapq_30', 'dRAD21_IAA.mm10.mapq_30'):
+        files.append(tmp_path / f'{stem}.mcool')
+        files[-1].write_bytes(b'synthetic')
+    args = ['register', 'rad21', *map(str, files), '--condition', f'{files[0].stem}=UT',
+            '--condition', f'{files[1].stem}=IAA']
+    assert main(args) == 0
+    err = capsys.readouterr().err.strip().splitlines()
+    assert data.dataset('rad21').assembly == 'unknown'                  # not guessed silently
+    assert 'assembly unknown' in err[-1] and 'Give it: hic register rad21 --assembly mm10 (' in err[-1]
+    assert 'guess' in err[-1]
+    from hicrun import api
+    refs, notes = api._references(data.dataset('rad21'), {'references': ['arms']}, 100000)
+    assert any('Give it: hic register rad21 --assembly mm10' in n for n in notes)   # the page of a call that needs it
+    try:
+        data.dataset('rad21').reference_file('gc', 100000)
+    except FileNotFoundError as exc:                       # a failure about the assembly's references says it too
+        assert 'hic register rad21 --assembly mm10' in str(exc)
+    else:
+        raise AssertionError('no GC table for an unknown assembly')
+    assert main(['register', 'rad21', '--assembly', 'mm10']) == 0          # the fix, as printed: the files it holds
+    out = capsys.readouterr()
+    dataset = data.dataset('rad21')
+    assert dataset.assembly == 'mm10' and dataset.conditions == ['UT', 'IAA']               # conditions kept
+    assert out.err.strip().splitlines()[-1] == ('hic register: updated the registration of the same files: assembly '
+                                                 'unknown -> mm10')                    # what changed, nothing else
+    assert main(['register', 'rad21', *map(str, files), '--assembly', 'mm10']) == 0
+    assert 'nothing changed' in capsys.readouterr().err
+    assert main(['register', 'rad21', str(files[0])]) == 2                                  # other files: refused
+    said = capsys.readouterr().err
+    assert 'other files' in said and 'choose another name' in said and str(dataset.path) in said
+    config.config.cache_clear()
+
+
+def _four(tmp_path, monkeypatch, sizes=None):
+    monkeypatch.setenv('HICRUN_REGISTRY', str(tmp_path / 'registry'))
+    config.config.cache_clear()
+    sizes = sizes or {'chr1': 248956422, 'chr2': 242193529, 'chrX': 156040895}
+
+    def inspect(path):
+        return 'mcool', {'path': str(path), 'resolutions': {5000: {'chromsizes': sizes, 'weight_columns': ['weight']}}}, ['']
+    monkeypatch.setattr(register, 'inspect_map', inspect)
+
+
+def test_registering_again_changes_only_what_is_given(tmp_path, monkeypatch, capsys):
+    """The reviewer's cases (Fable, 12-10): hand-written units of a paired design, samples registered through links
+    whose files sit in pipeline folders, and a hand-added feature file all survive an update that gives only the
+    assembly; the printout names only what changed."""
+    _four(tmp_path, monkeypatch)
+    runs, links = tmp_path / 'runs', tmp_path / 'maps'
+    links.mkdir()
+    files = []
+    for i, name in enumerate(('ctrl_rep1', 'ctrl_rep2', 'trt_rep1', 'trt_rep2')):
+        real = runs / f'run{i}_sample' / 'cool' / 'contact.mcool'
+        real.parent.mkdir(parents=True)
+        real.write_bytes(b'synthetic')
+        (links / f'{name}.mcool').symlink_to(real)
+        files.append(links / f'{name}.mcool')
+    assert main(['register', 'p', *map(str, files)]) == 0
+    record = yaml.safe_load((tmp_path / 'registry' / 'p.yaml').read_text())
+    for sample, donor in (('ctrl_rep1', 'donor1'), ('trt_rep1', 'donor1'), ('ctrl_rep2', 'donor2'), ('trt_rep2', 'donor2')):
+        record['samples'][sample]['biological_unit'] = donor                      # a paired design, by hand
+    record['samples']['ctrl_rep1']['note'] = 'resequenced'
+    record['samples']['ctrl_rep1']['cohort'] = 'c1'
+    record['notes'] = ['written by hand']
+    peaks = tmp_path / 'peaks.bed'
+    peaks.write_text('chr1\t1\t2\n')
+    record['samples']['ctrl_rep1']['files']['features'] = {'ctcf_peaks': {'path': str(peaks)}}
+    (tmp_path / 'registry' / 'p.yaml').write_text(yaml.safe_dump(record, sort_keys=False))
+    capsys.readouterr()
+    real_paths = [str(f.resolve()) for f in files]
+    assert main(['register', 'p', *real_paths, '--assembly', 'hg38']) == 0          # the resolved paths, as printed
+    said = capsys.readouterr().err.strip().splitlines()
+    after = yaml.safe_load((tmp_path / 'registry' / 'p.yaml').read_text())['samples']
+    assert list(after) == ['ctrl_rep1', 'ctrl_rep2', 'trt_rep1', 'trt_rep2']          # names from the registration
+    assert after['trt_rep2']['biological_unit'] == 'donor2' and after['ctrl_rep1']['note'] == 'resequenced'
+    assert after['ctrl_rep1']['files']['features']['ctcf_peaks']['path'] == str(peaks)
+    assert after['ctrl_rep1']['cohort'] == 'c1'
+    assert yaml.safe_load((tmp_path / 'registry' / 'p.yaml').read_text())['notes'] == ['written by hand']
+    assert said[-1] == 'hic register: registered already with these files and values: nothing changed'
+    assert not any('biological' in line for line in said)                           # no kind inferred or announced
+    assert main(['register', 'p', '--replicates', 'technical']) == 0                 # given: written, and said
+    said = capsys.readouterr().err
+    assert 'ctrl_rep1 biological_unit donor1 -> ctrl' in said
+    config.config.cache_clear()
+
+
+def test_an_assembly_the_maps_sizes_contradict_is_refused(tmp_path, monkeypatch, capsys):
+    _four(tmp_path, monkeypatch)                                       # hg38's chr1, chr2 and chrX
+    (tmp_path / 'a.mcool').write_bytes(b'x')
+    assert main(['register', 'x', str(tmp_path / 'a.mcool'), '--assembly', 'hg19']) == 2
+    said = capsys.readouterr().err
+    assert "the map's chr1 is 248,956,422 bp, hg19's is 249,250,621 bp; the map's sizes are hg38's" in said
+    assert main(['register', 'x', str(tmp_path / 'a.mcool'), '--assembly', 'GRCh38']) == 0
+    config.config.cache_clear()

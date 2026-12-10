@@ -180,8 +180,9 @@ A call that runs jobs can take many minutes (a query's first run on large maps: 
 a time limit, start the call in the background with your shell tool's own background mode and its longest timeout
 (Claude Code: run_in_background with timeout 7200000; not a trailing `&`, which Claude Code stops to ask about), so the
 call is not stopped at the default limit, and then run `hic wait`, with
-your shell tool's longest timeout (Claude Code: 600000 ms): it prints a line a minute (the step, the time, the jobs
-done) and, when the call ends, its run log line and the RESULT.md to read whole. If it says the call is still running,
+your shell tool's longest timeout (Claude Code: 600000 ms): it prints a line when the step or the jobs done change
+(a short line for a minute in which nothing moved) and, when the call ends, its run log line and the RESULT.md to read whole. A query or measure runs in a process of its
+own: if your shell call or your session is stopped, the call goes on, and `hic wait <call id>` picks it up. If it says the call is still running,
 run `hic wait` again. Do not poll job folders or loop on `sleep`. Coming back later: `hic history` lists the sessions
 and calls; `hic ui` shows them all.
 
@@ -191,8 +192,9 @@ Keep to `hic` calls where one exists. While this skill is active, Claude Code ru
 permission prompt: {", ".join(f"`hic {c}`" for c in ANALYSIS_COMMANDS)}. The others (`hic python`, `hic export`,
 `hic clean`, `hic setup`, `hic ask`) ask the user first, as any other command does.
 When you need code of your own (a figure, a table hic does not make), write the script in the user's project folder,
-not in /tmp, so the user keeps it, and run it with `hic python <script> [args]`: the Python hic uses, with
-`import hicrun` working (the API: `hic describe --api`). To write the methods of an analysis for a paper, start from
+not in /tmp, so the user keeps it, and run it with the user's own Python environment. A script that does
+`import hicrun` (the API: `hic describe --api`) runs with `hic python <script> [args]`: hic's own Python, which has
+hicrun and PyYAML and need not have numpy or pandas. To write the methods of an analysis for a paper, start from
 `hic methods [<session>|<number>]`: it is made from the ledger of that run (parameters, commits, images, the assets'
 sources), not from memory.
 

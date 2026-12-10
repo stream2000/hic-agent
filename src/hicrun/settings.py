@@ -60,7 +60,6 @@ RUNTIME = (
     Runtime('cache', 'path', '', 'Read-only folder of finished heavy job folders, copied in on a miss.'),
     Runtime('agent', 'choice', '', 'The coding agent hic ask starts; empty = the first one logged in (Claude Code, '
             'then Codex).', choices=('', 'claude', 'codex')),
-    Runtime('ask_full_access', 'bool', False, 'Let hic ask run Codex with full access on an Apptainer host.'),
     Runtime('ui_port', 'int', 8765, 'Local port of hic ui (127.0.0.1 only).', 'HICRUN_UI_PORT'),
     Runtime('serve_max_jobs', 'int', 2, 'Questions hic serve runs at the same time; the others wait in the queue.',
             'HICRUN_SERVE_MAX_JOBS'),

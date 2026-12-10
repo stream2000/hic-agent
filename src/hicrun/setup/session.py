@@ -24,7 +24,7 @@ import os
 import sys
 import time
 
-from hicrun import config, runlog
+from hicrun import calls, config, runlog, session_folder
 from hicrun.setup import ask as asked
 
 OPEN_HOURS = runlog.CHAT_OPEN_HOURS
@@ -138,8 +138,9 @@ def answer(text, out=print):
     _calls(work, record)
     record.update(status='done', ended=asked.now())
     asked.write_session(folder, record)
+    session_folder.finish(work, record['id'])
     _point(work, record['id'], False)
-    out(f'hic session {record["id"]}: answer recorded ({len(record["calls"])} call(s) in this session). '
+    out(f'hic session {record["id"]}: answer recorded ({calls.session_count(work, record["id"])} in this session). '
         f'See it: hic ui; export it: hic export {record["id"]} <folder>')
     return record
 
@@ -152,7 +153,7 @@ def show(out=print):
         return
     state = 'open' if pointer.get('open') and runlog.chat_session(work) else 'closed'
     out(f'hic session {record["id"]} ({state}, {record.get("status")}): {len(record.get("turns") or [])} question(s), '
-        f'{len(asked.session_folders(work, record["id"]))} call(s); first: "{record.get("question")}"')
+        f'{calls.session_count(work, record["id"])}; first: "{record.get("question")}"')
 
 
 def main(argv=None):

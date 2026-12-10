@@ -49,3 +49,16 @@ body, input, aside { font-family: system-ui, -apple-system, "Segoe UI", Roboto, 
 .md-typeset .annotated pre > code,
 .md-typeset .grid.cards pre > code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .md-typeset .grid.cards pre { font-size: .9em; }
+
+/* Code in tables breaks only between words (the build wraps each word in .nw), never inside a name or an option; the first column (a field or a command)
+   does not break at all, so it takes the width it needs */
+.md-typeset table:not([class]) td code .nw { white-space: nowrap; }
+.md-typeset table:not([class]) td:first-child code { white-space: nowrap; }
+
+/* Page titles in the text colour, not the theme's light grey */
+.md-typeset h1 { color: var(--md-typeset-color); }
+
+/* In shell commands a port or an address is not a number to highlight */
+.md-typeset .language-sh, .md-typeset .language-bash, .md-typeset .language-console {
+  --md-code-hl-number-color: var(--md-code-fg-color);
+}

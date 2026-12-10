@@ -3,7 +3,8 @@
 the service). They run nothing: no query, measure, compare, ask, and no setting change.
 
 Each tool returns the text the command prints (`hic list`, `hic describe [--detail]`, `hic datasets`, `hic samples`,
-`hic history`, `hic problems`, `hic methods`, `hic settings`): the tool runs the command's own code in this process
+`hic history`, `hic problems`, `hic methods`; not `hic settings`: a remote agent changes none, and the pages it reads
+say the values a call used): the tool runs the command's own code in this process
 and returns what it wrote, so an agent reads the same page either way. `hic_result` returns a call's result file
 (RESULT.md, or the CARD.md or REPORT.md beside it) as the run log names it.
 
@@ -23,16 +24,14 @@ NAME = 'hicagent'
 _STRING = {'type': 'string'}
 TOOLS = [
     {'name': 'hic_list', 'title': 'hic list',
-     'description': 'Every verified query, measure and method note, one line each, grouped by analysis keyword (hic '
-                    'list [keyword]). Start here to find an analysis.',
-     'inputSchema': {'type': 'object', 'properties': {'keyword': {**_STRING, 'description': 'an analysis keyword or a '
-                                                                  'word such as TAD, loop, compartment'}}}},
+     'description': 'Every verified query, measure and method note, one line each, grouped by analysis (hic list '
+                    '[keyword]): what the library answers. Start here to find an analysis.',
+     'inputSchema': {'type': 'object', 'properties': {'keyword': {**_STRING, 'description': 'e.g. TAD, loop, '
+                                                                  'compartment'}}}},
     {'name': 'hic_describe', 'title': 'hic describe',
-     'description': 'For choosing: what each named asset answers and what not (hic describe a b). With detail=true, '
-                    'for running one: parameters, decisions, readings, limits, the call, outputs and sources (hic '
-                    'describe <name> --detail). With code=true (one name), the code behind it, numbered, for an agent that cannot '
-                    'open the file: a measure\'s recipe or a query\'s script; from_line continues a long file. With '
-                    'api=true, the call contract of import hicrun.',
+     'description': 'What each named analysis answers and what not. detail=true: its parameters, decisions, readings '
+                    'and the call, to read before running it; code=true (one name): the code behind it, from_line= '
+                    'goes on; api=true: the import hicrun contract.',
      'inputSchema': {'type': 'object', 'properties': {
          'names': {'type': 'array', 'items': _STRING, 'description': 'query, measure or method-note names'},
          'detail': {'type': 'boolean', 'default': False}, 'api': {'type': 'boolean', 'default': False},
@@ -40,47 +39,33 @@ TOOLS = [
     {'name': 'hic_datasets', 'title': 'hic datasets', 'description': 'The registered datasets: name and registration.',
      'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'hic_samples', 'title': 'hic samples',
-     'description': 'The samples of a dataset with condition, unit, cohort, pairs and resolutions, its registered '
-                    'feature files, notes and defaults (hic samples <dataset>; the depth columns, which run a job, are '
-                    'left to the command line).',
+     'description': 'A dataset\'s samples: condition, unit, cohort, pairs, resolutions, registered feature files, notes '
+                    'and defaults (hic samples <dataset>).',
      'inputSchema': {'type': 'object', 'properties': {'dataset': _STRING}, 'required': ['dataset']}},
     {'name': 'hic_history', 'title': 'hic history',
-     'description': 'One line per session and call of the work folder, in local time, newest last (hic history -n N).',
-     'inputSchema': {'type': 'object', 'properties': {'n': {'type': 'integer', 'description': 'the last N; 0: all; '
-                                                                     'default the history_lines setting'}}}},
+     'description': 'One line per session and call of the work folder, newest last: the call numbers hic_result '
+                    'takes (hic history -n N).',
+     'inputSchema': {'type': 'object', 'properties': {'n': {'type': 'integer', 'description': 'the last N; 0: all'}}}},
     {'name': 'hic_result', 'title': "a call's result page",
-     'description': "A call's result file as the run log names it: RESULT.md (what the call printed), or the card "
-                    '(CARD.md, for people) or the full report (REPORT.md) beside it. hic_history numbers the calls. '
-                    'page=files lists the tables the call wrote; file=<name> reads one of them (a page of rows, '
-                    'from_row to go on) or returns a figure as an image. Contact matrices are not read this way.',
+     'description': "A call's result page (RESULT.md; page=card or report beside it). page=files lists what the call "
+                    "wrote, its jobs' tables and figures included; file=<name> reads a table a page of rows at a time "
+                    '(from_row= goes on) or returns a figure. Contact matrices are not read this way.',
      'inputSchema': {'type': 'object', 'properties': {
-         'call': {'type': ['integer', 'string'], 'description': 'the run log number, or "last"'},
-         'page': {'type': 'string', 'enum': ['result', 'card', 'report', 'files'], 'default': 'result',
-                  'description': '"files" lists what the call wrote (name, size, rows of a table)'},
-         'file': {'type': 'string', 'description': 'a table or text file of the call (a name from page=files, or a '
-                                                   'path under the work folder), read a page of rows at a time; a '
-                                                   'figure (.png) comes back as an image'},
-         'from_row': {'type': 'integer', 'description': 'with file: the first data row to read (1 is the first; the '
-                                                        'header line comes with every page)', 'default': 1}},
+         'call': {'type': ['integer', 'string'], 'description': 'the number hic_history gives, or "last"'},
+         'page': {'type': 'string', 'enum': ['result', 'card', 'report', 'files'], 'default': 'result'},
+         'file': {'type': 'string', 'description': 'a name page=files lists'},
+         'from_row': {'type': 'integer', 'default': 1}},
          'required': ['call']}},
     {'name': 'hic_problems', 'title': 'hic problems',
-     'description': "Every problem of this work folder's calls, once (PROBLEMS.md), with the open forks and the "
-                    'decisions the calls used.',
+     'description': "Every problem of this work folder's calls, once, with the open forks and the decisions the calls "
+                    'used (PROBLEMS.md): read it before answering.',
      'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'hic_methods', 'title': 'hic methods',
-     'description': 'A methods section from the ledger of a run: commits, images, parameters and sources (hic methods '
-                    '[<session>|<number>] [--bib]).',
-     'inputSchema': {'type': 'object', 'properties': {'run': {**_STRING, 'description': 'a session id or run log '
+     'description': 'A methods section drafted from a run\'s ledger: commits, images, parameters and sources (hic '
+                    'methods [<session>|<number>] [--bib]).',
+     'inputSchema': {'type': 'object', 'properties': {'run': {**_STRING, 'description': 'a session id or call '
                                                               'number; default the last'},
                                                       'bib': {'type': 'boolean', 'default': False}}}},
-    {'name': 'hic_settings', 'title': 'hic settings (read only)',
-     'description': 'The runtime settings with where each value comes from and the laboratory defaults in force (hic '
-                    'settings); what='
-                    'parameters lists the parameters a laboratory may set (name= one measure or query); what=history '
-                    'the changes. Changing a setting is left to hic settings set and the hic ui page.',
-     'inputSchema': {'type': 'object', 'properties': {
-         'what': {'type': 'string', 'enum': ['show', 'parameters', 'history'], 'default': 'show'},
-         'name': {**_STRING, 'description': 'parameters: a measure or query; history: a setting key'}}}},
 ]
 
 
@@ -113,11 +98,6 @@ def _argv(name, args):
         return ['problems']
     if name == 'hic_methods':
         return ['methods'] + ([str(args['run'])] if args.get('run') else []) + (['--bib'] if args.get('bib') else [])
-    if name == 'hic_settings':
-        what = args.get('what') or 'show'
-        if what not in ('show', 'parameters', 'history'):
-            raise ToolError('what is show, parameters or history (changes are made with hic settings set or hic ui)')
-        return ['settings', what] + ([str(args['name'])] if args.get('name') and what != 'show' else [])
     raise ToolError(f'no tool {name!r}; tools: {", ".join(t["name"] for t in TOOLS)}')
 
 
@@ -178,31 +158,114 @@ IMAGE_LIMIT = 4_000_000
 COUNT_LIMIT = 50_000_000                # a table larger than this is listed without its row count
 
 
-def files_text(entry):
-    folder = _result_file(entry).parent
-    lines = [f'Call {entry["number"]} ({entry["kind"]} {entry["name"]}) wrote, in {folder}:']
+def _work():
+    from hicrun import config
+    return config.work().expanduser().resolve()
+
+
+def _rows(table):
+    import csv
+    try:
+        with open(table, newline='') as handle:
+            return list(csv.DictReader(handle, delimiter='\t'))
+    except OSError:
+        return []
+
+
+def _store():
+    from hicrun import config
+    store = config.heavy_store()
+    return store.expanduser().resolve() if store else None
+
+
+def _folders(folder, work):
+    """(the step folders of a query's call, the out/ folders of the jobs of the call and of its steps), inside the
+    work folder or the heavy-job store (a job reused from the store is answered in its folder there): what jobs.tsv
+    and steps.tsv name."""
+    steps, outs, todo = [], [], [folder]
+    store = _store()
+    while todo:
+        here = todo.pop(0)
+        for row in _rows(here / 'jobs.tsv'):
+            out = Path(row.get('folder') or '').resolve() / 'out'
+            if (row.get('folder') and out.is_dir() and out not in outs
+                    and (out.is_relative_to(work) or store and out.is_relative_to(store))):
+                outs.append(out)
+        for row in _rows(here / 'steps.tsv'):
+            step = Path(row.get('result') or '').resolve().parent
+            if row.get('result') and step.is_dir() and step.is_relative_to(work) and step not in steps + [folder]:
+                steps.append(step)
+                todo.append(step)
+    return steps, outs
+
+
+def call_files(entry, work=None):
+    """{name: path} of everything a call wrote that hic_result reads: the files of its folder by their names there,
+    and the files of its steps' folders and of its jobs' out/ folders (where the tables and figures its page names
+    are) by their paths under the work folder."""
+    folder, work = _result_file(entry).parent, Path(work) if work else _work()
+    found = {}
     for path in sorted(p for p in folder.rglob('*') if p.is_file() and not p.name.startswith('.')):
+        found[path.relative_to(folder).as_posix()] = path
+    steps, outs = _folders(folder, work)
+    store = _store()
+    for place in steps + outs:
+        for path in sorted(p for p in place.rglob('*') if p.is_file() and not p.name.startswith('.')):
+            real = path.resolve()
+            if real.is_relative_to(work):
+                found.setdefault(real.relative_to(work).as_posix(), path)
+            elif store and real.is_relative_to(store):          # named in the store, never by its server path
+                found.setdefault('heavy_store/' + real.relative_to(store).as_posix(), path)
+    return found
+
+
+def files_text(entry):
+    found = call_files(entry)
+    lines = [f'Call {entry["number"]} ({entry["kind"]} {entry["name"]}) wrote (names in its folder; the tables and '
+             'figures of its jobs and steps by their path in the work folder):']
+    for name, path in found.items():
         size = path.stat().st_size
         extra = ''
         if path.suffix.lower() in {'.tsv', '.csv'} and size <= COUNT_LIMIT:
             with path.open('rb') as handle:
                 extra = f', {max(sum(1 for _ in handle) - 1, 0)} rows'
-        lines.append(f'- {path.relative_to(folder).as_posix()} ({size} bytes{extra})')
-    lines.append('Read one with file=<name>; from_row goes on in a long table.')
+        lines.append(f'- {name} ({size} bytes{extra})')
+    lines.append('Read one with file=<name as listed> (a file name alone when only one has it); from_row goes on in a '
+                 'long table.')
     return '\n'.join(lines)
+
+
+def pick(found, name, whose, base=None):
+    """The file of a listing ({name: path}) that `name` names: a name as listed, its path under `base`, or a file name
+    that only one of them has. Nothing outside the listing is opened: the one rule for what hic_result and the Files
+    view of the pages read (a call's files, call_files; a session's, session_folder.files)."""
+    name = str(name)
+    if name in found:
+        return found[name]
+    paths = {p.resolve(): p for p in found.values()}
+    given = Path(name) if Path(name).is_absolute() or base is None else Path(base) / name
+    if given.resolve() in paths:
+        return paths[given.resolve()]
+    same = [k for k in found if k == name or k.endswith('/' + name)]
+    if len(same) == 1:
+        return found[same[0]]
+    if same:
+        raise ToolError(f'{len(same)} files of {whose} end in {name!r}: ' + ', '.join(same) + '; give one of these')
+    raise ToolError(f'no file {name!r} among what {whose} wrote')
+
+
+def _named(entry, name, work=None):
+    """The file of the call that `name` names (pick over call_files): no other call's or session's files."""
+    try:
+        return pick(call_files(entry, work), name, f'call {entry["number"]}', Path(work) if work else _work())
+    except ToolError as exc:
+        raise ToolError(f'{exc}; page=files lists them' if str(exc).startswith('no file') else str(exc)) from None
 
 
 def read_file(entry, name, from_row=1):
     """A page of a text file or table the call wrote (the header comes with every page), or a figure as an image
-    content block. Only files under the work folder are read."""
-    from hicrun import config
-    folder = _result_file(entry).parent
-    work = config.work().expanduser().resolve()
-    path = (folder / str(name)).resolve()
-    if not path.is_relative_to(work):
-        raise ToolError(f'{name!r} is outside the work folder; hic_result page=files lists what the call wrote')
-    if not path.is_file():
-        raise ToolError(f'no file {name!r} in the folder of call {entry["number"]}; page=files lists them')
+    content block. Only the files call_files lists are read."""
+    path = _named(entry, name)
     suffix = path.suffix.lower()
     if suffix in IMAGE_TYPES:
         if path.stat().st_size > IMAGE_LIMIT:
@@ -277,15 +340,24 @@ def call_tool(name, args):
     return text or '(no output)', code != 0
 
 
+def relative(text):
+    """`text` with the work folder's paths written relative to it: a remote agent reads results with the tools, not
+    with the server's paths (which also name the account and the folders of the server)."""
+    from hicrun import config
+    roots = {str(p) for p in (config.work().expanduser(), _work()) if p.is_absolute() and len(p.parts) > 1}
+    for root in sorted(roots, key=len, reverse=True):
+        text = text.replace(root.rstrip('/') + '/', '').replace(root, '.')
+    return text
+
+
 def _version():
     from hicrun.setup.doctor import version
     return version().split(' ')[1] if ' ' in version() else '0'
 
 
-def handle(message, backend=None):
-    """The response to one JSON-RPC message (None for a notification). `backend` (hic serve over HTTP) adds its own
-    tools: `backend.TOOLS` (definitions) and `backend.call(name, arguments) -> (text, is_error)`; the stdio server has
-    none and stays read-only."""
+def handle(message, tools, call, instructions):
+    """The response to one JSON-RPC message (None for a notification). `tools` are the service's own tool definitions,
+    beside the read-only TOOLS, and `call(name, arguments) -> (text, is_error)` runs them (hicrun.serve.mcp_http)."""
     if not isinstance(message, dict) or message.get('jsonrpc') != '2.0' or 'method' not in message:
         return _error(message.get('id') if isinstance(message, dict) else None, -32600, 'invalid request')
     method, mid, params = message['method'], message.get('id'), message.get('params') or {}
@@ -295,27 +367,19 @@ def handle(message, backend=None):
         asked = params.get('protocolVersion')
         return _ok(mid, {'protocolVersion': asked if asked in SUPPORTED else SUPPORTED[0],
                          'capabilities': {'tools': {'listChanged': False}},
-                         'serverInfo': {'name': NAME, 'title': 'HiCAgent' if backend else 'HiCAgent (read only)',
-                                        'version': _version()},
-                         'instructions': backend.INSTRUCTIONS if backend else
-                         'Read-only tools of the hic command: find an analysis (hic_list, '
-                         'hic_describe), see the data (hic_datasets, hic_samples), the run history '
-                         'and result pages (hic_history, hic_result, hic_problems, hic_methods) and '
-                         'the settings. Running an analysis is done with the hic command line.'})
+                         'serverInfo': {'name': NAME, 'title': 'HiCAgent', 'version': _version()},
+                         'instructions': instructions})
     if method == 'ping':
         return _ok(mid, {})
-    extra = list(backend.TOOLS) if backend else []
     if method == 'tools/list':
-        return _ok(mid, {'tools': TOOLS + extra})
+        return _ok(mid, {'tools': TOOLS + list(tools)})
     if method == 'tools/call':
         name = params.get('name')
-        if name not in {t['name'] for t in TOOLS + extra}:
+        own = {t['name'] for t in tools}
+        if name not in own | {t['name'] for t in TOOLS}:
             return _error(mid, -32602, f'unknown tool {name!r}')
-        if backend and name in {t['name'] for t in extra}:
-            text, failed = backend.call(name, params.get('arguments') or {})
-        else:
-            text, failed = call_tool(name, params.get('arguments') or {})
-        content = text if isinstance(text, list) else [{'type': 'text', 'text': text}]
+        text, failed = (call if name in own else call_tool)(name, params.get('arguments') or {})
+        content = text if isinstance(text, list) else [{'type': 'text', 'text': relative(text)}]
         return _ok(mid, {'content': content, 'isError': failed})
     return _error(mid, -32601, f'method not found: {method}')
 

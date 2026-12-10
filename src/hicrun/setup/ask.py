@@ -10,25 +10,29 @@ work with `hic` (no loop, retry or planning of hic ask's own).
 The agent starts non-interactively in its own session folder, <work>/sessions/<id>/, with a short prompt: the question,
 where the data are, and to use `hic` (run `hic guide` first). hic writes its results to the work folder as for any call
 (HICRUN_WORK is set to it). The screen shows each `hic` call as it starts and the run log line when it ends, not the raw
-transcript; Ctrl-C stops the agent and marks the session stopped. At the end the answer is printed, with the commands
-that show the session (`hic ui`) and export it (`hic export`).
+transcript; Ctrl-C stops the agent and marks the session stopped. At the end the folder is put in order and its
+README.md written (hicrun.session_folder, which sets the folder's layout), and the answer is printed, with the commands
+that show the session (`hic ui`) and export it (`hic export`) and the folder.
 
 The session record, <work>/sessions/<id>/session.json (read by `hic ui` and `hic export`): id, question, agent,
 agent_version, model, started, ended, status (running, done, failed, stopped), error (why it failed, when hic
 caught it), pid and host (of the hic process that runs it: a `running` session whose process is gone reads as failed),
-data, answer (answer.md), transcript
-(transcript.jsonl), call_attribution (session_id), calls (the call folders,
-relative to the work folder), command (the agent's argv; the prompt went on stdin and is prompt.md), access, usage,
-cost_usd, exit_code.
+data, answer (answer.md), transcript (log/transcript.jsonl), call_attribution (session_id), calls (the call folders,
+relative to the work folder), command (the agent's argv; the prompt went on stdin and is log/prompt.md), access,
+own_code (the mode that ran), usage, cost_usd, exit_code, moved (what was put in place at the end), report.
 
-What the agent may do: Claude Code edits in its session and work folders and runs hic's analysis commands
-(agents.ANALYSIS_COMMANDS) and the reading commands ls, cat, head, tail, wc and grep; anything else, `hic python` and
-scripts of its own included, is refused (no prompt is shown), and the prompt says so. Codex runs in its workspace-write sandbox with network and the hic
-folders writable when the engine is Docker or Podman. Apptainer cannot start inside Codex's sandbox (no /dev/fuse
-there), so with Apptainer Codex would need full access (danger-full-access, no approvals): hic ask refuses that unless
-you opt in, once with --full-access or for good with `ask_full_access: true` in the config file; `--agent claude` needs
-no such access. With no usable container engine hic ask refuses before the agent starts. The session's `access` says
-which mode ran. The prompt tells the agent to write only in its session folder and never to change the input files."""
+What the agent may do (decide; the same rule for Claude Code and Codex): where Apptainer runs the jobs, it runs
+anything, code of its own included, inside an Apptainer sandbox, as the evaluation runs it (hicrun.sandbox; see
+sandbox_command for what it sees): Claude Code with its permission prompts skipped, Codex with full access and no
+approvals. Where there is no such sandbox (Docker, Podman, a Mac), Claude Code edits in its session and work folders
+and runs hic's analysis commands (agents.ANALYSIS_COMMANDS) and the reading commands ls, cat, head, tail, wc and grep
+(anything else, `hic python` and scripts of its own included, is refused, and the prompt says so); Codex runs in its
+own workspace sandbox with network and the hic folders writable, which Docker or Podman jobs start from; on an
+Apptainer host where no sandbox starts, Codex is refused. A hic serve profile can say otherwise (`own_code:`). The
+first lines of the run say which mode ran, and the session's `access` records it. When the run ends, however it
+ends, the hic calls the agent left running are stopped (a rerun reuses their finished jobs). With no usable container
+engine hic ask refuses before the agent starts. The prompt tells the agent to write only in its session folder, each
+file in its place, and never to change the input files."""
 import argparse
 import getpass
 import json
@@ -38,10 +42,11 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from hicrun import config, runlog
+from hicrun import config, runlog, session_folder
 from hicrun.setup import agents as agent_setup
 from hicrun.setup import repo, say
 
@@ -119,9 +124,28 @@ def resolve_data(items, session_id, out=say):
 NO_OWN_CODE = f'''
 In this run only hic's analysis commands ({", ".join(agent_setup.ANALYSIS_COMMANDS)}) and ls, cat, head, tail, wc and
 grep run; `hic python`, other programs and scripts of your own are refused.'''
+SANDBOX_CODE = '''
+Code of your own (a figure, a table) runs too: this run is a sandbox that sees this folder, the work folder, the
+registered maps, the references and the analysis images. A file on this machine is visible here only when it is
+registered or was given with the question; `hic register` works here for a public URL (downloaded once). Its own
+Python has no numpy, pandas or matplotlib: run such a script in one of the images in {images}
+(`apptainer exec <image>.sif <command>`).{python}'''
 
 
-def prompt_text(question, datasets, files, work, folder, own_code=True):
+def image_python():
+    """The sentence that names the image Python with numpy, pandas and matplotlib (the main analysis image, or its
+    light stand-in, as images.yaml records its `python`), as the evaluation's prompt names it; '' when not here."""
+    from hicrun import catalog, fetch
+    name = fetch.substitute(None, 'custardpy-3.6.1')[0]
+    record = catalog.images().get(name) or {}
+    sif = config.images() / str(record.get('local') or '')
+    if not record.get('python') or not record.get('local') or not sif.is_file():
+        return ''
+    return f' In {sif.name}, the Python with numpy, pandas and matplotlib is `{record["python"]}`.'
+
+
+def prompt_text(question, datasets, files, work, folder, own_code=''):
+    """The agent's prompt; `own_code` is the paragraph of its access (Access.prompt)."""
     if datasets:
         listed = ', '.join(f'`{n}`' for n in datasets)
         where = f'The data: dataset {listed} (registered; `hic samples <dataset>` shows its samples and files).'
@@ -138,10 +162,12 @@ then find the analysis: `hic list` → `hic describe <name>` → `hic describe <
 `hic query`, `hic measure` or `hic compare`. Read each call's page (its RESULT.md, which the call prints when it ends)
 whole too: do not cut it or a hic command's output with head, tail or grep, as its problems, choices and readings
 are spread over the whole page. A call that outlasts your shell call: start it with your shell tool's
-background mode and its longest timeout (not a trailing `&`, which is refused here), then `hic wait` (a line a minute;
-run it again until the call ends).
-hic writes its results and its run log to {work} (RUNLOG.md, PROBLEMS.md). Write any file of your own only in this
-folder ({folder}); never change the input files.{"" if own_code else NO_OWN_CODE}
+background mode and its longest timeout (not a trailing `&`, which is refused here), then `hic wait` (a line when the
+call moves on; run it again until the call ends).
+hic writes its results and its run log to {work} (RUNLOG.md, PROBLEMS.md). Write files of your own only in this
+folder ({folder}), each in its place: scripts in scripts/, figures in figures/, tables in tables/ (the folder's README.md,
+which hic writes when the run ends, lists them); never change the input files.{
+own_code.format(images=config.images(), python=image_python()) if '{python}' in own_code else own_code}
 
 End with your answer to the question: the conclusion, the numbers it rests on (from the call pages, with the
 problems the calls reported that touch it), and what the data cannot tell.
@@ -153,49 +179,215 @@ def engine_name():
     return doctor.engine_info().get('name', '')
 
 
-def check_access(agent, full_access=False):
-    """The engine's name, after refusing (SystemExit, before anything starts) what hic ask does not do by default: a
-    run with no container engine, and Codex with full access, which Apptainer needs (see the module text)."""
-    eng = engine_name()
+OWN_CODE = ('sandbox', 'off', 'host')      # a profile's own_code, and the mode a run records
+NO_SANDBOX = 'no sandbox here'
+
+
+@dataclass(frozen=True)
+class Access:
+    """How a headless run's agent runs code of its own: the mode, the run's `access:` line, the prompt's paragraph,
+    and why it cannot start here ('' when it can)."""
+    mode: str
+    note: str
+    prompt: str = ''
+    refusal: str = ''
+
+
+def decide(agent, eng, profile=None):
+    """The Access of a headless run, one rule for Claude Code and Codex (the module text): 'sandbox' where Apptainer
+    runs the jobs and the sandbox starts; 'host' only when a profile says own_code: host; else 'off', with the reason
+    (no sandbox here, or the profile's own_code: off). The run's first lines, `hic doctor` and hic serve read it."""
+    from hicrun import sandbox
+    asked = (profile or {}).get('own_code') or 'sandbox'
     if not eng:
         from hicrun.setup.doctor import APPTAINER_INSTALL
-        raise SystemExit('hic ask: no container engine is usable (`hic doctor` says why), and every hic analysis runs '
-                         f'in one. Install one: {APPTAINER_INSTALL}')
-    if agent == 'codex' and eng not in ('docker', 'podman') and not (
-            full_access or config.config().get('ask_full_access') is True):
-        raise SystemExit(f'hic ask: Codex would need full access to run {eng}: {eng} cannot start inside Codex\'s '
-                         'sandbox (no /dev/fuse there), so Codex would run with no sandbox and no approvals. Use '
-                         '--agent claude (its tools are limited to hic\'s analysis commands), or accept it: '
-                         'hic ask --full-access ..., or `ask_full_access: true` in the config file for every run.')
-    return eng
-
-
-def agent_command(agent, folder, work, model=None, eng=None):
-    """(argv, access note) for the agent (check_access first). The prompt goes on stdin."""
-    if agent == 'claude':
-        argv = ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--add-dir', str(work),
-                '--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--allowedTools', *CLAUDE_TOOLS]
-        note = 'acceptEdits in the session and work folders; hic\'s analysis commands and reading commands allowed'
-        return argv + (['--model', model] if model else []), note
+        return Access('off', '', refusal='hic ask: no container engine is usable (`hic doctor` says why), and every hic '
+                      f'analysis runs in one. Install one: {APPTAINER_INSTALL}')
     if agent == 'agy':
-        # experimental: the prompt is the -p argument; only the final result event is read (see Follower)
-        argv = ['agy', '--output-format', 'stream-json', '--add-dir', str(work), '--mode', 'accept-edits', '--sandbox']
-        return argv + (['--model', model] if model else []), 'accept-edits mode in a sandbox; hic calls under its own approval'
-    folders = [work, config.images(), config.references()]
-    argv = ['codex', 'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', str(folder),
+        return Access('off', 'accept-edits mode in its own sandbox; hic calls under its own approval')
+    if asked == 'sandbox' and eng == 'apptainer' and sandbox.available():
+        return Access('sandbox', 'own code on, in an Apptainer sandbox (it sees the session and work folders, the '
+                      'registered maps, the references and the images); no permission prompts or approvals inside it',
+                      SANDBOX_CODE)
+    if asked == 'host':
+        return Access('host', 'own code on with no sandbox (own_code: host in the profile); no permission prompts')
+    why = 'own_code: off in the profile' if asked == 'off' else NO_SANDBOX
+    if agent == 'claude':
+        return Access('off', f'own code off ({why}): hic\'s analysis and reading commands only, edits in the session and '
+                      'work folders', NO_OWN_CODE)
+    refusal = '' if eng in ('docker', 'podman') else (
+        f'hic ask: Codex runs here only in an Apptainer sandbox, and none starts on this machine (`hic doctor`: Own '
+        f'code); {eng} cannot start inside Codex\'s own sandbox. Use --agent claude, or a hic serve profile with '
+        'own_code: host (no sandbox, at the operator\'s risk).')
+    return Access('off', f'own code off ({why}): Codex in its own workspace sandbox, with network and the hic folders '
+                  'writable', refusal=refusal)
+
+
+def agent_command(agent, binary, folder, work, model=None, mode='off'):
+    """The agent's argv from its binary (the prompt on stdin; agy's as -p): the harnesses differ only here. In a
+    sandbox or on the host, as eval/run.py launches them; off, Claude Code's allowed tools or Codex's own sandbox."""
+    free = mode in ('sandbox', 'host')
+    if agent == 'claude':
+        argv = [binary, '-p', '--output-format', 'stream-json', '--verbose'] + (
+            ['--dangerously-skip-permissions'] if free else
+            ['--add-dir', str(work), '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
+             '--allowedTools', *CLAUDE_TOOLS])
+        return argv + (['--model', model] if model else [])
+    if agent == 'agy':       # experimental: only the final result event is read (see Follower)
+        return [binary, '--output-format', 'stream-json', '--add-dir', str(work), '--mode', 'accept-edits',
+                '--sandbox'] + (['--model', model] if model else [])
+    argv = [binary, 'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', str(folder),
             '-o', str(folder / 'answer.md'), '-c', 'approval_policy="never"']
-    eng = engine_name() if eng is None else eng
-    if eng in ('docker', 'podman'):
+    if free:
+        argv += ['--sandbox', 'danger-full-access']
+    else:
         argv += ['--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=true']
-        for f in folders:
+        for f in (work, config.images(), config.references()):
             Path(f).mkdir(parents=True, exist_ok=True)
             argv += ['--add-dir', str(f)]
-        note = f'workspace-write sandbox with network ({eng} runs the jobs)'
-    else:
-        argv += ['--sandbox', 'danger-full-access']
-        note = f'danger-full-access, as asked: {eng} cannot start inside Codex\'s sandbox (no /dev/fuse there)'
+    return argv + (['-m', model] if model else []) + ['-']
 
-    return argv + (['-m', model] if model else []) + ['-'], note
+
+# ---- the sandbox of the agent's own code -------------------------------------------------------------------------
+
+PASS_ENV = ('HICRUN_', 'ANTHROPIC_', 'OPENAI_', 'BASH_')     # and the profile's own env keys (sandbox_command `keep`)
+PROXIES = ('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy')
+CONFIG_INSIDE = '/opt/hicrun-config'
+
+
+def _map_files(registry_file):
+    """The files a registration names (maps, feature files, tables), as written there (absolute, or relative to the
+    registration's folder) -> the file on disk."""
+    import yaml
+    found = {}
+
+    def walk(value):
+        if isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+        elif isinstance(value, str) and ('/' in value or '.' in value) and '\n' not in value and len(value) < 4096:
+            path = Path(value).expanduser()
+            path = path if path.is_absolute() else registry_file.parent / path
+            try:
+                if path.is_file():
+                    found[str(path.absolute())] = path.resolve()
+            except OSError:
+                pass
+    try:
+        walk(yaml.safe_load(registry_file.read_text()))
+    except (OSError, ValueError, yaml.YAMLError):
+        pass
+    return found
+
+
+def sandbox_command(folder, work, env, keep=(), agent='claude'):
+    """(argv, host env, box) that run the agent (Claude Code or Codex) in an Apptainer sandbox (hicrun.sandbox, the evaluation's). It sees,
+    read-write, the work folder (the session folder is in it), the images and the references (an image or a reference
+    a job first needs is fetched or built there), the registry folders and the download folder (config.data()), so the
+    agent registers maps as an agent with a shell does; read-only, hic's checkout and Python, the asset set, the
+    heavy-job store and cache, and every file a registration names. Its home and /tmp are folders of `box`, a private
+    temporary folder (0700) removed when the run ends. The processes inside keep the host's process ids, so the run's
+    calls can be stopped from outside (hicrun.detach). Its login and config files (sandbox.agent_binds; Codex's from
+    the CODEX_HOME of `env`, a profile's own, else the user's) are bound in its home. `env`: the environment `hic ask`
+    gives the agent; only its hic, provider (Anthropic, OpenAI) and shell-timeout variables, the proxies and the
+    profile's own keys (`keep`) go in, with a config file of this run's settings (and a copy of the settings database)
+    in place of the user's. Append the agent's argv (agent_command, mode 'sandbox')."""
+    import tempfile
+    box = Path(tempfile.mkdtemp(prefix='hic-sandbox-'))
+    try:
+        return _sandbox_in(box, folder, work, env, keep, agent)
+    except BaseException:
+        import shutil
+        shutil.rmtree(box, ignore_errors=True)        # nothing is left in /tmp by a sandbox that could not be made
+        raise
+
+
+def _sandbox_in(box, folder, work, env, keep, agent):
+    import yaml
+    from hicrun import data, sandbox, settings
+    home, tmp, var_tmp, root = box / 'home', box / 'tmp', box / 'var-tmp', box / 'rootfs'
+    for place in (home, tmp, var_tmp):
+        place.mkdir(parents=True, exist_ok=True)
+    own, logins, _ = sandbox.agent_binds(agent, home, env=env)
+    binds = sandbox.host_binds() + [own, (work, str(work), 'rw'), (home, '/home/agent', 'rw'), (tmp, '/tmp', 'rw'),
+                                              (var_tmp, '/var/tmp', 'rw')]
+    binds += logins + sandbox.engine_binds()
+    seen = {str(work)}
+
+    def add(target, source=None, mode='ro'):
+        target = str(target)
+        source = Path(source or target).resolve()
+        if target in seen or any(target.startswith(t.rstrip('/') + '/') for t in seen):
+            # under a folder already bound: reachable there, unless it is a link whose file lies outside that
+            # folder (a map linked from another disk): that file is bound at its own path, where the link points
+            if not source.exists() or any(str(source) == t or str(source).startswith(t.rstrip('/') + '/')
+                                          for t in seen):
+                return
+            target = str(source)
+        if source.exists():
+            seen.add(target)
+            binds.append((source, target, mode))
+    add(repo())
+    add('/etc/localtime')            # the records' times in the host's zone
+    if not sys.prefix.startswith('/usr'):
+        add(sys.prefix)
+    paths = {'HICRUN_ASSETS': Path(env.get('HICRUN_ASSETS') or config.assets()).expanduser().absolute(),
+             'HICRUN_IMAGES': config.images().expanduser().absolute(),
+             'HICRUN_REFERENCES': config.references().expanduser().absolute()}
+    paths['HICRUN_DATA'] = config.data().absolute()
+    for value in (paths['HICRUN_IMAGES'], paths['HICRUN_REFERENCES'], paths['HICRUN_DATA']):
+        value.mkdir(parents=True, exist_ok=True)       # written on first need: an image, a reference, a download
+        add(value, mode='rw')
+    folders = list(paths.values()) + [Path(v).expanduser().absolute() for v in (config.heavy_store(), config.cache()) if v]
+    for value in folders:
+        add(value)
+    for value in folders:        # an image or a reference linked from another disk: its target, at its own path
+        for place, dirs, files in os.walk(value):
+            for name in dirs + files:
+                link = Path(place) / name
+                if link.is_symlink() and link.exists() and not link.resolve().is_relative_to(value.resolve()):
+                    add(link.resolve())
+                    pointed = Path(place) / os.readlink(link)     # a link to a link: its own target path too
+                    if pointed != link.resolve():
+                        add(pointed, link.resolve())
+    roots = [r.expanduser().absolute() for r in config.registry_roots()]
+    for root_path in roots:
+        if root_path.suffix not in ('.yaml', '.yml'):
+            root_path.mkdir(parents=True, exist_ok=True)     # hic register writes here
+        add(root_path, mode='rw')
+    for registry_file in data._registry_files():
+        for target, source in _map_files(registry_file).items():
+            add(target, source)
+    sandbox.build(root, binds)
+    conf = root / CONFIG_INSIDE.lstrip('/')
+    conf.mkdir(parents=True, exist_ok=True)
+    values = {k: (str(v) if isinstance(v, Path) else v) for k, v in config.config().items()}
+    (conf / 'config.yaml').write_text(yaml.safe_dump(values, sort_keys=True))
+    if settings.db_path().is_file():
+        import shutil
+        shutil.copy2(settings.db_path(), conf / 'settings.db')
+    data_roots = sorted({'/' + Path(t).parts[1] for _, t, _ in binds[len(sandbox.host_binds()):]
+                         if t.startswith('/') and Path(t).parts[1] not in ('usr', 'etc', 'opt', 'dev', 'tmp', 'var')
+                         and t != '/home/agent' and not t.startswith('/home/agent/')})
+    inner = {k: v for k, v in env.items() if k.startswith(PASS_ENV) or k in PROXIES or k in keep}
+    inner.update({k: str(v) for k, v in paths.items()})
+    inner.update({'HICRUN_WORK': str(work), 'HICRUN_CONFIG': f'{CONFIG_INSIDE}/config.yaml',
+                  'HICRUN_REGISTRY': os.pathsep.join(map(str, roots)), 'HICRUN_PYTHON': sys.executable,
+                  **({'CODEX_HOME': '/home/agent/.codex'} if agent == 'codex' else {}),
+                  'HOME': '/home/agent', 'USER': 'agent', 'SHELL': '/bin/bash', 'LANG': 'C.UTF-8', 'TMPDIR': '/tmp',
+                  'PATH': f'/home/agent/.local/bin:/opt/agent:{repo() / "bin"}:/usr/bin:/bin',
+                  'SSL_CERT_FILE': str(sandbox.CA_FILE), 'GIT_CONFIG_NOSYSTEM': '1',
+                  'APPTAINER_NO_MOUNT': 'bind-paths', 'APPTAINER_CACHEDIR': '/tmp/apptainer-cache',
+                  'APPTAINER_TMPDIR': '/tmp', 'APPTAINER_BIND': ','.join([str(work), *data_roots])})
+    argv = sandbox.command(root, binds, [f'{k}={v}' for k, v in inner.items()], str(folder), gpu=bool(config.gpu()),
+                           own_pids=False)
+    host = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': os.environ.get('HOME', ''),
+            'APPTAINER_TMPDIR': str(tmp), 'XDG_RUNTIME_DIR': os.environ.get('XDG_RUNTIME_DIR', ''),
+            'DBUS_SESSION_BUS_ADDRESS': os.environ.get('DBUS_SESSION_BUS_ADDRESS', '')}
+    return argv, host, box
 
 
 # ---- following the agent --------------------------------------------------------------------------------------------
@@ -259,7 +451,8 @@ class Follower:
                 elif kind == 'item.completed':
                     if item.get('id') not in self.open and item.get('id') is not None:
                         self.started(item.get('id'), item.get('command', ''))   # no started event was sent
-                    self.ended(item.get('id'), item.get('exit_code') == 0)
+                    code = item.get('exit_code')     # `hic wait` exits 3 while the call still runs: not a failure
+                    self.ended(item.get('id'), code == 0 or code == 3 and 'hic wait' in self.open.get(item.get('id'), ''))
             elif kind == 'item.completed' and item.get('type') == 'agent_message':
                 self.final = item.get('text', '') or self.final
             elif kind == 'turn.completed':
@@ -303,14 +496,17 @@ def write_session(folder, record):
     tmp.replace(folder / 'session.json')
 
 
-def ask(question, agent='auto', data_items=(), model=None, full_access=False, out=say, *, session=None, profile=None,
+def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=None, profile=None,
         via='cli'):
     """Run one question to its end and return the session record. `session` is the id of a session hic serve queued (its
     folder and spec exist; the run takes it over); `profile` is the {name, harness, model, env} it runs under (env is
     handed to the agent and never recorded); `via` says where the question came from (cli, web, mcp)."""
     work = config.work().expanduser().resolve()
     chosen, why = choose_agent(agent, allow_agy=profile is not None)
-    eng = check_access(chosen['name'], full_access)
+    eng = engine_name()
+    access = decide(chosen['name'], eng, profile)
+    if access.refusal:            # before anything starts
+        raise SystemExit(access.refusal)
     work.mkdir(parents=True, exist_ok=True)
     if session:
         sid = session
@@ -322,18 +518,18 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
         folder.mkdir(parents=True)
         prior = {}
     out(f'hic ask: {chosen["name"]} {chosen["version"]} ({why}; {chosen["logged_in"] or "login not found"})')
-    out(f'  session {sid}: {folder}')
+    out(f'  session {sid}: {folder} (its README says what is where when the run ends)')
     datasets, files = resolve_data(list(data_items), sid, out=out)
-    prompt = prompt_text(question, datasets, files, work, folder, own_code=chosen['name'] != 'claude')
+    prompt = prompt_text(question, datasets, files, work, folder, access.prompt)
     fixed = (prior.get('spec') or {}).get('parameters') or []
     if fixed:       # only a run with parameters fixed at submit says so; every other prompt is unchanged
         prompt += ('\nFixed for this run by the person who asked (hic applies them to every call that does not give '
                    'the parameter; do not change them): '
                    + '; '.join(f'{p["target"]}.{p["param"]}={p["value"]}' for p in fixed) + '.\n')
-    (folder / 'prompt.md').write_text(prompt)
-    argv, note = agent_command(chosen['name'], folder, work, model, eng)
-    argv[0] = chosen['path']
-    out(f'  access: {note}')
+    session_folder.log(folder, 'prompt.md').write_text(prompt)
+    binary = f'/opt/agent/{chosen["name"]}' if access.mode == 'sandbox' else chosen['path']
+    argv = agent_command(chosen['name'], binary, folder, work, model, access.mode)
+    out(f'  access: {access.note}')
     first = len(runlog_lines(work)) + 1
     spec = prior.get('spec') or {
         'question': question, 'data': list(data_items),
@@ -344,8 +540,8 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
               'mode': 'interactive', 'spec': spec, 'queued_at': prior.get('queued_at'),
               'model': model or '', 'started': now(), 'ended': None, 'status': 'running',
               'pid': os.getpid(), 'host': os.uname().nodename,
-              'data': datasets + [p for _, p in files], 'answer': 'answer.md', 'transcript': 'transcript.jsonl',
-              'call_attribution': 'session_id', 'calls': [], 'command': argv, 'access': note,
+              'data': datasets + [p for _, p in files], 'answer': 'answer.md', 'transcript': 'log/transcript.jsonl',
+              'call_attribution': 'session_id', 'calls': [], 'command': argv, 'access': access.note, 'own_code': access.mode,
               'usage': {}, 'cost_usd': None, 'exit_code': None}
     write_session(folder, record)
     # Claude Code stops a shell call at 2 minutes unless the agent asks for more, a call it put in the background too
@@ -362,13 +558,19 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
     if fixed:
         env['HICRUN_JOB_PARAMS'] = json.dumps([{**p, 'by': spec.get('submitted_by') or getpass.getuser(),
                                                 'at': (record.get('queued_at') or now())[:10]} for p in fixed])
+    box = None
+    if access.mode == 'sandbox':        # the agent's argv runs inside; the agent's own environment goes in with it
+        wrap, env, box = sandbox_command(folder, work, env, keep=list((profile or {}).get('env') or {}),
+                                         agent=chosen['name'])
+        argv = wrap + argv
     follower = Follower(chosen['name'], work, first, sid, out=out)
     out('  working (Ctrl-C stops the agent); each hic call is shown as it starts:')
     status = 'failed'
     # a closed terminal (SIGHUP) or `kill` (SIGTERM) stops the agent like Ctrl-C: without this the agent ran on as an
     # orphan in its own session and the record said `running` for ever
     previous = {s: signal.signal(s, _interrupt) for s in (signal.SIGTERM, signal.SIGHUP)}
-    with open(folder / 'transcript.jsonl', 'w') as transcript, open(folder / 'agent.stderr', 'w') as err:
+    stderr = session_folder.log(folder, 'agent.stderr')
+    with open(session_folder.log(folder, 'transcript.jsonl'), 'w') as transcript, open(stderr, 'w') as err:
         if chosen['name'] == 'agy':
             argv = argv + ['-p', prompt]
         proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
@@ -395,6 +597,18 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
             record.update(ended=now(), status='failed', error=str(exc) or type(exc).__name__)
             write_session(folder, record)
             raise
+        finally:
+            # A call runs in a process of its own (hicrun.detach), so one the agent left running outlives it. When the
+            # run ends, however it ends, nobody reads such a call: it is stopped here, before the sandbox it runs in
+            # is removed (a rerun of the same command reuses its finished jobs).
+            from hicrun import detach
+            left = detach.stop(sid, work)
+            if left:
+                record['stopped_calls'] = left
+                out(f'  stopped the call(s) still running when the agent ended: {", ".join(left)}')
+            if box is not None:
+                import shutil
+                shutil.rmtree(box, ignore_errors=True)
     for s, handler in previous.items():
         signal.signal(s, handler)
     answer = folder / 'answer.md'
@@ -402,7 +616,6 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
         answer.write_text(follower.final.rstrip() + '\n')
     if status == 'done' and not (answer.is_file() and answer.read_text().strip()):
         status = 'failed'
-    stderr = folder / 'agent.stderr'
     tail = stderr.read_text(errors='replace').strip().splitlines()[-5:] if stderr.is_file() else []
     if status == 'failed':     # what the Session page shows later: the exit and the agent's last lines on stderr
         record['error'] = ((f'the agent exited with {proc.returncode}' if proc.returncode
@@ -411,28 +624,15 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
                    'usage': follower.usage, 'cost_usd': follower.cost, 'exit_code': proc.returncode,
                    'model': model or follower.model or ''})
     write_session(folder, record)
-    _report(work, sid, folder, record, out)
+    record = session_folder.finish(work, sid, tidy_up=True, report=True, out=out)
     out(f'  {status}: {follower.hic_calls} hic command(s); {len(record["calls"])} call(s) in {runlog.path(work)}')
     if answer.is_file() and answer.read_text().strip():
         out('\n' + answer.read_text().rstrip() + '\n')
     elif status == 'failed':
         out('  the agent gave no answer' + (':\n    ' + '\n    '.join(tail) if tail else ''))
-    out(f'See it: hic ui      Export it: hic export {sid} <folder>      Session: {folder}')
+    out(f'See it: hic ui      Export it: hic export {sid} <folder>')
+    out(f'Session folder: {folder} (its README says what is where)')
     return record
-
-
-def _report(work, sid, folder, record, out):
-    """An interactive session gets its report when it ends (hicrun.report); a failure to make it is recorded, and the
-    run's result stands."""
-    from hicrun import report
-    if record.get('mode') != 'interactive':
-        return
-    try:
-        record['report'] = str(report.build(work, sid).relative_to(folder))
-    except Exception as exc:
-        record['report_error'] = f'{type(exc).__name__}: {exc}'
-        out(f'  no report: {record["report_error"]}')
-    write_session(folder, record)
 
 
 def _interrupt(signum, frame):
@@ -459,8 +659,6 @@ def main(argv=None):
     p.add_argument('--data', nargs='+', default=[], metavar='DATA',
                    help='registered dataset names, or map files (path or condition=path); files become one dataset')
     p.add_argument('--model', help='the agent\'s model (its own names)')
-    p.add_argument('--full-access', action='store_true',
-                   help='let Codex run with no sandbox and no approvals, which Apptainer needs (see above)')
     args = p.parse_args(argv)
     if args.run_session:
         from hicrun.serve import jobs
@@ -468,7 +666,7 @@ def main(argv=None):
         return {'done': 0, 'stopped': 130}.get(record['status'], 1)
     if not args.question:
         p.error('give the question')
-    record = ask(args.question, args.agent, args.data, args.model, args.full_access)
+    record = ask(args.question, args.agent, args.data, args.model)
     return {'done': 0, 'stopped': 130}.get(record['status'], 1)
 
 

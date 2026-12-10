@@ -5,7 +5,8 @@
 
 One process: the history pages of `hic ui`, a Submit page, a queue that runs each question as a headless agent on this
 machine (Claude Code, Codex, Agy, with the model a profile names: hicrun.serve.profiles), and an MCP endpoint
-(POST /mcp) through which another agent can submit questions and read the answers. A job is a session
+(POST /mcp) through which an agent on another machine (an app on a laptop, through an SSH tunnel: laptop_text) finds,
+runs and reads analyses or hands a whole question over. A job is a session
 (hicrun.serve.jobs); when it ends it has a report (hicrun.report). It is for one lab's own machine, reached with
 `ssh -L`: it listens on 127.0.0.1 and has no password; --bind and --auth open it to a network, with HTTP basic
 authentication (admin:admin is the usual choice, and only keeps out an accidental visitor). There is no account
@@ -13,25 +14,61 @@ system.
 
 Batch runs (the evaluation launchers) do not use it."""
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from hicrun import config, settings
 
 
-def mcp_config_text(port, bind='127.0.0.1'):
-    host = '127.0.0.1' if bind in ('0.0.0.0', '::') else bind
-    url = f'http://{host}:{port}/mcp'
-    return f"""Register the HiCAgent service as an MCP server (it runs on {url}; from another machine, forward the port
-first: ssh -L {port}:127.0.0.1:{port} <server>).
+LOOPBACK = ('127.0.0.1', 'localhost', '::1', '0.0.0.0', '::')
+PORT = {'value': 8765}          # the port the server bound (ui.serve sets it)
 
-Claude Code:
-  claude mcp add --transport http --scope user hicagent {url}
 
-Codex (~/.codex/config.toml):
-  [mcp_servers.hicagent]
-  url = "{url}"
-"""
+def base_url():
+    """The address put in the links the tools return: serve_public_url, else this server on 127.0.0.1."""
+    return (settings.get('serve_public_url') or f'http://127.0.0.1:{PORT["value"]}').rstrip('/')
+
+
+DOCS = 'https://hicagent.japaneast.cloudapp.azure.com/docs/serve.html#from-your-laptops-app'
+
+
+def start_text(port, bind='127.0.0.1'):
+    """The two lines `hic serve` prints when it starts, for the person who started it at the server's terminal: where
+    the pages and the endpoint are, and where the laptop route is written. The tunnel and registration lines are not
+    printed here (the person on the laptop never sees this terminal): --print-mcp-config prints them to pass on."""
+    flag = '' if port == settings.get('ui_port') else f' --port {port}'
+    host = '127.0.0.1' if bind in LOOPBACK else bind
+    return (f'HiCAgent server at http://{host}:{port}/  (pages /, submit /submit, agents /mcp)\n'
+            f'From a laptop: {DOCS}; hic serve --print-mcp-config{flag} prints the lines for this machine\n')
+
+
+def laptop_text(port, bind='127.0.0.1'):
+    """How the user reaches this server from a laptop: one tunnel (this machine's own name and user) that serves both
+    the pages, in the browser, and /mcp, for the agent; the lines that register the endpoint in Claude Code, Codex
+    and the Claude desktop app; what to ask first. The endpoint's instructions tell that agent the rest. Printed by
+    --print-mcp-config, for the administrator to pass on to whoever works from a laptop."""
+    import getpass
+    import socket
+    url = f'http://127.0.0.1:{port}/mcp'
+    pages = (settings.get('serve_public_url') or f'http://127.0.0.1:{port}').rstrip('/') + '/'
+    target = '127.0.0.1' if bind in LOOPBACK else bind
+    host = f'{getpass.getuser()}@{socket.gethostname()}'
+    desktop = json.dumps({'mcpServers': {'hicagent': {'command': 'npx', 'args': ['-y', 'mcp-remote', url]}}})
+    lines = [
+        'From your laptop: one tunnel serves both the pages, in your browser, and /mcp, for your agent.',
+        '  1. Open it and keep it open while you work (the name you ssh to, if it is another):',
+        f'       ssh -N -L {port}:{target}:{port} {host}',
+        f'     The pages are then at {pages} (Submit, and every result page your agent links to).',
+        '  2. Register the endpoint in your agent, once:',
+        f'       Claude Code:  claude mcp add --transport http --scope user hicagent {url}',
+        f'       Codex:        codex mcp add hicagent --url {url}',
+        f'       Claude app:   claude_desktop_config.json (needs Node):  {desktop}',
+        '  3. Ask it: "What can I do with this?", or a question about your maps on the server, with their paths there.']
+    if bind not in LOOPBACK[:3]:
+        lines.append(f'  (It also listens on {bind}: on that network, {url.replace("127.0.0.1", socket.gethostname())} '
+                     'without the tunnel.)')
+    return '\n'.join(lines) + '\n'
 
 
 def main(argv=None):
@@ -41,11 +78,12 @@ def main(argv=None):
     p.add_argument('--auth', metavar='USER:PASSWORD', help='ask for HTTP basic authentication')
     p.add_argument('--max-jobs', type=int, help='questions run at the same time (default the serve_max_jobs setting, 2)')
     p.add_argument('--work', help='the work folder (default: the configured one)')
-    p.add_argument('--print-mcp-config', action='store_true', help='print how to register the MCP endpoint, and exit')
+    p.add_argument('--print-mcp-config', action='store_true', help='print how an agent on your laptop reaches the server '
+                   '(the tunnel, the lines that register the MCP endpoint), and exit')
     args = p.parse_args(argv)
     port = settings.get('ui_port') if args.port is None else args.port
     if args.print_mcp_config:
-        print(mcp_config_text(port, args.bind), end='')
+        print(laptop_text(port, args.bind), end='')
         return 0
     if args.auth and ':' not in args.auth:
         p.error('--auth is USER:PASSWORD')

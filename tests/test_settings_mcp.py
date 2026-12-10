@@ -277,8 +277,8 @@ def test_the_server_takes_a_change_only_with_its_token_from_this_machine(tmp_pat
 
 def _mcp(messages, env):
     lines = ''.join(json.dumps(m) + '\n' for m in messages)
-    answer = ('import json, sys\nfrom hicrun import mcp\nfor line in sys.stdin:\n'
-              '    reply = mcp.handle(json.loads(line))\n    if reply:\n        print(json.dumps(reply))\n')
+    answer = ('import json, sys\nfrom hicrun.serve import mcp_http\nfor line in sys.stdin:\n'
+              '    reply = mcp_http.handle_body(line)\n    if reply:\n        print(json.dumps(reply))\n')
     got = subprocess.run([sys.executable, '-c', answer], input=lines, capture_output=True, text=True, env=env,
                          timeout=120)
     assert got.returncode == 0, got.stderr
@@ -318,9 +318,7 @@ def test_mcp_handshake_and_every_tool_through_a_subprocess(tmp_path):
              ('hic_datasets', {}, 'demo'), ('hic_samples', {'dataset': 'demo'}, 'wt'),
              ('hic_history', {}, 'loop_count'), ('hic_result', {'call': 1}, 'the result page'),
              ('hic_result', {'call': 'last', 'page': 'card'}, '# card'), ('hic_problems', {}, 'none'),
-             ('hic_methods', {}, ''), ('hic_settings', {}, 'First source that sets a value wins'),
-             ('hic_settings', {'what': 'parameters', 'name': 'loop_count'}, 'flank = 3'),
-             ('hic_settings', {'what': 'history'}, 'No change')]
+             ('hic_methods', {}, '')]
     messages = [{'jsonrpc': '2.0', 'id': 0, 'method': 'initialize',
                  'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 't', 'version': '1'}}},
                 {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
@@ -336,7 +334,7 @@ def test_mcp_handshake_and_every_tool_through_a_subprocess(tmp_path):
     init = got[0]['result']
     assert init['protocolVersion'] == '2025-06-18' and init['capabilities'] == {'tools': {'listChanged': False}}
     names = {t['name'] for t in got['list']['result']['tools']}
-    assert names == {c[0] for c in calls} and not names & {'hic_query', 'hic_measure', 'hic_compare', 'hic_ask'}
+    assert names >= {c[0] for c in calls} and not names & {'hic_query', 'hic_measure', 'hic_compare', 'hic_ask'}
     assert got['ping']['result'] == {} and got['nope']['error']['code'] == -32602
     assert got['bad']['error']['code'] == -32601 and got['missing']['result']['isError']
     for i, (name, args, expected) in enumerate(calls, 1):

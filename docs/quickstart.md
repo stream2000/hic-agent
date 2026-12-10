@@ -6,7 +6,7 @@ source: "src/hicrun/setup/demo.py; src/hicrun/register.py; src/hicrun/setup/ask.
 
 # Quick start
 
-After [installing](install.md): check the setup, register your maps, ask your agent, read what it ran.
+After [installing](install.md): check the setup, describe your contact maps, ask your agent, read what it ran.
 
 ## 1. Check the setup
 
@@ -16,12 +16,19 @@ hic doctor
 
 Each line that is not ready ends with the command that fixes it. `Ready: nothing blocks a run` means you can go on.
 
-## 2. Register your maps
+From here your agent can take over: start it in your project folder (`cd <project>`, then `claude` or `codex`) and
+tell it where your contact maps are and what you want to know. The commands below are what it runs; you can type them
+yourself too.
 
-In your project folder, give the maps where they are:
+## 2. Describe your samples
+
+Work in your project folder: the folder where you run `hic` and your agent; results go into `./hic` there. Give the
+contact maps where they are. `hic register` records which file is which sample, condition and replicate (a sample
+sheet) as a dataset, without copying the files:
 
 ```sh
-hic register rad21 maps/UT_rep1.mcool maps/IAA_rep1.mcool --assembly mm10 --replicates biological
+hic register rad21 maps/UT_rep1.mcool maps/IAA_rep1.mcool \
+  --assembly mm10 --replicates biological
 ```
 
 Names such as `UT_rep1` give the condition and the replicate. [Your own data](your-data.md) covers names, replicates,
@@ -30,7 +37,7 @@ public URLs and the design fields.
 /// note | No maps at hand
 
 `hic demo` downloads two public Micro-C maps of mouse ES cells (chr1 and chr12; RAD21 degron untreated and after
-auxin, which removes cohesin; Hsieh et al. 2022, GEO GSE178982), registers them as the dataset `demo_rad21` and runs
+auxin, which removes cohesin; Hsieh et al. 2022, GEO GSE178982), describes them as the dataset `demo_rad21` and runs
 one composite analysis: do A/B compartments change when cohesin is removed? It also checks the install end to end.
 It takes about 10 minutes the first time, most of it downloading the maps, one container image and the mm10 genome
 (`hic demo --plan` says what is left to download). The examples below use it.
@@ -38,6 +45,11 @@ It takes about 10 minutes the first time, most of it downloading the maps, one c
 ///
 
 ## 3. Ask your coding agent
+
+The agent runs on the machine with the data, where you installed HiCAgent: ssh in (or open the folder with VS Code
+or Cursor Remote-SSH) and start it there. To stay in the app on your laptop instead, see
+[From your laptop's app](serve.md#from-your-laptops-app); the agent on the server can do more (see
+[Install](install.md)).
 
 /// tab | In your agent's chat
 
@@ -117,7 +129,7 @@ IAA vs UT, demo_rad21, 100 kb. 14 steps ok. Folder: ~/my-project/hic/queries/com
 </div>
 <div class="anno-note" markdown>
 
-**Problems.** What stops a reading from being read as it is, with this call's numbers and `->` what to do. Here: one
+**Problems.** What stops a value from being read as it is, with this call's numbers and `->` what to do. Here: one
 map per condition, so no test between conditions is possible.
 
 </div>
@@ -134,7 +146,7 @@ reference=UT, condition=IAA (yours); depth_draws=0 [maps differ in depth: 3.8× 
 </div>
 <div class="anno-note" markdown>
 
-**Choices.** The parameters you gave, and the defaults that are decisions. Here the data put one default in
+**Choices.** The parameters you gave, and the defaults that settle a data-dependent choice. Here the data put one default in
 question: the maps differ 3.8× in depth, and the line gives the call that reads them at equal depth.
 
 </div>
@@ -163,8 +175,8 @@ question: the maps differ 3.8× in depth, and the line gives the call that reads
 </div>
 <div class="anno-note" markdown>
 
-**Result.** One table per question: each reading, its value and what the value rests on. Rows that answer
-different questions about one thing stand side by side (here, segregation on three class sets).
+**Result.** One table per question: one value a row (the `reading` column names it) and what the value rests on.
+Rows that answer different questions about one thing stand side by side (here, segregation on three class sets).
 
 </div>
 </div>
@@ -205,4 +217,4 @@ Run in your project folder, `hic ui` serves its history on `http://127.0.0.1:876
 and answer, each call with its result page, problems and figures. On a remote machine, forward the port
 (`ssh -L 8765:127.0.0.1:8765 <host>`).
 
-**Next:** [Analyse your own maps](your-data.md).
+**Next:** [Your own data](your-data.md).

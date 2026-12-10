@@ -8,6 +8,7 @@
                needs is pulled or built there the first time (fetch.py)
   engine:      the container engine: apptainer, docker or podman (HICRUN_ENGINE; default the first of them found,
                engine.py)
+  data:        where `hic register` downloads a map given by a public URL, default ~/.hicagent/data
   registry:    a folder of dataset registrations (<name>.yaml), or a list of folders/files
   work:        where results and the ledger go (default ./hic under the current folder)
   cores:       cores this session may use (default: the process CPU affinity, or os.cpu_count() if unavailable)
@@ -26,7 +27,7 @@
                prints a short page saying so, and the process ends (exit 0). Job keys and results are unchanged. It is
                on when any source sets it (the environment, the config file in use, /etc/hicrun/config.yaml): a
                session started plan-only stays plan-only.
-  Runtime settings a laboratory changes (cores, gpu, prefer_light_images, heavy_store, cache, agent, ask_full_access,
+  Runtime settings a laboratory changes (cores, gpu, prefer_light_images, heavy_store, cache, agent,
                and the limits of hicrun.settings.RUNTIME) may also be kept in the settings database beside the config
                file (`hic settings`, the Settings page of `hic ui`): the environment wins over it, it wins over the file.
   prefer_light_images: default off (`prefer_light_images: true`, or HICRUN_PREFER_LIGHT_IMAGES=1; the environment
@@ -71,6 +72,7 @@ def _defaults():
         'assets': os.environ.get('HICRUN_ASSETS', str(repo / 'assets')),
         'references': os.environ.get('HICRUN_REFERENCES', str(Path.home() / '.hicagent/references')),
         'images': os.environ.get('HICRUN_IMAGES', str(Path.home() / '.hicagent/images')),
+        'data': os.environ.get('HICRUN_DATA', str(Path.home() / '.hicagent/data')),
         'registry': os.environ.get('HICRUN_REGISTRY', ''),
         'work': os.environ.get('HICRUN_WORK', ''),
         'cores': int(os.environ.get('HICRUN_CORES', '0') or 0),
@@ -86,7 +88,7 @@ def config():
         values.update({k: v for k, v in loaded.items() if v not in (None, '')})
     from hicrun import settings        # the settings database (hic settings, hic ui) over the file, under the env
     values.update(settings.database_values())
-    for key in ('HICRUN_ASSETS', 'HICRUN_REFERENCES', 'HICRUN_IMAGES', 'HICRUN_REGISTRY', 'HICRUN_WORK'):
+    for key in ('HICRUN_ASSETS', 'HICRUN_REFERENCES', 'HICRUN_IMAGES', 'HICRUN_DATA', 'HICRUN_REGISTRY', 'HICRUN_WORK'):
         if os.environ.get(key):
             values[key.split('_', 1)[1].lower()] = os.environ[key]
     if os.environ.get('HICRUN_CORES'):
@@ -102,6 +104,11 @@ def gpu():
 
 def assets():
     return Path(config()['assets'])
+
+
+def data():
+    """Where `hic register` downloads a contact map given by its public URL (<data>/<dataset>/<file>)."""
+    return Path(config()['data']).expanduser()
 
 
 def configured_assets():
@@ -183,8 +190,39 @@ def cores():
         return os.cpu_count() or 1
 
 
-def cores_text(limit=None):
-    return f'{cores() if limit is None else limit} cores (set cores: in the hicrun config or HICRUN_CORES to change it)'
+def check_cores(value):
+    """`cores=<n>` of a call, refused unless a whole number of at least 1."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f'cores={value!r}: give a whole number of cores, e.g. cores=8')
+    return value
+
+
+@contextlib.contextmanager
+def call_cores(value):
+    """`cores=<n>` of one query or measure (the command's word and the Python keyword alike): the cores the call's
+    jobs may use together, as HICRUN_CORES for the call's duration (a call it makes inherits it); None leaves them."""
+    if value is None:
+        yield
+        return
+    check_cores(value)
+    before = os.environ.get('HICRUN_CORES')
+    os.environ['HICRUN_CORES'] = str(value)
+    config.cache_clear()
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop('HICRUN_CORES', None)
+        else:
+            os.environ['HICRUN_CORES'] = before
+        config.cache_clear()
+
+
+def cores_text(limit=None, hint=True):
+    """'<n> cores' and how to change it (`hint`; a call's step lines say it once, runlog.once)."""
+    return f'{cores() if limit is None else limit} cores' + (
+        ' (cores=<n> on a hic query or measure for that call; cores: in the hicrun config or HICRUN_CORES for every '
+        'call)' if hint else '')
 
 
 def registry_roots():

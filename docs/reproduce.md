@@ -4,9 +4,9 @@ status: current
 source: "src/hicrun/ui/history.py; src/hicrun/methods.py; src/hicrun/export.py; src/hicrun/setup/session.py"
 ---
 
-# Come back to a run, write it up, replay it
+# Coming back and replaying
 
-Every call is kept in the work folder (`hic doctor` names it): its result page, its tables and a line in the **call
+Every call on your contact maps is kept in `./hic` in your project folder (`hic doctor` names it): its result page, its tables and a line in the **call
 log**, which records each job's script and image digests, inputs, parameters and output digests. The commands below
 read that record; none of them needs the agent.
 
@@ -24,7 +24,8 @@ A **session** is one question with its calls and answer: from `hic ask`, `hic de
 chat that ran `hic session start`. A bare `hic` names the last one. `hic ui` shows the same history in the browser:
 each question with its answer, each call with its result page, problems and figures. A session that ends in
 `hic ask` or `hic serve` also gets a **report**, `report/report.html` in the session folder: the answer beside the
-calls, which rule or setting made each choice, each problem once, the open forks and figures drawn from the output
+calls, which rule or setting settled each data-dependent choice, each problem once, the choices left open (open forks)
+and figures drawn from the output
 tables. No model writes any of it.
 
 ## Write the methods
@@ -41,7 +42,7 @@ Contact maps of dataset demo_rad21 (mm10, IAA 1 map, UT 1 map) were analysed wit
 ## References
 ```
 
-It lists every parameter as each job ran, the software and image digests, and the references each analysis cites;
+It lists every parameter as each job ran, the software and image digests, and the citations each analysis gives;
 `--bib` adds BibTeX. It is a draft: check it against the result pages.
 
 ## Export and replay
@@ -52,7 +53,7 @@ $ hic export 20261210-095925-b6d8 bundle --zip
 ~/bundle.zip
 ```
 
-The bundle holds the result pages and answers (open `results/index.html`), the record of every call and
+The package (the export bundle) is standalone: it holds the result pages and answers (open `results/index.html`), the record of every call and
 input, and two scripts. `reproduce.sh` reruns every job with the recorded library commit, image digests and
 parameters; `verify.sh` compares the new outputs with the recorded digests (Cooler files by content). A colleague
 replays it with HiCAgent installed and no agent:
@@ -72,8 +73,8 @@ MATCH Job 61 compare/strength_baseline-beside units
 197 matching output digest(s), 0 different or missing.
 ```
 
-Input maps with a public URL are downloaded and checked against their recorded digest. Reference files (the GC
-table, the genome) are not in the bundle: give a folder that holds them at the paths `inputs.json` lists, as the
+Input maps with a public URL are downloaded and checked against their recorded digest. The genome files (the GC
+table, the genome) are not in the package: give a folder that holds them at the paths `inputs.json` lists, as the
 second argument. Local paths and credentials are masked in the exported text.
 
 **Next:** [Defaults and the library](customize.md).

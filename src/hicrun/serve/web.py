@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from hicrun import data
 from hicrun.serve import assets as asset_versions
 from hicrun.serve import jobs, profiles
+from hicrun.ui.shell import Head
 
 MAX_FORM = 65536
 
@@ -46,12 +47,13 @@ def form_from(session_id):
     items = [str(i) for i in spec.get('data') or []]
     return {'question': spec.get('question', ''), 'data': next((i for i in items if i in names), ''),
             'files': ' '.join(i for i in items if i not in names), 'profile': (spec.get('profile') or {}).get('name', ''),
-            'assets': (spec.get('assets') or {}).get('ref') or '',
+            'model': (spec.get('profile') or {}).get('model') or '', 'own_code': spec.get('own_code') or '',
+            'assets': '' if (spec.get('assets') or {}).get('ref') in (None, 'default') else spec['assets']['ref'],
             'parameters': '\n'.join(f'{x["target"]}.{x["param"]}={x["value"]}' for x in spec.get('parameters') or [])}
 
 
 def submit_page(pages, notice='', form=None):
-    """The Submit form and the jobs beside it, as a page of `pages` (its header, its style)."""
+    """The Submit form, as a page of `pages` (in its shell)."""
     form = form or {}
     options = ''.join(f'<option value="{escape(n)}"' + (' selected' if form.get('data') == n else '') + f'>{escape(n)}'
                       + (f' — {escape(d)}' if d else '') + '</option>' for n, d in _datasets())
@@ -59,52 +61,46 @@ def submit_page(pages, notice='', form=None):
         found = profiles.load()
     except ValueError as exc:
         found, notice = [], notice or str(exc)
-    agents = ''.join(f'<option value="{escape(p["name"])}"' + (' selected' if form.get('profile') == p['name'] else '')
+    agents = ''.join(f'<option value="{escape(p["name"])}" data-model="{escape(p["model"])}"'
+                     + (' selected' if form.get('profile') == p['name'] else '')
                      + f'>{escape(p["name"])}' + (f' — {escape(p["note"])}' if p['note'] else '') + '</option>'
                      for p in found)
-    rows = []
-    for job in jobs.listing(8):
-        css = {'done': '', 'failed': ' failed', 'stopped': ' failed'}.get(job['status'], ' warn')
-        question = job['question'] if len(job['question']) <= 70 else job['question'][:67] + '…'
-        rows.append(f'<div class="job"><p><span class="status{css}">{escape(job["status"])}</span></p>'
-                    f'<p><a href="session-{quote(job["id"])}.html">{escape(question)}</a></p>'
-                    f'<p class="meta">{escape(job["profile"])}{" · " + escape(job["by"]) if job["by"] else ""}</p></div>')
-    side = ''.join(rows) or '<p class="meta">No questions yet.</p>'
+    models = ''.join(f'<option value="{escape(m)}">' for m in dict.fromkeys(p['model'] for p in found if p['model']))
+    chosen = next((p for p in found if p['name'] == form.get('profile')), found[0] if found else None)
+    # the own-code modes each profile can run here, with decide()'s sentence; the page shows the chosen profile's
+    modes = ''.join(f'<option value="{m}" data-profile="{escape(p["name"])}"'
+                    + (' selected' if form.get('own_code') == m and p is chosen else '')
+                    + (' hidden' if p is not chosen else '') + f'>{m}: {escape(note)}</option>'
+                    for p in found for m, note in jobs.own_code_choices(p))
     offered = asset_versions.refs()
     versions = '<option value="">the version this server runs</option>' + ''.join(
         f'<option value="{escape(v["ref"])}"' + (' selected' if form.get('assets') == v['ref'] else '') +
         f'>{escape(v["ref"])} · {v["sha"][:7]} · {escape(v["date"])}</option>' for v in offered)
     # Advanced is folded and empty by default: nothing is fixed unless a person writes it here
-    advanced = ('<details' + (' open' if form.get('parameters') or form.get('assets') else '') + '><summary>Advanced: asset '
-                'version, fixed parameters</summary>'
+    advanced = ('<details' + (' open' if form.get('parameters') or form.get('assets') or form.get('own_code') else '')
+                + '><summary>Advanced: own code, asset version, fixed parameters</summary>'
+                + '<label>Own code<select name="own_code" id="own-code"><option value="">the profile\'s setting</option>'
+                + modes + '</select></label>'
                 + (f'<label>Asset version<select name="assets">{versions}</select></label>' if offered else '')
                 + '<label>Parameters to fix for this run<textarea name="parameters" rows="3" placeholder="boundary_comparison.window=200000">'
                 + escape(form.get('parameters', '')) + '</textarea></label>'
                 '<p class="meta">One per line, <code>measure-or-query.parameter=value</code>; only parameters a laboratory may '
                 'set (<a href="settings-parameters.html">the list, with what each decision does</a>). Left empty, every '
                 'parameter keeps its definition\'s default and nothing is added to what the agent sees.</p></details>')
-    notice_html = f'<p class="status failed">{escape(notice)}</p>' if notice else ''
-    content = f'''<div class="submit"><div><h1>Ask a question about your Hi-C data</h1>
-<p class="meta">A headless agent on this server answers it with HiCAgent's verified analyses. The choices below are
-recorded with the run.</p>{notice_html}
-<form method="post" action="/submit" class="panel submit-form">
+    notice_html = f'<p class="fail">{escape(notice)}</p>' if notice else ''
+    body = f'''{notice_html}<form method="post" action="/submit" class="form">
 <label>Question<textarea name="question" required rows="5">{escape(form.get("question", ""))}</textarea></label>
 <label>Data<select name="data"><option value="">(none: the agent lists the registered datasets)</option>{options}</select></label>
 <label>Or files on this server<input name="files" placeholder="path/to/a.mcool or condition=path/to/b.mcool, separated by spaces" value="{escape(form.get("files", ""))}"></label>
-<label>Agent<select name="profile">{agents}</select></label>
-<p class="meta">The data stay on this server whichever agent is chosen.</p>{advanced}
-<button type="submit">Submit</button> <span class="meta">opens the run's page; it refreshes while the run goes on</span>
-</form></div>
-<aside><h2>Questions</h2><div class="panel">{side}</div></aside></div>'''
-    css = """<style>.submit{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:28px;align-items:start}
-@media(max-width:900px){.submit{grid-template-columns:1fr}}
-.submit-form label{display:grid;gap:4px;font-size:.88rem;color:var(--muted);margin-bottom:14px}
-.submit-form input,.submit-form select,.submit-form textarea{font:inherit;color:var(--ink);background:var(--bg);
-border:1px solid var(--line);border-radius:7px;padding:8px 10px;width:100%}
-.submit-form button{font:inherit;font-weight:650;border:0;border-radius:7px;padding:8px 20px;background:var(--accent);
-color:var(--surface);cursor:pointer}.job{border-top:1px solid var(--line);padding:8px 0}.job:first-child{border-top:0}
-.job p{margin:.1rem 0}</style>"""
-    return pages.html('Submit', css + content, 'submit')
+<label>Agent<select name="profile" id="profile">{agents}</select></label>
+<label>Model<input name="model" list="models" id="model" value="{escape(form.get("model", ""))}" placeholder="{escape((chosen or {}).get("model") or "the agent's default model")}"></label>
+<datalist id="models">{models}</datalist>{advanced}
+<p class="meta">The data stay on this server whichever agent is chosen. The choices are recorded with the run.</p>
+<button type="submit" class="primary">Submit</button> <span class="meta">opens the run's page; it refreshes while the run goes on</span>
+</form>'''
+    head = Head('Ask a question about your Hi-C data', nav='submit',
+                attrs=('A headless agent on this server answers it with HiCAgent\'s verified analyses',))
+    return pages.html(head, body)
 
 
 EXPORT_PATH = re.compile(r'^/export-([A-Za-z0-9][A-Za-z0-9_.-]*)\.zip$')
@@ -171,7 +167,7 @@ class App:
         body = handler.rfile.read(length).decode('utf-8', 'replace')
         if path == '/mcp':
             from hicrun.serve import mcp_http
-            reply = mcp_http.handle_body(body, 'mcp')
+            reply = mcp_http.handle_body(body)
             if reply is None:
                 self._send(handler, 202, '')
             else:
@@ -189,7 +185,8 @@ class App:
         items = [form.get('data', '')] + form.get('files', '').split()
         try:
             sid = jobs.submit(form.get('question', ''), items, form.get('profile') or None, via='web',
-                              assets=form.get('assets') or None, parameters=form.get('parameters', ''))
+                              assets=form.get('assets') or None, parameters=form.get('parameters', ''),
+                              model=form.get('model') or None, own_code=form.get('own_code') or None)
         except ValueError as exc:
             self._send(handler, 400, submit_page(self.pages(), str(exc), form))
             return True

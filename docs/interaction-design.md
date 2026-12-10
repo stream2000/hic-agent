@@ -28,6 +28,7 @@ the code against the design, and how to change it.
    agent's job.
 
 Non-goals:
+
 - steering the wording of the final answer;
 - raising a score;
 - a log viewer, log levels or more log files;
@@ -36,6 +37,7 @@ Non-goals:
 ## 2. Context
 
 **Who reads what.** Two kinds of reader see these outputs:
+
 - the tested agent, during the task;
 - people afterwards: judges, the portal, anyone auditing a run.
 
@@ -43,6 +45,7 @@ The two need different things. The agent needs what changes its next step. Peopl
 Writing one file for both readers was the main source of noise before this design.
 
 **How agents actually work.** These facts come from the 62 runs (section 8) and decide most of the design:
+
 - Agents run most measure calls inside their own Python scripts. Queries run in the background, because a query
   takes 30 minutes or more.
 - So the printout of a call rarely reaches the agent. What it reads is what it opens on its own.
@@ -50,6 +53,7 @@ Writing one file for both readers was the main source of noise before this desig
 - It writes its final answer from tables its own scripts build out of our per-sample values tables.
 
 **Constraints.**
+
 - The content-keyed job cache is fixed. Nothing written for the agent may enter a job key or a result folder's name.
 - Recipe code is not edited for wording, because editing a recipe changes its job keys.
 - Outputs are printed or written whole. When an output is long, the fix is the order of its parts, not paging.
@@ -68,7 +72,7 @@ own discussion; the Chinese name of each is in the Chinese mirror, [zh/interacti
 | Before a call | `hic describe <name> --detail`, for a query, a measure or a method note: the definition page without the brief entry | asset definition page |
 | After a call | `RESULT.md` in the call's folder, printed whole when the agent's call ends | call result |
 | After a call | `<work>/RUNLOG.md`, one line per call the agent made | run log |
-| While a call runs | `hic wait`: a line a minute, then the run log line and the call result's path (5.8) | wait |
+| While a call runs | `hic wait`: a line when the step or the jobs done change (a short one for a quiet minute), then the run log line and the call result's path (5.8) | wait |
 | Coming back | `<work>/sessions/<id>/session.json`, one per `hic ask`; `hic history`, `hic ui` (5.9) | session record |
 | Inside a call result | The page of a measure, a comparison or a query: Problems (gates), Choices, Result (a table per section), More (5.5) | decision page |
 | Inside a call result | Readings an asset declared as ways to read one thing: open (F1..Fk) where their conclusions differ, or settled where this call's data choose one | fork |
@@ -557,11 +561,15 @@ call has a time limit shorter than the call (Claude Code: 10 minutes at most; a 
 the agent starts the call with its shell tool's own background mode and runs `hic wait`. The usage guide and the skill
 say this once, and say not to poll job folders or loop on `sleep`.
 
-- **What it prints.** A line a minute for each call running in the work folder (or the one named by its call id or
+- **What it prints.** A line when the step or the jobs done change, and for a minute in which nothing moved one short line
+  with the time so far and the step it waits on (checked every minute) for each call running in the work folder (or the one named by its call id or
   run log number): the step, the time since it started, the jobs done of those handed out so far (a query hands out
   each step's jobs when the step starts, so the count grows). When the call ends: its run log line and the path of
   its call result, to read whole. After `--max` (default 9 minutes, under the longest shell call of Claude Code and
   Codex) it says the call is still running and to run it again; exit status 0 ended, 1 failed or gone, 3 still running.
+- **A call outlives its shell.** `hic query` and `hic measure` typed in a shell run in a process of their own
+  (`hicrun.detach`): the command in the shell follows it and prints what it prints, Ctrl-C stops it, and a killed
+  shell (an agent's shell timeout, a closed terminal) leaves it running; `hic wait <id>` picks it up from a new shell.
 - **Where it reads.** The agent's own call writes `<work>/.calls/<id>.json` while it runs (pid, step, jobs handed out
   and done, then its run log line); the call's start line names the id. The record is rewritten whole at each change
   and enters no job key. `hic wait` only reads.
@@ -590,7 +598,8 @@ These are for the user coming back to a run and handing it on; the agent meets t
 - **Session record.** `hic ask` starts the agent once, non-interactively, in `<work>/sessions/<id>/`, and keeps
   `session.json` there: `id`, `question`, `agent`, `agent_version`, `model`, `started`, `ended` (ISO 8601 with
   offset), `status` (`running`, `done`, `failed`, `stopped`), `data`, `answer` (`answer.md`), `transcript`
-  (`transcript.jsonl`), `runlog_from` and `runlog_to` (the lines of `RUNLOG.md` the session added), `calls` (their
+  (`log/transcript.jsonl`; the folder's layout is `hicrun.session_folder`'s, with a `README.md` hic writes at the
+  end), `runlog_from` and `runlog_to` (the lines of `RUNLOG.md` the session added), `calls` (their
   folders: the calls that carry the session's id, which `hic ask` passes in the agent's environment, so sessions
   that run at the same time keep their own calls), `command`, `access` (what the agent may do: Claude Code edits in its session and work folders and runs
   the analysis subcommands of `hic` without a prompt; Codex runs in its workspace-write sandbox with network, and on
@@ -610,16 +619,17 @@ These are for the user coming back to a run and handing it on; the agent meets t
 - **History.** `hic history`, a bare `hic` (its last line) and `hic ui` read the session records and `RUNLOG.md`.
   Calls made outside any session (a chat that did not run `hic session`) are grouped by time, a gap of an hour or
   more starting a new group. Times are shown in local time with the zone.
-- **Pages in `hic ui`.** A call's page puts what a person looks for first: Problems (the ways to handle them folded
-  under it), Result (with the session's answer sentence first when a demo session made one call), then Figures;
-  the other sections of RESULT.md, the full report (only its sections the page has not shown, with a link to
-  REPORT.md), the call card and every table (a preview of its first rows and a download link) follow, folded. Empty
+- **Pages in `hic ui`.** One frame for every page (`ui.shell`): the side navigation, a breadcrumb, the title, a line
+  of what it is, the folder on the server, then tabs that are pages of their own. A call's Result tab puts what a
+  person looks for first: Problems (the ways to handle them folded under it), Result (with the session's answer
+  sentence first when a demo session made one call), then the other sections of RESULT.md, the full report (only its
+  sections the page has not shown) and the call card, folded; its tables and figures are tabs of their own. Empty
   cells in the result tables say why (not computed, one map per condition, not recorded). RESULT.md, which the agent
   reads, keeps its own order. A session's page, at `session-<id>.html` (stable as sessions are added), gives the
-  answer once, then the agent's activity read from its `transcript.jsonl` (Claude Code's and Codex's: each shell
-  command and each message to the user, in order; for a demo, its command), then the call timeline. File paths in
-  the answer that lie in the work folder link to the file. The history's card for a session shows the answer's
-  labelled conclusion sentence where it has one.
+  answer once and what it rests on; its Log tab gives the agent's activity read from its transcript (Claude Code's
+  and Codex's: each shell command and each message to the user, in order; for a demo, its command). File paths in
+  the answer that lie in the work folder link to the file. The Sessions table shows the answer's labelled
+  conclusion sentence under each question where it has one.
 - **Methods.** `hic methods` writes a methods section from the ledger of one session or call, not from what a model
   remembers: the queries and measures with their parameters as each job recorded them (the caller's marked), the
   hicrun and asset commits the run recorded, each image's identity, source and tools (and the image a substitute
@@ -709,6 +719,7 @@ Each decision gives what was decided, why, and what was rejected.
     Fork references point from the affected readings to the choice beneath their section (5.5).
 
 What is not done, on purpose:
+
 - no task prompt line that requires particular content in the final answer;
 - no summary table across repeated calls;
 - no log viewer command (`hic log` was added and removed).
@@ -717,6 +728,7 @@ What is not done, on purpose:
 
 **What agents read, before this design.** These counts come from 62 runs with a transcript, counted from their
 `transcript.jsonl`:
+
 - **task prompt:** read in every run.
 - **asset search results:** used in all 62 runs. The family table through `hic catalog` was used in 5, which was new
   then.
@@ -893,6 +905,7 @@ YAML and its recipe's outputs and facts.
 **Checking a change.** Run five questions once each with the same tested model and launcher as their latest runs,
 which serve as the baseline. Compare each run with its
 baseline on four points:
+
 1. **No regression:** the same parts planned and answered, no new errors or detours. The score is a reference
    only.
 2. **The checkpoints:** asset definition pages read before calls; the call result read after calls; a problem
@@ -902,6 +915,7 @@ baseline on four points:
 4. **Side effects:** the portal, the judges' reading of runs, the tests, the ledger, and the cache keys.
 
 **Open questions.**
+
 - **A query part that looks optional.** Should `boundary_comparison`'s "Not run" and `callers` lines say what is lost
   when DI-HMM is left out, so an agent does not hand in before it finishes? This is the query's design and
   belongs to its owner.

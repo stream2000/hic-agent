@@ -195,9 +195,22 @@ a colleague.
   credential helper in `~/.docker/config.json` that is not on PATH.
 - **Failures.** A known failure prints one line with what to do (`--debug` or `HICRUN_DEBUG=1` for the traceback); a
   session that ends on an error, or whose process is gone, reads `failed`; `hic ui` takes the next free port.
-- **`hic ui` pages.** A call's page opens with its problems, result and figures, the report, card and tables folded
-  below; a session's page gives the answer, the agent's commands and messages from its transcript, then the calls, at
-  `session-<id>.html`.
+- **The pages of `hic ui` and `hic serve`.** A console: a side navigation (Sessions, Submit, Datasets, Analyses,
+  Settings), then each page's breadcrumb, title and actions, a line of what it is (agent and model, own-code mode,
+  data, time and cost), "On the server: cd <folder>" with a copy button, and tabs that are pages of their own (a
+  static copy works without script). Sessions is one table, running first, with a status filter and a search; a
+  session has Overview (the answer, what it rests on, recent calls, its files; while it runs, the call running now and
+  the steps so far), Calls, Figures, Files and Log; a call has Result, Tables, Figures and Files. The Files tab lists a
+  session's folder and its calls' files and opens each read-only by kind (a picture, code with line numbers, a table's
+  first 200 rows, Markdown), only what those lists hold. Colour marks only what asks for attention: a problem, a
+  failure, a run going on. The report is the same page without the navigation.
+- **The session folder.** `<work>/sessions/<id>/` has one layout: `README.md` (what is where, written by hic from the
+  record: the question, agent, model and own-code mode, the answer, each call's folder and result, each script with
+  what it reads and writes, each figure and table, the lines that rerun it), `answer.md`, `scripts/`, `figures/`,
+  `tables/`, `report/`, `log/` (prompt, transcript, logs) and `session.json`. The headless agent's prompt gives it the
+  layout, and what it leaves at the top is moved into place when the run ends. The zip and `hic export <session>`
+  unpack to the same layout with the README on top; `hic ask`, `hic_job` and `hic_run` say the folder on the server.
+  Older sessions read as they are.
 - **Depth as a choice the data decide.** Where the compared maps differ in depth by 2× or more, the compartment
   queries' and `compartment_strength`'s own-E1 strength marks `depth_draws=0` as `(default, the data decide)` with the
   ratio and the call to rerun at equal depth.
@@ -207,7 +220,11 @@ a colleague.
   own. A running session shows a light page; a finished one gives the answer, what it rests on (decisions, problems to
   handle, open forks) and the figures worth looking at, and a standalone report (`hic report`). A job can fix
   parameters and take another library version the laboratory lists (`serve_asset_refs`); "Run again with other
-  settings" opens the form with a session's question. A remote agent can run `hic query`, `hic measure` and `hic compare` on the server
+  settings" opens the form with a session's question, agent, model and own-code mode. The model and the own-code
+  mode are chosen at submit (`hic_submit model=` and `own_code=`; empty is the profile's): any model the agent's login
+  serves, and only the modes that run on this machine; a profile whose `own_code` is set keeps it. `hic_job` with
+  `wait=50` names the call running and for how long, in one short line when nothing moved; it lists the session's own
+  figures with the report's. A remote agent can run `hic query`, `hic measure` and `hic compare` on the server
   itself with `hic_run` (the server owns the process, so no shell timeout of the agent ends a long call) and read the results with the
   read-only tools, and read the code behind an analysis with `hic describe <name> --code` (`hic_describe` with `code`); its calls are recorded as a chat session. An answer returned by `hic_job` is cut at a blank line, not inside a
   problem. `hic_run` returns the call's result page (not the lines the steps printed on the way). A headless agent may give a shell call up to 2 hours. `hic serve` answers requests in threads, so a call that waits (`wait=50`) does not hold up the others. A remote agent takes results home: `hic_result` `page=files` and `file` read the tables a call wrote a page at a time and return its figures as images, `hic_job` `figure=N` returns a job's figure, and `/export-<session>.zip` (linked from `hic_job` and the session page) downloads the run bundle. `hic_job` reads a long answer in parts (`from`), and the MCP instructions and `docs/serve.md` say how to use the service from an agent (what to give as the question, how to wait). It listens on 127.0.0.1 and has no accounts.
@@ -223,7 +240,41 @@ a colleague.
   starts in the background is no longer stopped at 10 minutes; the skill says to give such a call the longest timeout.
   The MCP instructions no longer promise an answer in ten minutes. `hic history` through the MCP endpoint of `hic serve`
   no longer fails. The stdio MCP server `hic mcp` is removed: an agent on the same machine has the shell and the
-  skill, a remote one the endpoint of `hic serve`.
+  skill, a remote one the endpoint of `hic serve`. From a CustardPy sample folder `hic register` also records the
+  pairtools QC (`library_batches` prints the mapped, duplicate and valid-pair fractions beside the composition it
+  reads from the maps), the loop calls already made (HiCCUPS, Mustache) and Fit-Hi-C's significant contacts as feature files that
+  `reference_loops` and `loop_strength loops=` take; the loop readers take Fit-Hi-C's merged lists and Mustache's.
+  Files that do not record their assembly are registered as `unknown`, not guessed: the last line says so with the
+  command that gives it (`hic register <name> --assembly <build>`), and a call that needs the genome's references
+  says it again; an assembly the maps' chromosome sizes contradict is refused. Registering under the same name again (the same
+  files, or none) changes only what is given and prints what changed; other files under a taken name are refused with
+  how to go on. A call that the agent of `hic ask` or `hic serve` left running is stopped when the run ends. `hic query` and `hic measure` typed in a shell run in a process of their own, so a
+  killed shell (an agent's time limit, a closed terminal) leaves the call running and `hic wait <id>` picks it up;
+  Ctrl-C still stops it. `cores=<n>` sets the cores of one call. `hic wait` prints a line only when the call moves
+  on; `hic history` and `hic session` count calls alike and name the killed ones; `hic compare` takes a measure's
+  call (folder, run log number or call id) and reads its readings as the result object does; `hic doctor` prints
+  the settings only with `--settings` and ends with the next step for this machine (`--next`), which is also the
+  installer's last screen; `hic --help` groups the commands. The installer asks nothing at its end. The headless agent
+  of `hic ask` and `hic serve` is the agent the evaluation measures: Claude Code (permissions skipped) and Codex (full
+  access) run code of their own in the same Apptainer sandbox, launched as the evaluation launches them (`own_code`
+  per profile, the same for both; where no sandbox starts, Claude Code keeps hic's commands, Codex its own sandbox
+  under Docker or Podman and is refused under Apptainer; `hic doctor` and each run's first line say which). `hic ask
+  --full-access` and `ask_full_access` are gone.
+  From a laptop: `hic serve` prints where its pages and endpoint are, and `hic serve --print-mcp-config` the tunnel
+  and the lines that register the endpoint in Claude Code, Codex and the Claude app. The endpoint is laid out as the
+  skill is: a few lines of instructions and a sentence a tool at start, the guide (`hic_run argv=["guide"]`, the
+  skill's own guide after a preface that maps commands to tools) when the agent first analyses. `hic_run` registers
+  maps (`register`), a finished call gives the session page link and its zip, `hic_result page=files` lists and
+  reads a call's job tables, every reply gives work-folder paths relative, and `hic_jobs` and `hic_settings` are gone
+  (`hic_history` lists the jobs). `docs/install.md` opens with where to install for each situation.
+- **Figures for people.** A session's report draws `loop_pileup` (aggregate loop O/E per condition and their ratio),
+  `domain_pileup` (rescaled TADs), `region_tracks` (each condition's map as a triangle, their log2 ratio, and the
+  insulation, E1, DRF and DI tracks of the same session under it, one line per sample) and `scc_heatmap` (replicate
+  similarity with its clustering), one of each before a second of any; decay curves are coloured by condition. A
+  figure may read several measures and the tracks of others. `contact_map` and `contact_map_ratio` take `shape`
+  (square or triangle); `compartment_profiles chrom=genome` draws every chromosome. An equal-depth region map of
+  merged replicates is no longer balanced genome-wide before it is drawn (the same tables, 153 s against 730 s on
+  one trial region).
 - **Figures.** A new asset class: `assets/figures/` holds figure definitions (a script over the tables of a session's
   jobs) and `assets/reports/default.yaml` says which are drawn for which analyses; `hic figure list|render` and the
   report make them after the run, so nothing the agent reads changes. Three come with it: the decay curve, the

@@ -188,16 +188,24 @@ def _build_name(build):
     return ALIASES.get(value, value)
 
 
+def _sizes(kind, record):
+    """The chromosome-size layers of an inspected map."""
+    return [record['chromsizes']] if kind == 'hic' else [r['chromsizes'] for r in record['resolutions'].values()]
+
+
+def _fits(observed, build):
+    """Whether chromosomes 1, 2 and X ({'1': {lengths}, ...}) are the build's, where the map has them."""
+    return all(observed.get(key, {size}) == {size} for key, size in zip(('1', '2', 'x'), ASSEMBLIES[build][1]))
+
+
 def infer_assembly(kind, record, builds):
-    sizes = [record['chromsizes']] if kind == 'hic' else [r['chromsizes'] for r in record['resolutions'].values()]
     observed = {}
-    for layer in sizes:
+    for layer in _sizes(kind, record):
         for name, length in layer.items():
             name = name.lower().removeprefix('chr')
             if name in ('1', '2', 'x'):
                 observed.setdefault(name, set()).add(length)
-    inferred = {build for build, (_, lengths) in ASSEMBLIES.items() if len(observed) >= 2 and
-                all(observed.get(key, {size}) == {size} for key, size in zip(('1', '2', 'x'), lengths))}
+    inferred = {build for build in ASSEMBLIES if len(observed) >= 2 and _fits(observed, build)}
     declared = {_build_name(build) for build in builds if _build_name(build) in ASSEMBLIES}
     if len(declared) > 1 or inferred and declared and inferred != declared:
         raise ValueError('the map metadata and chromosome sizes give conflicting assemblies')
@@ -205,8 +213,7 @@ def infer_assembly(kind, record, builds):
         return next(iter(inferred))
     if declared and not observed:
         return next(iter(declared))
-    if declared and all(observed.get(key, {size}) == {size}
-                        for key, size in zip(('1', '2', 'x'), ASSEMBLIES[next(iter(declared))][1])):
+    if declared and _fits(observed, next(iter(declared))):
         return next(iter(declared))
     return None
 
@@ -259,18 +266,68 @@ def conditions_from_names(names):
 
 MAP_SUFFIXES = ('.mcool', '.cool', '.hic')
 
+# the folders a pipeline writes a sample's map into, below the sample's own folder (CustardPy: <sample>/cool/*.mcool,
+# <sample>/hic/*.hic; Juicer: <sample>/aligned/inter_30.hic)
+MAP_FOLDERS = ('cool', 'hic', 'aligned')
+# the pipeline QC a sample folder holds, first found first: pairtools dedup's own stats (CustardPy writes it with
+# `pairtools dedup --output-stats`), else CustardPy's table made from them (get_qc.py)
+QC_FILES = ('qc_report/pairtools_dedup.stats.txt', 'qc_report/mapping_stats.txt')
+
+
+def _file_record(path):
+    stat = path.stat()
+    return {'path': str(path), 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'sha256': sha256(path)}
+
+
+def beside(path):
+    """(folder, alignment_stats, {role: feature record}) found in the sample folder of a pipeline that writes one
+    folder a sample (CustardPy; the map in its cool/, hic/ or aligned/): its pairtools QC, the loop calls it made
+    (HiCCUPS merged_loops.bedpe per normalization, Mustache loops) and Fit-Hi-C's significant contacts per bin size
+    (bin pairs, many a few bins from the diagonal: not loop calls, and named apart).
+    Nothing for a map outside such a folder. The files are recorded, not read: the measures read them
+    (library_batches the QC, the loop measures a list given to them)."""
+    path = Path(path)
+    if path.parent.name not in MAP_FOLDERS:
+        return None, None, {}
+    folder = path.parent.parent
+    written = lambda p: p.is_file() and p.stat().st_size > 0        # a step that failed can leave an empty file
+    qc = next((folder / name for name in QC_FILES if written(folder / name)), None)
+    loops = folder / 'loops'
+    found = {}
+    for bedpe in sorted(filter(written, loops.glob('*/merged_loops.bedpe'))):
+        norm = bedpe.parent.name
+        layers = sorted(int(m[1]) for p in bedpe.parent.glob('postprocessed_pixels_*.bedpe')
+                        if (m := re.fullmatch(r'postprocessed_pixels_(\d+)\.bedpe', p.name)))
+        found[f'hiccups_{norm}'] = dict(
+            algorithm=f'Juicer HiCCUPS merged loops, {norm} normalization (CustardPy call_HiCCUPS.sh, juicer_tools '
+                      'defaults)', normalization=norm, **({'resolution': layers} if layers else {}), file=bedpe)
+    for merged in sorted(filter(written, loops.glob('fithic/*/*.merged.gz'))):
+        size = merged.parent.name
+        found[f'fithic_contacts_{size}'] = dict(
+            algorithm=f'Fit-Hi-C significant contacts at {size} bp bins, {size} bp to 1 Mb apart, merged by '
+                      "Fit-Hi-C's merge-filter (CustardPy run_fithic.sh, q <= 0.01 by default)",
+            **({'resolution': int(size)} if size.isdigit() else {}), file=merged)
+    for tsv in sorted(filter(written, loops.glob('mustache/*.tsv'))):
+        scale = re.search(r'(\d+(?:kb|mb|bp))', tsv.name)
+        found[f'mustache_{scale[1] if scale else tsv.stem}'] = dict(
+            algorithm='Mustache loops' + (f' at {scale[1]}' if scale else '') + ' (as CustardPy\'s QuickStart runs '
+                      'Mustache: weight normalization, p threshold 0.05; the settings are not read from the file)',
+            file=tsv)
+    features = {role: {**_file_record(spec.pop('file')), **spec} for role, spec in found.items()}
+    return folder, (_file_record(qc) if qc else None), features
+
 
 def download_map(name, url):
-    """The local copy of a contact map at a public URL, downloaded once into <hicagent home>/data/<dataset>/ under the
-    URL's file name (resumed when cut short); the URL is recorded with the sample, so an export can fetch it again."""
+    """The local copy of a contact map at a public URL, downloaded once into <data>/<dataset>/ (config.data(), default
+    ~/.hicagent/data) under the URL's file name (resumed when cut short); the URL is recorded with the sample, so an
+    export can fetch it again."""
     from urllib.parse import unquote, urlsplit
     from hicrun import fetch
-    from hicrun.setup import home
     fetch.public_url(url)
     file = unquote(Path(urlsplit(url).path).name)
     if not file.endswith(MAP_SUFFIXES):
         raise ValueError(f'{url}: give a URL that ends in the .mcool, .cool or .hic file name')
-    target = home() / 'data' / name / file
+    target = config.data() / name / file
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         print(f'hic register: downloading {url} to {target}', file=sys.stderr, flush=True)
@@ -299,6 +356,85 @@ def _destination(name, registry):
     raise ValueError('configure a registry directory in hicrun config or HICRUN_REGISTRY')
 
 
+def _registered(target, name, paths):
+    """The registration already at `target` when it holds exactly these files (registering them again updates it), else
+    None; a name registered with other files, or in another registry, is refused with how to go on."""
+    if not target.exists():
+        if name in data.datasets():
+            raise ValueError(f'dataset {name!r} is already registered elsewhere ({data.dataset(name).path}): '
+                             'choose another name')
+        return None
+    old = data.Dataset(name, target)
+    files = {Path(s.map_files()[0]['path']).resolve(): s for s in old.samples() if s.map_files()}
+    if set(files) != set(paths):
+        listed = ', '.join(str(f) for f in files) or 'none'
+        raise ValueError(f'dataset {name!r} is already registered with other files ({listed}). Registering the same '
+                         f'files again updates it; for other files choose another name, or remove {target} first')
+    return old, files
+
+
+def _paths(dataset):
+    """The map file of each sample of a registration, as recorded."""
+    return [Path(s.map_files()[0]['path']) for s in dataset.samples() if s.map_files()]
+
+
+def _check_assembly(assembly, inspected):
+    """Refuse an assembly the maps' chromosome sizes contradict: a build of ASSEMBLIES given while chr1, chr2 or chrX
+    has another length, or any chromosome of <references>/<assembly>/genome.fa.fai with another length."""
+    expect = {}
+    build = _build_name(assembly)
+    if build in ASSEMBLIES:
+        expect.update(zip(('1', '2', 'x'), ASSEMBLIES[build][1]))
+    fai = config.references() / str(assembly) / 'genome.fa.fai'
+    try:
+        for line in fai.read_text().splitlines() if fai.is_file() else ():
+            chrom, length = line.split('\t')[:2]
+            expect[chrom.lower().removeprefix('chr')] = int(length)
+    except (OSError, ValueError):
+        pass
+    for kind, record, _ in inspected:
+        for layer in _sizes(kind, record):
+            for chrom, length in layer.items():
+                key = chrom.lower().removeprefix('chr')
+                if key in expect and expect[key] != int(length):
+                    try:
+                        other = infer_assembly(kind, record, [])
+                    except ValueError:
+                        other = None
+                    raise ValueError(f'--assembly {assembly}: the map\'s {chrom} is {int(length):,} bp, {assembly}\'s is '
+                                     f'{expect[key]:,} bp' + (f'; the map\'s sizes are {other}\'s' if other else '')
+                                     + ': give the assembly the maps were aligned to')
+
+
+def assembly_guess(paths, inspected=()):
+    """A suggestion for a map that does not record its assembly: a build named in the file path (mm10, hg38, GRCh38,
+    ...), else the build whose chromosome 1 has the map's length. Only printed, never registered."""
+    names = set(ASSEMBLIES) | set(ALIASES)
+    for path in paths:
+        for token in re.split(r'[^A-Za-z0-9]+', str(path).lower()):
+            if token in names:
+                return _build_name(token)
+    for kind, record, _ in inspected:
+        lengths = {length for layer in _sizes(kind, record) for chrom, length in layer.items()
+                   if chrom.lower().removeprefix('chr') == '1'}
+        found = [build for build, (_, (one, _, _)) in ASSEMBLIES.items() if lengths == {one}]
+        if len(found) == 1:
+            return found[0]
+    return None
+
+
+def assembly_fix(dataset):
+    """The line that says a registration has no assembly and the exact command that gives it, or ''. Register prints
+    it last; a call on such a dataset carries it (hicrun.api)."""
+    if str(dataset.assembly) != 'unknown':
+        return ''
+    guess = assembly_guess(_paths(dataset))
+    return (f'{dataset.name}: assembly unknown (the files do not record it, and their chromosome sizes do not settle '
+            'it), so analyses that need the genome (A/B sign by GC, genes, arms) cannot run. Give it: hic register '
+            f'{dataset.name} --assembly {guess or "<name>"}'
+            + (f' ({guess} is a guess from the file names or chromosome 1: check it)' if guess else ' (mm10, hg38, ...)'))
+
+
 def register(name, files, assembly=None, conditions=None, replicates=None, *, registry=None, interactive=False, urls=None,
              replicate_kind=None):
     """Write a registry YAML and return its path. Conditions and replicates map file paths to labels. replicate_kind
@@ -309,7 +445,10 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
     if not re.fullmatch(r'[\w][\w.-]*', name):
         raise ValueError('dataset name must start with a letter, digit or underscore and use only these plus dots and hyphens')
     urls = dict(urls or {})
+    target = _destination(name, registry)
     files = list(files)
+    if not files and target.exists():        # hic register <name> --assembly ...: the files it holds
+        files = [str(path) for path in _paths(data.Dataset(name, target))]
     for i, item in enumerate(files):
         if str(item).startswith(('http://', 'https://')):
             files[i] = str(download_map(name, item))
@@ -318,16 +457,27 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
     paths = [path.resolve(strict=True) for path in given]
     if not paths or len(set(paths)) != len(paths) or any(not path.is_file() for path in paths):
         raise ValueError('supply one or more distinct contact-map files')
-    names = sample_names(given)
-    target = _destination(name, registry)
-    if target.exists() or registry is None and name in data.datasets():
-        raise ValueError(f'dataset {name!r} is already registered')
+    before = _registered(target, name, paths) if registry is None or target.exists() else None
+    # an update keeps the registration's sample names (the paths given now may be links named otherwise)
+    names = [before[1][path].name for path in paths] if before else sample_names(given)
     conditions = _labels(paths, conditions, 'condition', str, names)
     replicates = _labels(paths, replicates, 'replicate', int, names)
+    if before:      # the same files again: what is not given now keeps its registered value
+        old, by_path = before
+        assembly = assembly or (old.assembly if str(old.assembly) != 'unknown' else None)
+        for path, sample in by_path.items():
+            if path not in conditions and sample.condition:
+                conditions[path] = sample.condition
+            if path not in replicates and sample.record.get('replicate') is not None:
+                replicates[path] = sample.record['replicate']
+
     if any(number < 1 for number in replicates.values()):
         raise ValueError('replicate numbers must be positive')
     from hicrun.fetch import public_url
     urls = _labels(paths, urls, 'url', public_url, names)
+    for path, sample in (before[1].items() if before else ()):
+        if sample.map_record()[1].get('url'):
+            urls.setdefault(path, sample.map_record()[1]['url'])
     named = {} if conditions else conditions_from_names(names)
     inspected = []
     for path in paths:      # reading a map and its checksum takes minutes on a large file: say what is being read
@@ -340,23 +490,28 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
         print(f' {kind}' + (f', {len(layers)} resolution(s) {layers[0]}-{layers[-1]} bp' if layers else '')
               + f', {time.time() - started:.0f} s', file=sys.stderr, flush=True)
     messages = []
-    if not assembly:
+    if assembly:
+        _check_assembly(assembly, inspected)
+    else:
         inferred = [infer_assembly(*item) for item in inspected]
         present = {build for build in inferred if build}
         if len(present) > 1:
             raise ValueError('maps have different assemblies')
         if present and all(inferred):
             assembly = present.pop()
-        else:
-            guess = next(iter(present), 'unknown')
-            assembly = _smart_prompt('Assembly', guess) if interactive else guess
+        elif present:
+            assembly = _smart_prompt('Assembly', next(iter(present))) if interactive else next(iter(present))
             messages.append(f'assembly {assembly!r} was not established from every map')
+        else:       # not guessed silently: register says so last, with the command that gives it (assembly_fix)
+            assembly = _smart_prompt('Assembly', assembly_guess(paths, inspected) or 'unknown') if interactive \
+                else 'unknown'
+
     if names != [path.stem for path in given]:
         messages.append('sample names from the folders that tell the files apart: ' + ', '.join(names))
     if named:
         messages.append('conditions and replicates read from the sample names: ' + '; '.join(
             f'{s} {c} {n}' for s, (c, n) in named.items()) + ' (--condition and --replicate set them instead)')
-    samples = {}
+    samples, found = {}, []
     for path, name_in_study, (kind, facts, _) in zip(paths, names, inspected):
         condition = conditions.get(path) or named.get(name_in_study, (None,))[0]
         if not condition:
@@ -374,9 +529,30 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
         if path in urls:
             facts['url'] = urls[path]
         samples[name_in_study] = {'condition': condition, 'replicate': replicate, 'files': {kind: facts}}
+        folder, qc, features = beside(path)
+        if qc:
+            samples[name_in_study]['alignment_stats'] = qc
+        if features:
+            samples[name_in_study]['files']['features'] = features
+        if qc or features:
+            found.append((folder, f'{name_in_study}: ' + '; '.join(
+                ([f'pipeline QC {Path(qc["path"]).relative_to(folder)}'] if qc else [])
+                + ([f'loop calls {", ".join(loops)}'] if (loops := [r for r in features if not r.startswith('fithic')])
+                   else [])
+                + ([f'significant contacts (Fit-Hi-C) {", ".join(sig)}']
+                   if (sig := [r for r in features if r.startswith('fithic')]) else []))))
         if replicate is not None and replicate_kind:
             # what the replicates are is the user's fact: biological ones are each a unit, technical ones share one
             samples[name_in_study]['biological_unit'] = name_in_study if replicate_kind == 'biological' else condition
+    if found:
+        messages += [f'found in the sample folders under {os.path.commonpath([str(f) for f, _ in found])}, '
+                     'registered with the maps:', *[line for _, line in found]]
+        if any(r['files'].get('features') for r in samples.values()):
+            messages.append(f'these lists are registered as feature files (hic samples {name} gives their paths); give '
+                            'a loop list to reference_loops calls={name: path} or loop_strength loops=')
+        if any(r.get('alignment_stats') for r in samples.values()):
+            messages.append('library_batches prints the pipeline QC (mapping, duplicates, valid pairs) beside the '
+                            'composition it reads from the maps')
     numbered = [s for s, r in samples.items() if r['replicate'] is not None]
     if numbered and replicate_kind:
         messages.append(f'the numbered replicates are registered as {replicate_kind} (biological_unit: '
@@ -387,15 +563,51 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
     record = {'schema_version': 1, 'assembly': assembly, 'coordinate_system': '0-based half-open', 'samples': samples}
     if _build_name(assembly) in ASSEMBLIES:
         record['species'] = ASSEMBLIES[_build_name(assembly)][0]
+    if before:      # an update keeps what the registration holds beyond what register writes (notes, cohorts, ...)
+        kept = before[0].record
+        for sample, entry in samples.items():
+            if sample in (kept.get('samples') or {}):
+                old_entry = kept['samples'][sample]
+                files_now = {**old_entry.get('files', {}), **entry['files']}
+                features = {**(old_entry.get('files', {}).get('features') or {}), **(entry['files'].get('features') or {})}
+                if features:
+                    files_now['features'] = features
+                samples[sample] = {**old_entry, **entry, 'files': files_now}
+        record = {**kept, **record, 'samples': samples}
+        messages = [_changes(kept, record)]          # exactly what changed, nothing printed as if new
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.hic-register-', dir=target.parent) as scratch:
         staging = Path(scratch) / target.name
         staging.write_text(yaml.safe_dump(record, sort_keys=False, allow_unicode=True), encoding='utf-8')
         check(data.Dataset(name, staging), inspect=False)
-        os.link(staging, target)
+        if before:
+            os.replace(staging, target)
+        else:
+            os.link(staging, target)
     for message in messages:
         print(f'hic register: {message}', file=sys.stderr)
     return target
+
+
+def _changes(old, new):
+    """What registering the same files again changed: the assembly and each sample's condition, replicate, unit,
+    feature files and pipeline QC."""
+    said = []
+    if old.get('assembly') != new.get('assembly'):
+        said.append(f'assembly {old.get("assembly")} -> {new.get("assembly")}')
+    for sample, entry in new['samples'].items():
+        before = (old.get('samples') or {}).get(sample, {})
+        for field in ('condition', 'replicate', 'biological_unit'):
+            if before.get(field) != entry.get(field):
+                said.append(f'{sample} {field} {before.get(field)} -> {entry.get(field)}')
+        for field, now, was in (('feature files', sorted(entry['files'].get('features') or {}),
+                                 sorted(before.get('files', {}).get('features') or {})),
+                                ('pipeline QC', (entry.get('alignment_stats') or {}).get('path'),
+                                 (before.get('alignment_stats') or {}).get('path'))):
+            if now != was:
+                said.append(f'{sample} {field} {now or "none"} (was {was or "none"})')
+    return ('updated the registration of the same files: ' + '; '.join(said) if said else
+            'registered already with these files and values: nothing changed')
 
 
 def check(dataset, *, inspect=True):
@@ -412,8 +624,7 @@ def check(dataset, *, inspect=True):
         if replicate is not None and (type(replicate) is not int or replicate < 1):
             raise ValueError(f'{sample.name}: replicate must be a positive integer or null')
         kind, record = sample.map_record()
-        entries = [record] if record.get('path') else [
-            layer for layer in (record.get('resolutions') or {}).values() if layer and layer.get('path')]
+        entries = sample.map_files()
         if not entries or any(int(size) <= 0 for size in sample.resolutions()):
             raise ValueError(f'{sample.name}: a map file and positive resolution sizes are required')
         if not inspect:
@@ -453,4 +664,7 @@ def command(args):
             urls = _assignments(args.url, str.partition)
         print(register(args.name, args.files, args.assembly, _assignments(args.condition),
                        _assignments(args.replicate), interactive=sys.stdin.isatty(),
-                       urls=urls, replicate_kind=args.replicates))
+                       urls=urls, replicate_kind=args.replicates), flush=True)
+        fix = assembly_fix(data.dataset(args.name))
+        if fix:
+            print(f'hic register: {fix}', file=sys.stderr)

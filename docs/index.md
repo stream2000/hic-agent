@@ -13,7 +13,7 @@ analyses that answer it, runs them with `hic`, reads the result pages and writes
 
 ## What it solves
 
-An agent that writes its own Hi-C scripts makes many small choices on the fly: which eigenvector is the compartment
+An agent that writes its own Hi-C scripts makes many small data-dependent choices on the fly: which eigenvector is the compartment
 track on each map, whether to re-call boundaries on every map or read them at fixed positions, whether to read a loop
 on the same counts that selected it. Each choice looks reasonable on its own; together they can reverse a conclusion,
 and nothing warns.
@@ -21,8 +21,8 @@ and nothing warns.
 In HiCAgent each such choice is made inside an analysis, by a **decision tree** stored with its definition: a
 default with its source, a default with its reason, a check computed on your data, or two answers side by side. Each analysis runs a standard tool (cooltools, cooler, Juicer, TADCompare, diffHic,
 CustardPy and others) in a fixed container image and is checked against a direct run of that tool. The **result
-page** of every call prints the problems found and the choices made above the numbers, so you review the few choices
-that decide the conclusion instead of reading scripts.
+page** of every call prints the problems found and how each data-dependent choice was settled, above the numbers, so
+you review the few choices that decide the conclusion instead of reading scripts.
 
 ## How it fits with your agent
 
@@ -74,12 +74,13 @@ There are three kinds of call. Each prints its result page when it ends and adds
 | Call | Command | What it does |
 |---|---|---|
 | analysis | `hic measure` | computes one defined quantity with a standard tool; every parameter has a default and a source |
-| composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and choices it declares |
-| comparison | `hic compare` | tests one value between conditions over the dataset's registered design (replicates, strata, pairs) |
+| composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and data-dependent choices it declares |
+| comparison | `hic compare` | tests one value between conditions over the dataset's design (replicates, strata, pairs) |
 
-You can reach the same calls three ways: in your coding agent's chat (the installer gives the agent a skill that
-points it at `hic`), from the terminal with the agent headless (`hic ask "<question>" --data <maps>`), or on a shared
-machine through `hic serve`, which offers a web page and an MCP endpoint for agents on other machines. Without any
+HiCAgent is installed on the machine that holds the maps, and your agent runs there. You can reach the same calls
+three ways: in your coding agent's chat on that machine (the installer gives the agent a skill that points it at
+`hic`), from the terminal with the agent headless (`hic ask "<question>" --data <maps>`), or through `hic serve`, which
+offers web pages and an MCP endpoint, so that the app on your laptop reaches the server through one SSH tunnel. Without any
 agent, the same commands run by hand, and `import hicrun` gives them in Python.
 
 ## Where to go
@@ -87,14 +88,33 @@ agent, the same commands run by hand, and `import hicrun` gives them in Python.
 | I want to… | Read |
 |---|---|
 | install it and see a first result | [Install](install.md), then [Quick start](quickstart.md) |
-| analyse my own maps | [Your own data](your-data.md) |
+| analyse my own contact maps | [Your own data](your-data.md) |
 | understand what a call printed | [Reading a result page](results.md) |
 | see which analyses exist | [Finding an analysis](analyses.md) |
-| run it on a shared server, or from an agent on another machine | [Running as a service](serve.md) |
+| use it from the app on my laptop (Claude Code, Codex, the Claude desktop app) | [From your laptop's app](serve.md#from-your-laptops-app) |
+| run it on a shared server for colleagues who do not use a terminal | [From your laptop, or as a service](serve.md) |
 | find an old run, write its methods, hand it to a colleague | [Coming back and replaying](reproduce.md) |
 | change a default or a decision tree | [Defaults and the library](customize.md) |
 | look up a command | [Commands](commands.md) |
 | fix a problem | [FAQ and troubleshooting](faq.md) |
 | cite it, or see how it is evaluated | [Evaluation and citation](evaluation.md) |
+
+## Terms
+
+| Term | What it is | Where you see it |
+|---|---|---|
+| analysis | one defined quantity, computed by a standard tool in a fixed container image | `hic measure <name>`; `[measure]` in `hic describe` |
+| composite analysis | several analyses that answer one kind of question end to end | `hic query <name>`; `(query)` in `hic list` |
+| comparison | one value tested between conditions over the dataset's independent biological replicates | `hic compare`; `comparison.tsv` |
+| call | one run of `hic measure`, `hic query` or `hic compare`, with its own folder and result page | a numbered line of `RUNLOG.md` |
+| job | one analysis script run on one input in its container; a job with the same inputs, parameters and image is reused | `jobs.tsv`; the call log (`hic ledger`) |
+| session | one question with its calls and its answer | `session <id>` in `hic history` |
+| dataset | a set of contact maps described once: which file is which sample, condition and replicate | `hic datasets`; the dataset file `~/.hicagent/registry/<name>.yaml` |
+| result page | what a call prints when it ends: problems, choices, result, files | `RESULT.md` |
+| value | one number a call computed | a row of the result table, headed `reading \| value \| basis or range` |
+| problem | what stops a value from being read as it is, with what to do | `## Problems`; `PROBLEMS.md` |
+| data-dependent choice | a choice in an analysis where defensible options can lead to different conclusions | `## Choices`; `F1 open` for one the call left open |
+| decision tree | how the library settles a data-dependent choice: a default with its source or reason, a check on the data, or both answers side by side | `(default, a decision)`, `(default, the data decide)` |
+| project folder | the folder where you run `hic` or your agent; results go into `./hic` inside it | `<work>` in the output |
 
 **Next:** [Install](install.md).

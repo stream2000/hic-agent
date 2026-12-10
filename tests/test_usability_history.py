@@ -76,12 +76,13 @@ def test_history_groups_session_lines_and_old_calls_in_a_relocated_folder(tmp_pa
     build(history, target, datasets={})
     index = (target / 'index.html').read_text()
     assert 'session-test.html' in index
-    assert '<p>Contact depth increased.</p>' in index
+    assert 'Contact depth increased.' in index
     assert 'The difference is small.' not in index
     page = (target / 'session-test.html').read_text()
     assert page.count('>Answer</') == 1
-    assert page.index('I will look up') < page.index('hic list | head') < page.index('hic measure C')
     assert '<a href="files/' in page and '">/previous/hic/measure/C/RESULT.md</a>' in page
+    steps = (target / 'session-test-log.html').read_text()
+    assert steps.index('I will look up') < steps.index('hic list | head') < steps.index('hic measure C')
     assert 'href="session-test.html"' in (target / 'call-3.html').read_text()
 
 
@@ -103,12 +104,14 @@ def test_call_highlights_findings_and_folds_report_and_table_previews(tmp_path):
     target.mkdir()
     build(History(tmp_path), target, datasets={})
     page = (target / 'call-1.html').read_text()
-    headings = ('Problems', 'Result', 'Figures', 'Choices')
+    headings = ('Problems', 'Result', 'Choices')          # the findings first, then the result, then the rest
     assert all(page.count(f'<h2>{heading}</h2>') == 1 for heading in headings)
     assert [page.index(f'<h2>{heading}</h2>') for heading in headings] == sorted(
         page.index(f'<h2>{heading}</h2>') for heading in headings)
-    assert '<details class="panel"><summary>Full report</summary>' in page and 'Open REPORT.md' in page
-    assert '<details class="panel"><summary>Tables (1)</summary><details><summary>values.tsv</summary>' in page
+    assert '<summary>Full report</summary>' in page and 'Open REPORT.md' in page
+    assert 'values.tsv' in (target / 'call-1-tables.html').read_text() and 'IAA' in (target / 'call-1-tables.html').read_text()
+    assert 'profiles.png' in (target / 'call-1-figures.html').read_text()
+    assert 'Tables<span class="n">1</span>' in page and 'Figures<span class="n">1</span>' in page
     assert 'not computed (only one reference map)' in page
     assert 'Descriptive. One map per condition.' in page
     assert '<details><summary>How to handle these problems</summary>' in page
@@ -260,7 +263,7 @@ def test_catalog_pages_share_cli_grouping_and_descriptions(tmp_path, monkeypatch
     build(History(tmp_path), target, datasets={})
     assert '## Contact maps' in catalog.list_text()
     page = (target / 'catalog.html').read_text()
-    assert f'href="{asset_page("depth")}"' in page and '· analysis ·' in page
+    assert f'href="{asset_page("depth")}"' in page and '>analysis<' in page and 'Contact maps' in page
     assert 'How many contacts were observed?' in (target / asset_page('depth')).read_text()
 
 
@@ -271,16 +274,8 @@ def test_a_definition_page_folds_by_heading_with_the_decisions_open():
             '  view = 1\n\nCall:\n  hic.measure(...)\n')
     folds = _definition_folds(text)
     assert folds.count('<details') == 3
-    assert '<details class="panel" open><summary>Decisions in this measure</summary>' in folds
+    assert '<details open><summary>Decisions in this measure</summary>' in folds
     assert '<summary>Overview</summary><pre class="definition">Title  [measure x]\n\nIt computes' in folds
-
-
-def test_the_flagged_problems_of_a_session_card_read_once_with_a_count():
-    from hicrun.ui import _problem_list
-
-    calls = [{'number': n, 'name': 'compare', 'status': 'failed', 'result': 'no map', 'detail': {}} for n in (1, 2)]
-    assert _problem_list(calls) == ('<ul><li>compare · no map × 2 · calls '
-                                   '<a href="call-1.html">1</a>, <a href="call-2.html">2</a></li></ul>')
 
 
 def test_replay_runs_independent_jobs_within_the_budget_and_waits_for_inputs(tmp_path, monkeypatch):
@@ -405,8 +400,9 @@ def test_single_session_export_copies_only_that_sessions_scripts(tmp_path, monke
     (session / 'answer.md').write_text('[Earlier script](../../outside.py)')
     monkeypatch.setattr(config, 'work', lambda: work)
     export.create('only', target)
-    assert [path.name for path in (target / 'agent-scripts').glob('*.txt')] == ['001-included.py.txt']
-    assert all(path.read_bytes() != b'# work-wide' for path in (target / 'results').rglob('*') if path.is_file())
+    assert (target / 'included.py').read_text() == '# recorded' and not (target / 'agent-scripts').exists()
+    assert all(path.read_bytes() != b'# work-wide' for path in target.rglob('*') if path.is_file())
+    assert (target / 'README.md').read_text().startswith('# Session only')
 
 
 @pytest.mark.parametrize('change', ['index', 'weight', 'divisive_weights', 'bin-size', 'genome-assembly', 'creation-date'])

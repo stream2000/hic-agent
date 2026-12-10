@@ -378,3 +378,41 @@ def test_joined_inputs_carry_the_chromosomes_their_calls_read(tmp_path, monkeypa
     assert rs.basis_text({'share': '0.5', 'left': 'chrX 1 loops left out (a)'}, 'share', {'basis': ['left']}) == \
         'left: chrX 1 loops left out (a)'
     assert rs.basis_text({'share': '0.5', 'left': ''}, 'share', {'basis': ['left']}) == ''
+
+
+def test_a_call_named_as_an_input_is_read_as_its_result_and_anything_else_refused_before_a_job(tmp_path, monkeypatch):
+    ds, seen = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
+    calls = api.measure('calls', ds, samples=['a', 'b'])
+    _reader(monkeypatch, {'name': 'read', 'recipe': 'read.py', 'per': 'sample', 'inputs': {'map': 'm', 'loops': 'l'},
+                          'parameters': {'resolution': {'default': 5000, 'type': 'int', 'level': 'q', 'source': 's'}},
+                          'outputs': {'summary': {}}, 'summary': {'table': 'summary', 'columns': ['n']}})
+    bound = lambda: {j['label']: j['inputs']['loops'] for j in seen if j['measure'] == 'read'}
+    seen.clear()
+    api.measure('read', ds, samples=['a', 'b'], loops=calls)
+    want = bound()
+    # its folder, its RESULT.md's folder given relative to here, its run log number: each sample's own table
+    monkeypatch.chdir(calls.folder.parent)
+    for given in (str(calls.folder), calls.folder.name, calls.entry, str(calls.entry)):
+        seen.clear()
+        read = api.measure('read', ds, samples=['a', 'b'], loops=given)
+        assert bound() == want
+        assert any(c['text'].startswith(f'loops from call {calls.entry} (calls') for c in read.choices)
+    # a file by a relative path is handed to the job whole
+    monkeypatch.chdir(tmp_path)
+    seen.clear()
+    api.measure('read', ds, samples=['a', 'b'], loops='a.bedpe')
+    assert set(bound().values()) == {str(tmp_path / 'a.bedpe')}
+    # anything else is refused before any job starts, saying what was given and what the input takes
+    (tmp_path / 'q').mkdir()
+    (tmp_path / 'q' / 'steps.tsv').write_text(f'step\tmeasure\tstatus\tproblems\tresult\n'
+                                              f'one\tcalls\tok\t0\t{calls.result_path}\n')
+    for given, said in (('nope', "loops='nope' is no file, no call folder and no run log number or call id"),
+                        (str(tmp_path / 'work'), 'holds no call of a measure'),
+                        (str(tmp_path / 'q'), f'give the folder of the step whose table loops= reads: one (calls): '
+                                              f'{calls.folder}'),
+                        (999, "loops='999' is no file")):
+        seen.clear()
+        with pytest.raises(api.MeasureError) as refused:
+            api.measure('read', ds, samples=['a', 'b'], loops=given)
+        assert said in str(refused.value) and not seen
+    assert 'earlier call of this work folder (its folder, run log number or call id)' in str(refused.value)

@@ -545,7 +545,10 @@ def error_line(tail, log):
     found = next((x for x in reversed(lines) if _EXCEPTION.match(x) or x.startswith('FATAL: ')), None)
     if found is None:
         return f'no error line in {log}'
-    return found if len(found) <= ERROR_LINE else found[:ERROR_LINE] + ' ... (cut; the whole line is in the log)'
+    line = found if len(found) <= ERROR_LINE else found[:ERROR_LINE] + ' ... (cut; the whole line is in the log)'
+    if found.startswith('FATAL: ') and engine.in_codex_sandbox():    # the container could not start: say why, once
+        line += f' ({engine.CODEX_SANDBOX_HINT})'
+    return line
 
 
 def error_kind(code, tail):

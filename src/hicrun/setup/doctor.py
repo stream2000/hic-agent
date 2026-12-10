@@ -8,8 +8,13 @@ fixes it. Exit code 1 when something blocks every run (Python, PyYAML, the analy
 
 The engine and image lines come from hicrun.engine and hicrun.fetch. The folders show their free space; `--disk` adds
 the space each one takes (it reads every file under them: minutes on a large work folder or shared store). Nothing is
-sent over the network. After the lines, every setting with its value and the source it comes from (hicrun.settings: the
-environment, the settings database, the config file, the default)."""
+sent over the network. With `--settings`, after the lines, every setting with its value and the source it comes from
+(hicrun.settings: the environment, the settings database, the config file, the default; `hic settings` prints the same).
+
+When nothing blocks a run, it ends with what to do next on this machine (start_lines; `hic doctor --next` prints only
+that, as the installer's last screen does). It is read from the machine, not asked: the agents found here, an SSH
+session, macOS, whether any map is registered. HiCAgent goes on the machine that holds the data, and the agent runs
+there; an app on a laptop reaches it through `hic serve`."""
 import json
 import os
 import platform
@@ -26,6 +31,8 @@ from hicrun.setup import repo, run_text
 APPTAINER_INSTALL = ('curl -fsSL https://raw.githubusercontent.com/apptainer/apptainer/v1.5.5/tools/'
                      'install-unprivileged.sh | bash -s - ~/.hicagent/apptainer && ln -sf ~/.hicagent/apptainer/bin/apptainer '
                      '~/.local/bin/   (needs rpm2cpio and cpio; or install Docker or Podman)')
+# Claude Code's own installer (code.claude.com/docs/en/setup, checked 2026-12-10): no root, into ~/.local/bin
+CLAUDE_INSTALL = 'curl -fsSL https://claude.ai/install.sh | bash'
 
 
 def _free(path):
@@ -271,6 +278,19 @@ def check_disk():
     return rows + [check_engine_disk()]
 
 
+def check_own_code():
+    """How headless Claude Code and Codex (hic ask, hic serve) run code of their own here: hicrun.setup.ask.decide, the
+    rule each run follows."""
+    from hicrun.setup import ask
+    eng = engine_info().get('name')
+    said = {}
+    for agent, label in (('claude', 'Claude Code'), ('codex', 'Codex')):
+        access = ask.decide(agent, eng)
+        note = f'refused: {access.refusal.removeprefix("hic ask: ")}' if access.refusal else access.note
+        said.setdefault(note, []).append(label)
+    return ('ok', 'Own code', '; '.join(f'headless {" and ".join(who)}: {note}' for note, who in said.items()), '')
+
+
 def checks(disk=False):
     rows = [check_python(), check_yaml(), check_config(), check_assets()]
     if rows[-1][0] == 'ok':
@@ -281,9 +301,54 @@ def checks(disk=False):
     if disk:
         rows += check_disk()
     rows.append(('ok', 'CPU budget', config.cores_text(), ''))
+    rows.append(check_own_code())
     from hicrun import settings
     rows.append(settings.doctor_row())
     return [r for r in rows + check_agents() if r]
+
+
+def start_lines(registered=None):
+    """What to do next on this machine, read from it: the agents here (with the skill), else in an SSH session the
+    line that installs Claude Code in the home and the laptop routes; on macOS where real data belong; with no map
+    registered, the demo."""
+    from hicrun.setup import agents
+    found = [a['name'] for a in agents.detect()]
+    lines = []
+    if found:
+        skills = agents.status()
+        run = found[0] + (f' (or {", ".join(found[1:])})' if len(found) > 1 else '')
+        linked = [n for n in found if skills.get(n) == 'installed']
+        lines.append((f'The HiCAgent skill is linked into {", ".join(linked)}' if linked else
+                      'Link the HiCAgent skill into your agents: hic setup agents') +
+                     f'; cd to your project folder and run {run}, then ask about your Hi-C data in your own words')
+        if 'codex' in found:
+            lines.append('Codex in its default sandbox: approve running hic outside the sandbox when it asks (the '
+                         'analyses start containers), or start it with --sandbox danger-full-access')
+    elif os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_CLIENT'):
+        lines += [f'No coding agent here. Install Claude Code in your home (no root): {CLAUDE_INSTALL}; then '
+                  'hic setup agents, and run claude in your project folder. From your laptop, VS Code or Cursor '
+                  'Remote-SSH runs the agent here.',
+                  'Or keep the agent on your laptop: hic serve here; hic serve --print-mcp-config prints the lines for the laptop.']
+    else:
+        lines.append(f'No coding agent here: install Claude Code ({CLAUDE_INSTALL}) or Codex, then hic setup agents')
+    if platform.system() == 'Darwin':
+        lines.append('On a Mac: fine for trying and the demo; for real data, install on the server that holds it and '
+                     'reach it by ssh')
+    if registered is None:
+        from hicrun import data
+        try:
+            registered = bool(data.datasets())
+        except Exception:
+            registered = False
+    if not registered:
+        from hicrun.setup import demo
+        try:
+            plan = demo.plan_text().removeprefix('hic demo: ')
+        except Exception:
+            plan = ''
+        lines.append('Your maps: the agent registers them where they are (hic register <name> <folder or files>); '
+                     'no maps at hand: hic demo' + (f' ({plan})' if plan else ''))
+    return lines
 
 
 def render(rows, color=False):
@@ -305,20 +370,31 @@ def main(argv=None):
     p.add_argument('--missing', action='store_true', help='only the lines that are not ok')
     p.add_argument('--disk', action='store_true', help='also the space each folder takes (reads every file; slow on '
                    'large folders); hic clean --dry-run shows what can be freed')
+    p.add_argument('--next', action='store_true', help='only what to do next on this machine (the installer\'s last '
+                   'screen)')
+    p.add_argument('--settings', action='store_true', help='also every runtime setting with where its value comes from '
+                   '(the same table as hic settings)')
     args = p.parse_args(argv)
+    if args.next:
+        print('\n'.join(f'    {line}' for line in start_lines()))
+        return 0
     rows = checks(args.disk)
     shown = [r for r in rows if r[0] != 'ok'] if args.missing else rows
     print(f'HiCAgent doctor: {version()} at {repo()}' + (f' ({len(rows) - len(shown)} items ok)' if args.missing else ''))
     if shown:
         print(render(shown, color=sys.stdout.isatty() and not os.environ.get('NO_COLOR')))
-    if not args.missing:
+    if args.settings:
         from hicrun import settings
         print('\n' + settings.sources_text(), end='')
     blocking = [r[1] for r in rows if r[0] == 'fail']
-    no_data = any(r[1] == 'Registry' and r[3] for r in rows)
-    print(f'\n{len(blocking)} blocking: {", ".join(blocking)}' if blocking else
-          '\nReady: nothing blocks a run.' + (' Start with: hic register <name> <your maps>, or hic demo with no maps at hand' if no_data else ''))
-    return 1 if blocking else 0
+    if blocking:
+        print(f'\n{len(blocking)} blocking: {", ".join(blocking)}')
+        return 1
+    print('\nReady: nothing blocks a run.')
+    if not args.missing:          # the installer runs --missing, then prints the next steps itself (--next)
+        registered = not any(r[1] == 'Registry' and r[3] for r in rows)
+        print('Start with:\n' + '\n'.join(f'    {line}' for line in start_lines(registered)))
+    return 0
 
 
 if __name__ == '__main__':

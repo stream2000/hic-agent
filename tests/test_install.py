@@ -88,14 +88,15 @@ def test_uninstall_removes_only_what_the_install_made(box, git_source):
     own = prefix / 'hic'
     got = install(env, '--prefix', str(own), '--from', str(git_source))
     assert got.returncode == 0, got.stdout + got.stderr
-    assert (own / 'hic-agent' / '.git').exists() and (home / '.local' / 'bin' / 'hic').is_file()
+    assert (own / 'hic-agent' / '.git').exists() and (own / 'bin' / 'hic').is_file()
+    assert not (home / '.local' / 'bin' / 'hic').exists()                         # --prefix writes nothing outside it
     (own / 'bin').mkdir(exist_ok=True)
     (own / 'bin' / 'theirs').write_text('x')       # put there by the user afterwards
     (own / 'notes.txt').write_text('x')
     (own / 'config.yaml').write_text('work: w\n')     # hic setup config writes it (the stand-in hic does not)
     got = install(env, '--prefix', str(own), '--uninstall')
     assert got.returncode == 0, got.stdout + got.stderr
-    assert not (own / 'hic-agent').exists() and not (home / '.local' / 'bin' / 'hic').exists()
+    assert not (own / 'hic-agent').exists() and not (own / 'bin' / 'hic').exists()
     assert (own / 'bin' / 'theirs').is_file() and (own / 'notes.txt').is_file() and (own / 'config.yaml').is_file()
     assert (prefix / 'bin' / 'theirs').is_file() and not (own / 'installed.tsv').exists()
 
@@ -139,3 +140,27 @@ def test_the_docker_image_copies_only_the_runtime_launcher_and_assets():
     assert sorted(p for c in copies for p in c) == ['LICENSE', 'NOTICE', 'assets', 'bin', 'pyproject.toml', 'src']
     ignore = [line for line in (root / '.dockerignore').read_text().splitlines() if line and not line.startswith('#')]
     assert ignore[0] == '**' and '**/.git' in ignore and not any('eval' in line for line in ignore)
+
+
+def test_a_prefix_keeps_every_file_in_it_unless_asked_and_a_commit_installs_by_its_start(box, tmp_path, git_source):
+    """--prefix: the hic command in <prefix>/bin, no rc line, no agent linked, the last screen naming the command;
+    --bin-dir puts the command where it says. --version takes a commit's first characters, as the help says."""
+    home, env = box
+    first = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=git_source, capture_output=True, text=True).stdout.strip()
+    later = git_source / 'later.txt'
+    later.write_text('x')
+    _git('add', '-A', cwd=git_source)
+    _git('commit', '-qm', 'later', cwd=git_source)
+    prefix = tmp_path / 'p'
+    got = subprocess.run(['bash', str(INSTALL), '--yes', '--prefix', str(prefix), '--from', str(git_source),
+                          '--version', first[:10]], env=env, capture_output=True, text=True, timeout=120)
+    assert got.returncode == 0, got.stdout + got.stderr
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=prefix / 'hic-agent', capture_output=True, text=True)
+    assert head.stdout.strip() == first and not (prefix / 'hic-agent' / 'later.txt').exists()
+    assert (prefix / 'bin' / 'hic').is_file() and not (home / '.local').exists() and not (home / '.bashrc').exists()
+    assert 'Coding agents' not in got.stdout and '--prefix keeps it in' in got.stdout
+    assert f'Command:  {prefix}/bin/hic' in got.stdout and f'run {prefix}/bin/hic' in got.stdout
+    got = install(env, '--prefix', str(prefix), '--from', str(git_source), '--version', 'nosuchref')
+    assert got.returncode == 1 and 'no branch, tag or commit of that name' in got.stderr
+    got = install(env, '--prefix', str(tmp_path / 'q'), '--bin-dir', str(tmp_path / 'b'), '--from', str(git_source))
+    assert got.returncode == 0 and (tmp_path / 'b' / 'hic').is_file() and not (tmp_path / 'q' / 'bin' / 'hic').exists()

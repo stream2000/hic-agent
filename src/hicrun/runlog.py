@@ -97,6 +97,7 @@ def call(kind=None, name=None, label=None):
     frame = {'top': top, 'depth': depth, 'said': False,
              'step': not top and depth == 2 and bool((outer or {}).get('top')) and ledger.caller() != 'direct',
              'running': Running(kind, name, label) if top and kind else (outer or {}).get('running')}
+    frame['root'] = (outer or {}).get('root') or frame
     with config.assets_fixed():          # the asset set's digest once per call
         if top:
             _start(path())                    # the file is there from the first call on, before any line
@@ -114,6 +115,7 @@ def call(kind=None, name=None, label=None):
 SESSION_ENV = 'HICRUN_SESSION_ID'
 _SESSION = contextvars.ContextVar('hicrun_session', default=None)
 CALLS = '.calls'
+CALL_ENV = 'HICRUN_CALL_ID'     # the id of the call this process was started for (hicrun.detach)
 
 
 CHAT_POINTER = '.open'      # <work>/sessions/.open: the last session of `hic session` (hicrun.setup.session)
@@ -129,6 +131,47 @@ def chat_session(work=None):
         return str(pointer['id']) if pointer.get('open') and fresh else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def process_start(pid):
+    """The start time of process `pid` (field 22 of /proc/<pid>/stat, in clock ticks since boot), or None where /proc
+    has none: kept in a call record beside the pid, so a pid the system gave to another process later is not taken for
+    the call's."""
+    try:
+        text = Path(f'/proc/{int(pid)}/stat').read_text()
+        return int(text.rsplit(')', 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def pid_namespace():
+    """This process's pid namespace (`/proc/self/ns/pid`), or None: a reader in another one (Codex's sandbox has its
+    own) cannot see the call's process, so it does not judge it gone."""
+    try:
+        return os.readlink('/proc/self/ns/pid')
+    except OSError:
+        return None
+
+
+def alive(pid, start=None):
+    """Whether process `pid` runs: it exists, is not a zombie (a process that ended and was not yet reaped), and, when
+    `start` is given and /proc says it, started at that time."""
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    except (TypeError, ValueError):
+        return False
+    try:
+        state = Path(f'/proc/{int(pid)}/stat').read_text().rsplit(')', 1)[1].split()[0]
+    except (OSError, IndexError):
+        return True
+    if state in ('Z', 'X'):
+        return False
+    now = process_start(pid)
+    return start is None or now is None or now == start
 
 
 def session_id():
@@ -155,23 +198,37 @@ def identify(entry):
         record.ledger_id = entry['id']
 
 
+def calls_dir(work=None):
+    """<work>/.calls/: the call records, and the output files of a call that runs in a process of its own."""
+    return Path(work or config.work()) / CALLS
+
+
+def call_record(call_id, pid, kind, name, label, argv):
+    """A call's record as it starts (Running keeps it; hicrun.detach writes it for a worker that has not yet)."""
+    from datetime import datetime
+    return {'session_id': session_id(), 'id': call_id, 'pid': pid, 'pid_start': process_start(pid),
+            'pid_ns': pid_namespace(), 'host': os.uname().nodename, 'kind': kind, 'name': name, 'label': label,
+            'argv': list(argv), 'started': datetime.now().astimezone().isoformat(timespec='seconds'),
+            'state': 'running', 'step': '', 'jobs_total': 0, 'jobs_done': 0}
+
+
 class Running:
-    """The record of the agent's own call while it runs, <work>/.calls/<id>.json: id, pid, host, kind, name, label,
-    started (ISO 8601 with offset), state (running, then ended or stopped), step (the last step line), jobs_total and
+    """The record of the agent's own call while it runs, <work>/.calls/<id>.json (the id HICRUN_CALL_ID gives, when the
+    command line started this process for the call: hicrun.detach): id, pid, host, kind, name, label,
+    pid_start (runlog.process_start), started (ISO 8601 with offset), state (running, then ended or stopped), step (the last step line), jobs_total and
     jobs_done (every job handed to run.run_many so far, reused ones included), and when it ends number, status and
     result (its run log line). Written whole at each change (a reader never sees half of it); nothing here enters a
     job or a result. `hic wait` reads it (hicrun.calls)."""
 
     def __init__(self, kind, name, label):
         import threading
-        from datetime import datetime
         self.lock = threading.Lock()
-        self.file = config.work() / CALLS / f'{ledger.new_id()[:6]}.json'
+        # the id the command that started this process gave it (hicrun.detach), taken once: a process this call
+        # starts makes calls of its own
+        given = os.environ.pop(CALL_ENV, '')
+        self.file = calls_dir() / f'{given or ledger.new_id()[:6]}.json'
         self.ledger_id = None
-        self.record = {'session_id': session_id(), 'id': self.file.stem, 'pid': os.getpid(), 'host': os.uname().nodename, 'kind': kind,
-                       'name': name, 'label': label, 'argv': sys.argv[1:],
-                       'started': datetime.now().astimezone().isoformat(timespec='seconds'), 'state': 'running',
-                       'step': '', 'jobs_total': 0, 'jobs_done': 0}
+        self.record = call_record(self.file.stem, os.getpid(), kind, name, label, sys.argv[1:])
         self.file.parent.mkdir(parents=True, exist_ok=True)
         self._save()
 
@@ -188,6 +245,19 @@ class Running:
         """At the end of the call: a call that wrote no run log line (stopped by a signal) is `stopped`."""
         if self.record['state'] == 'running':
             self.update(state='stopped')
+
+
+def once(key):
+    """True the first time `key` is asked for in the outermost call this code runs in (a hint its step lines would
+    otherwise repeat), False after; True outside a call."""
+    root = (_FRAME.get() or {}).get('root')
+    if root is None:
+        return True
+    said = root.setdefault('once', set())
+    if key in said:
+        return False
+    said.add(key)
+    return True
 
 
 def running():

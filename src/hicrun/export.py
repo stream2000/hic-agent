@@ -13,7 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import yaml
 
-from hicrun import catalog, config, data, engine, fetch, provenance, run, runlog, ui
+from hicrun import catalog, config, data, engine, fetch, provenance, run, runlog, session_folder, ui
 from hicrun.run import _sha as sha256
 from hicrun.ui.history import History, local, read_text, when
 
@@ -418,31 +418,38 @@ def _environment(bundle, rows):
     return environment
 
 
-def _script_files(bundle, sessions, *, whole_work):
-    paths = set(ui.script_files(bundle.work)) if whole_work else set()
-    for session in sessions:
-        paths.update(ui.script_files(bundle.work, session))
+TEXT_FILES = {'.md', '.txt', '.json', '.jsonl', '.log', '.stderr', '.tsv', '.csv', '.bed', '.bedpe', '.html', '.yaml',
+              '.yml', '.svg'} | session_folder.SCRIPTS
+OWN = {'README.md', 'results', 'inputs', 'environment.json', 'calls.json', 'inputs.json', 'replay.json',
+       'reproduce.sh', 'verify.sh', 'registry', 'sessions', 'agent-scripts'}     # the bundle's own names
+
+
+def _work_scripts(bundle):
+    """Scripts of the work folder outside any session (a whole-folder export): agent-scripts/."""
+    paths = sorted(ui.script_files(bundle.work))
     if paths:
         root = bundle.target / 'agent-scripts'
         root.mkdir()
         (root / 'README.md').write_text('# Agent scripts\n\nThese scripts are supporting records outside the library replay.\n')
-        for index, path in enumerate(sorted(paths), 1):
-            destination = root / f'{index:03d}-{path.name}.txt'
+        for index, path in enumerate(paths, 1):
+            (root / f'{index:03d}-{path.name}.txt').write_text(redact(read_text(path)), encoding='utf-8')
+
+
+def _session_folder(bundle, session, target):
+    """The session's folder as its layout lists it (hicrun.session_folder), text files masked, into `target`; its
+    README is written anew for the bundle (each call named by its page in results/)."""
+    for name, path in session_folder.files(session['directory']).items():
+        if name == 'README.md' or (target == bundle.target and name.split('/')[0] in OWN):
+            continue
+        destination = target / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix.lower() in TEXT_FILES or path.name in ('agent.stderr',):
             destination.write_text(redact(read_text(path)), encoding='utf-8')
-
-
-def _session_files(bundle, sessions):
-    if not sessions:
-        return
-    root = bundle.target / 'sessions'
-    root.mkdir()
-    for index, session in enumerate(sessions, 1):
-        folder = root / str(index)
-        folder.mkdir()
-        (folder / 'question.md').write_text(redact(ui._session_title(session)) + '\n', encoding='utf-8')
-        answer = bundle.history.answer(session)
-        if answer:
-            (folder / 'answer.md').write_text(redact(answer), encoding='utf-8')
+        else:
+            shutil.copyfile(path, destination)
+    pages = 'results/' if target == bundle.target else '../../results/'
+    return redact(session_folder.readme(bundle.work, session, session['items'],
+                                        lambda call: f'{pages}call-{call["number"]}.html'))
 
 
 def _scripts(bundle):
@@ -468,11 +475,12 @@ inputs=${2:-"$bundle/inputs"}
         path.chmod(0o755)
 
 
-def _readme(bundle, environment):
+def _readme(bundle, environment, session=''):
+    """README.md of the bundle: a session's own README (session_folder.readme) when one session is exported, then how
+    to replay it."""
     from hicrun.setup import INSTALL_LINE
     assets, core = environment['assets_commit'], environment['core_commit']
-    text = f"""# HiCAgent run bundle
-
+    text = (session + '\n## The bundle\n\n' if session else '# HiCAgent run bundle\n\n') + f"""\
 Open [results/index.html](results/index.html) for questions, answers, calls, flagged problems, tables and figures.
 Replay reruns only registered recipe jobs. The result pages, agent answers and scripts document the original run. Local paths and recognizable
 credentials are masked in exported text.
@@ -555,8 +563,15 @@ def create(source, destination, *, zipped=False, quiet=False):
                 bundle.issues.append(f'Call {call["number"]} ({redact(call["name"])}) has no replayable ledger entry.')
         (staging / 'inputs').mkdir(exist_ok=True)
         registry = bundle.write_registrations(registry)
-        _session_files(bundle, sessions)
-        _script_files(bundle, sessions, whole_work=session_id is None)
+        if session_id is None:
+            for index, session in enumerate(sessions, 1):
+                folder = staging / 'sessions' / str(index)
+                folder.mkdir(parents=True)
+                (folder / 'README.md').write_text(_session_folder(bundle, session, folder), encoding='utf-8')
+            _work_scripts(bundle)
+            on_top = ''
+        else:
+            on_top = _session_folder(bundle, sessions[0], staging)
         results = staging / 'results'
         results.mkdir()
         ui.build(history, results, sessions, selected_calls, registry, transform=redact, export_instructions=False)
@@ -572,7 +587,7 @@ def create(source, destination, *, zipped=False, quiet=False):
         dump(staging / 'replay.json', {'version': 1, 'jobs': bundle.jobs, 'gaps': list(dict.fromkeys(bundle.issues)),
                                       'selected_jobs': len(jobs), 'incomplete': bool(bundle.issues)},
              sort_keys=False)     # a job's inputs keep their recorded order: a recipe writes its rows in that order
-        _readme(bundle, environment)
+        _readme(bundle, environment, on_top)
         _scripts(bundle)
         if zipped:
             _archive(staging, Path(scratch) / 'bundle.zip')

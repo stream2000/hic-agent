@@ -2,11 +2,10 @@
 what was run, the choices it depended on and who set each, what to be careful about, and the forks the data left open.
 
 Nothing here is written by the agent or by a language model, and nothing reads the agent's answer: the same records
-give the same blocks. The blocks come in the session page and in the report (hicrun.report). They add nothing to what
+give the same blocks. The blocks come in the session page's Overview and in the report (hicrun.report). They add nothing to what
 an agent sees: they only read what `hic problems` and the call pages already hold."""
 import re
 from html import escape
-from urllib.parse import quote
 
 from hicrun import result, settings
 
@@ -259,8 +258,8 @@ def section(session, calls, asset_link=None, link=True):
 
 def figures_html(entries, src, link=True):
     """'Figures worth looking at': each drawn figure with what to look for, from figures.json (hicrun.figures).
-    `src` maps a figure's file name to the address of its picture. Placed last on the page: it is what a reader
-    reaches for after the answer and what it rests on."""
+    `src` maps a figure's file name to the address of its picture. On a session's Figures tab, and after what the
+    answer rests on in the report: it is what a reader reaches for after the answer and what it rests on."""
     drawn = [e for e in entries if not e.get('error')]
     if not entries:
         return ''
@@ -278,12 +277,3 @@ def figures_html(entries, src, link=True):
             out.append(f'<p class="meta">{escape(e["title"])} was not drawn: {escape(e["error"])}</p>')
     out.append('</section>')
     return ''.join(out)
-
-
-def merged_problems(calls):
-    """The problems of a set of calls, once each, as (title, call numbers): for the run history card."""
-    return [(e['title'], e['calls'] + e['carried']) for e in care(calls) if not e['facts']]
-
-
-def asset_page(name):
-    return 'asset-' + quote(name, safe='') + '.html'

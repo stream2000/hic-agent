@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from hicrun import runlog
+from hicrun import calls, runlog
 
 ANSWER_HEADING = re.compile(r'^\s*(?:#{1,6}\s+)?(?:\*\*|__)?Answer\s*[:：]?\s*(?:\*\*|__)?\s*#*\s*$', re.I)
 CONCLUSION = re.compile(
@@ -185,6 +185,7 @@ class History:
         self.outside = []
         _call_paths(self.work, self.calls)
         details = {row['call']: row for row in runlog.calls_of(self.work)}
+        started = {r['number']: r for r in calls.records(self.work) if r.get('number')}   # argv and start (hicrun.detach)
         indexed = {row.get('id'): (index, row) for index, row in enumerate(self.ledger) if row.get('id')}
         by_result = defaultdict(list)
         for index, row in enumerate(self.ledger):
@@ -194,6 +195,8 @@ class History:
         previous = None
         for call in self.calls:
             call['detail'] = details.get(call['number'], {})
+            call['argv'] = started.get(call['number'], {}).get('argv')
+            call['started'] = started.get(call['number'], {}).get('started')
             detail = call['detail']
             if 'ledger_id' in detail:
                 match = indexed.get(detail['ledger_id'])

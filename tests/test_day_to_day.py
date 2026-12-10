@@ -48,7 +48,7 @@ def test_run_many_counts_the_jobs_of_the_call_it_runs_in(tmp_path, monkeypatch):
     assert calls.records()[0]['state'] == 'stopped'      # no run log line was written
 
 
-def test_wait_beats_every_minute_stops_at_max_and_sees_a_killed_call(tmp_path, monkeypatch):
+def test_wait_stops_at_max_and_sees_a_killed_call(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'work', lambda: tmp_path)
     folder = tmp_path / runlog.CALLS
     folder.mkdir()
@@ -60,7 +60,8 @@ def test_wait_beats_every_minute_stops_at_max_and_sees_a_killed_call(tmp_path, m
     lines = []
     code = calls.wait('abc', most=150, every=60, out=lines.append, sleep=lambda s: now.__setitem__(0, now[0] + s),
                       clock=lambda: now[0])
-    assert code == 3 and sum(x.startswith('hic wait: [abc123]') for x in lines) == 3          # at 0, 60 and 120 s
+    beats = [x for x in lines if x.startswith('hic wait: [abc123]')]
+    assert code == 3 and len(beats) == 3 and all('still running' in x for x in beats[1:])   # nothing changed after 0 s
     assert 'step measure m' in lines[0] and 'jobs done 1/4' in lines[0] and '`hic wait abc123`' in lines[-1]
     rec['pid'] = 2 ** 22 + 12345                                            # no such process
     (folder / 'abc123.json').write_text(json.dumps(rec))
@@ -140,6 +141,14 @@ def test_the_demo_is_a_session_with_its_question_and_a_one_line_conclusion(tmp_p
     assert line.startswith('After cohesin loss (IAA) 4.4% of bins switch between A and B and A and B segregate more '
                            '(saddle strength +1.06 log2); one map per condition') and line.endswith('.')
     assert 'read the page' in demo.conclusion(SimpleNamespace(status='ok', gates=[], readings=[]))
+    # a default the data put in question (the maps' depth) goes into the sentence, as on the page's Choices line
+    got.choices = [{'param': 'depth_draws', 'value': 0, 'how': 'data',
+                    'fact': 'maps differ in depth: 3.8× (median cis contacts of UT and IAA); rerun with depth_draws=1 '
+                            'to read at equal depth'},
+                   {'param': 'class_set', 'value': 'both', 'how': 'default'}]
+    assert demo.conclusion(got).endswith('not yet between conditions; read at depth_draws=0, though maps differ in '
+                                         'depth: 3.8× (median cis contacts of UT and IAA); rerun with depth_draws=1 to '
+                                         'read at equal depth.')
     session = demo.Session()
     with runlog.in_session(session.id), runlog.call('query', 'compartment_comparison'):
         runlog.write('query', 'compartment_comparison', 'ok', tmp_path / 'q' / 'RESULT.md', work=tmp_path)

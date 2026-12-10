@@ -15,6 +15,8 @@ from hicrun.run import JobResult
 def call(tmp_path, monkeypatch):
     candidates = {}
     counts = {name: str(tmp_path / name) for name in ('reference', 'condition', 'third')}
+    for path in counts.values():
+        Path(path).touch()                     # a given file must be there before any job starts
     seen = []
     record = {
         'name': 'pseudobulk_expression', 'per': 'group', 'recipe': 'pseudobulk.py',

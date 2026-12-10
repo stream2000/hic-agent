@@ -1,10 +1,10 @@
 ---
 title: "验证过的 Hi-C 分析：`hic` 与 `import hicrun`"
 status: current
-source: "src/hicrun/USAGE.md (git blob 1520b5e314f6)"
+source: "src/hicrun/USAGE.md (git blob 0f313737ae84)"
 ---
 
-> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 1520b5e314f6，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 0f313737ae84，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 验证过的 Hi-C 分析：`hic` 与 `import hicrun`
 
@@ -47,20 +47,20 @@ hic describe <name> --detail            # 参数（默认值、来源）、决�
 hic datasets                            # 已登记的数据集
 hic samples <dataset> [--depth]         # 条件、单位、队列、配对、分辨率、特征文件、备注、登记文件
 hic query <name> <dataset> reference='<cond>' condition='<cond>' [key=value ...]
-hic measure <name> <dataset> --samples a,b [key=value ...]
-hic compare <table.tsv> <dataset> --value <col> --reference '<cond>' [--units registry|pooled|samples|<field>]
-hic register <name> <file|URL> ... [--condition <sample>=<label>] [--replicate <sample>=<N>]   # 把用户自己的接触图登记成数据集
-hic wait [<call id>|<number> ...] [--max 9m]   # 在后台跑的调用：每分钟一行，最后给出它的 RESULT.md
+hic measure <name> <dataset> --samples a,b [key=value ...]   # 读另一次调用的表的输入（loops=、objects= 等）接受一个文件或那次调用：它的文件夹、运行日志编号或调用 id
+hic compare <table.tsv|measure call> <dataset> --value <col> --reference '<cond>' [--units registry|pooled|samples|<field>]   # 给一次量的调用（文件夹、运行日志编号或调用编号），也会给出旁边的读数，和结果对象一样
+hic register <name> <file|URL> ... [--condition <sample>=<label>] [--replicate <sample>=<N>] [--assembly <build>]   # 把用户自己的接触图登记成数据集
+hic wait [<call id>|<number> ...] [--max 9m]   # 在后台跑的调用：有调用往前走时印一行，最后给出它的 RESULT.md
 hic history                             # 本工作目录的会话和调用，本地时间
 hic session start "<question>" | ask "<follow-up>" | answer [--file F]   # 在你自己的对话里：把问题、调用和你的答案记成一个会话
 hic ledger [kind] [--json]              # 本工作目录已计算的全部记录（接管道时输出 JSON 行）
 hic methods [<session>|<number>] [--bib]   # 从那次运行的记账起草方法段落
-hic python <script> [args]              # 运行你自己的脚本，可以 `import hicrun`
+hic python <script> [args]              # 运行你自己的、`import hicrun` 的脚本（hic 自己的 Python：不一定有 numpy 或 pandas）
 hic doctor                              # 哪些已就绪；缺的每一项给出修好它的命令
 hic clean [--dry-run]                   # 腾盘：只删 hic 自己取来、能再取的东西
 ```
 
-- 用户点名、但还没登记的文件（`.mcool`、`.cool`、`.hic`，每个一个样本，在本机或在公开网址上）：`hic register` 把它们登记成一个数据集（组装版本从文件里读；网址会下载一次并记下，和 `--url` 记下本机文件的下载地址一样，导出时可以重新取），然后用它的名字。文件就在原处给：同名的文件（一个样本一个文件夹）按这些文件夹命名，形如 `<条件>_rep<N>` 的名字读出条件和重复号；`--replicates biological`（或 `technical`）只在用户或数据的记录说明了时才给，登记这些重复是什么，比较就按它数单位。读到了什么它会打印出来。
+- 用户点名、但还没登记的文件（`.mcool`、`.cool`、`.hic`，每个一个样本，在本机或在公开网址上）：`hic register` 把它们登记成一个数据集（组装版本从文件里读；网址会下载一次并记下，和 `--url` 记下本机文件的下载地址一样，导出时可以重新取），然后用它的名字。文件就在原处给：同名的文件（一个样本一个文件夹）按这些文件夹命名，形如 `<条件>_rep<N>` 的名字读出条件和重复号；`--replicates biological`（或 `technical`）只在用户或数据的记录说明了时才给，登记这些重复是什么，比较就按它数单位。从流程的样本文件夹（CustardPy）登记时，它还记下图旁边已有的东西：pairtools 质控（`library_batches` 把它和从图里读到的组成并排打印），以及作为特征文件登记的已经做过的环调用（HiCCUPS、Mustache）和 Fit-Hi-C 的显著接触（bin 对，不是环调用）。读到了什么它会打印出来；文件没记下基因组版本时，最后一行说明这一点，并给出补上它的命令（`hic register <name> --assembly <build>`），和接触图染色体长度矛盾的版本会被拒绝。用同一个名字再登记（同样的文件，或不给文件）只改给出的东西，并打印改了什么。
 - 之后再回来：只打 `hic` 会说出上一次会话，`hic history` 列出所有会话，`hic ui` 在浏览器里显示每次调用和结果，`hic export <session> <folder>` 写出一个导出包，不用 agent 就能从记账重跑这次运行的作业并核对输出。`hic methods` 是草稿：要对着结果页核对。
 
 - `hic query` 只接受其定义页列出的参数（`label=`、`units=`、`cores_per_job=` 属于 `hic measure`；`depth_draws=` 只在查询页列出时才能用）。
@@ -119,7 +119,7 @@ hic.compare(s, ds, value='strength', reference='...')
 
 - **深度**：每个读图的量都会记录 `cis_contacts` 和 Rao 图谱分辨率。对深度敏感的特征检出（loop、boundary、domain）在深度不同时会自动拉齐深度重算（主读数为 `<col>_equal_depth`，全深度列在旁侧）；其他量可传 `depth_draws=1` 开启（全深度仍为主读数：这是深度匹配的零假设对照；作为结果对象传入的轨道会在抽样后的图上重算，作为文件传入的保持原样），或传 `depth_draws=0` 关闭。区室查询默认不抽样（`depth_draws=0`）；`depth_draws=1` 为每张图自己的 E1 上读出的强度在全深度旁边加上等深的行。区室查询页在全距离那一行旁边印出每个距离段的强度变化；给了 `others=` 时，其他每个条件的那一行带着它相对参照检验过的强度变化。
 - 比较的 **Depth** 节在可用时给各图的 `T/(C+T)`，读全部核内染色体的存储信号，计入短程 cis。有分相同源接触计数时，该份额只用普通 trans 与 cis。需要长程 cis 分母时读 `cis_trans_probability`。分相图的深度记录用 `homolog_contacts` 给出登记拷贝之间存储的接触数。为零时查图的构建说明。
-- **核数与耗时**：单次调用默认并行用满 `HICRUN_CORES`（默认：本进程能用的核；`cores_per_job=` 覆盖单作业核数）。同时启动多个调用时不会共享该上限——并发跑 `k` 个调用时，请给每个设置 `HICRUN_CORES=<cores/k>`。一次调用的作业开始时，会在 stderr 上印一行：调用编号、要跑的作业数和已算好的作业数、核数、轮数、一个作业实测的耗时，以及这个工作目录以前给这个量计过时时的预计结束时间。调用结束时才返回；查询可能耗时 30 分钟以上，查询里每个要跑作业的步骤各印自己的一行。你的 shell 命令有比这更短的时限时，用 shell 工具自己的后台模式启动调用（不要用末尾的 `&`），再运行 `hic wait`：每分钟一行（哪一步、用时、完成的作业），最后给出这次调用的运行日志行和要读的 `RESULT.md`；它说调用还在跑，就再运行一次。不要轮询作业目录，也不要循环 `sleep`。
+- **核数与耗时**：单次调用默认并行用满它的核数（默认：本进程能用的核；`cores_per_job=` 覆盖单作业核数）。同时启动多个调用时不会共享该上限——并发跑 `k` 个调用时，请给每个加 `cores=<cores/k>`（调用里的一个词，和参数一样；在 Python 里是 `hic.query` 或 `hic.measure` 的 `cores=`）。一次调用的作业开始时，会在 stderr 上印一行：调用编号、要跑的作业数和已算好的作业数、核数、轮数、一个作业实测的耗时，以及这个工作目录以前给这个量计过时时的预计结束时间。调用结束时才返回；查询可能耗时 30 分钟以上，查询里每个要跑作业的步骤各印自己的一行。查询和量在自己的进程里跑：你的 shell 命令被停掉（时限到了、会话被停）时，调用照样跑，`hic wait <调用编号>` 能接上它。你的 shell 命令有比调用更短的时限时，用 shell 工具自己的后台模式启动调用（不要用末尾的 `&`），再运行 `hic wait`：哪一步或完成的作业数变了才印一行（一分钟里什么都没动时印一行短的），最后给出这次调用的运行日志行和要读的 `RESULT.md`；它说调用还在跑，就再运行一次。不要轮询作业目录，也不要循环 `sleep`。
 - **第一次用到**：本机还没有的镜像、或某个组装版本还没有的参考文件，在作业第一次需要时取来或做好（stderr 上印出下载大小和剩余空间）；`hic setup images` 和 `hic setup references <assembly>` 可以提前做。
 - **缓存**：结果存于工作目录（`$HICRUN_WORK`；`hic doctor` 会说出它在哪），相同调用会自动复用本地缓存及共享重型作业库（`jobs.tsv` 标有 `heavy_store`）。
-- **缺口**：若库里没有覆盖所需步骤，自行计算（用 `hic python <script>` 跑你自己的脚本，或用某个登记镜像里的标准工具）并写明。
+- **缺口**：若库里没有覆盖所需步骤，自行计算（用你自己的 Python 环境跑你自己的脚本，或用某个登记镜像里的标准工具）并写明。`hic python <script>` 用来跑 `import hicrun` 的脚本：它是 hic 自己的 Python，不一定有 numpy 或 pandas。

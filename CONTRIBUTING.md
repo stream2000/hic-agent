@@ -5,12 +5,29 @@ reproduce it, and what you verified. Keep field and interface documentation besi
 (`src/hicrun/USAGE.md` is what an agent reads).
 
 Do not edit the documents in a feature change. Say in the change's description what each affected document must now
-say: a change to what an agent sees (a command, a parameter, an output, a section of a call result, report or card)
-for `src/hicrun/USAGE.md`; a change to the definition fields for the asset set's `AUTHORING.md`; a change
-to configuration for `CONFIG.md`; a change to the tier for `docs/TESTING.md`. The maintainers update the documents
-and their Chinese mirrors (`docs/zh/MIRRORS.tsv`) together in one reviewed change, before the usage guide is next
-given to an agent and before a release; `python3 scripts/docs/zh_status.py` lists the mirrors whose source changed.
-Docstrings, command help, error messages and tests change with the code.
+say; the maintainers update the documents and their Chinese mirrors together in one reviewed change, before the usage
+guide is next given to an agent and before a release. Docstrings, command help, error messages and tests change with
+the code. This table is the one place that says which texts follow a change, in the order to change them; a text
+that is generated or points elsewhere is not listed:
+
+| What changed | Where it is said |
+|---|---|
+| A command's form or output (`register`, `query`, `measure`, `compare`, `wait`, ...), a parameter, a section of a call result, report or card | `src/hicrun/USAGE.md` (the source; the skill and `hic guide` print it, and the MCP guide is it after a preface) → `plugins/hicagent/skills/hicagent/SKILL.md` (generated: `python -m hicrun.setup.agents --write-plugin`) → `cli.py` `START` and the command's help → `docs/commands.md` and the pages that use it (`quickstart.md`, `your-data.md`, `results.md`, `faq.md`) → `docs/interaction-design.md` when it changes what an agent sees or how it waits → the project site's pages that show the command (`root/index.html`, `root/install/index.html`) |
+| The MCP endpoint: its instructions, a tool or the guide's preface; what `hic serve` prints | `src/hicrun/serve/mcp_http.py` (instructions, `GUIDE`, the service's tools), `src/hicrun/mcp.py` (the read-only tools), `src/hicrun/serve/remote.py` (`links`: the page, zip and folder lines a finished reply ends with), `src/hicrun/serve/__init__.py` (`start_text`, `laptop_text`, and `DOCS`, the link to the heading "From your laptop's app") → `docs/serve.md` (the tool table, "Start it", "From your laptop's app", "Hand the question over" for `hic_submit`'s choices, "Take the results home") |
+| The pages of `hic ui` and `hic serve`: the frame of every page, a page's contents, the Submit page, the Files view | `src/hicrun/ui/shell.py` with `console.css` and `console.js` (the frame: navigation, title, attributes, tabs), `src/hicrun/ui/__init__.py` (what each page holds), `src/hicrun/serve/web.py` (Submit), `src/hicrun/ui/files.py` (the Files view) → `docs/serve.md` and `docs/results.md` ("Looking at the files of a session" and its screenshot, `docs/images/files-view.png`) |
+| The session folder's layout or its README | `src/hicrun/session_folder.py` (its module text is the layout) → `src/hicrun/setup/ask.py` `prompt_text` (the lines that give the agent the layout) → `docs/serve.md` ("What is recorded") |
+| The headless agent of `hic ask` and `hic serve` (its prompt, its own code, its sandbox) | `src/hicrun/setup/ask.py` (`prompt_text`, `own_code`, `sandbox_command`, and its module text, which `hic ask --help` prints) → `src/hicrun/sandbox.py`, shared with the evaluation's launcher (`eval/run.py`: check that its command is unchanged) → `docs/serve.md` ("The headless agent's own code") |
+| The next step after install, where to use it from, what the agent can do on each route | `src/hicrun/setup/doctor.py` `start_lines` (the installer's last screen and `hic doctor --next`) → `docs/install.md` (the table, with what the agent can do, and the example output; quickstart and serve.md point at it) → `README.md` "Use it" → the project site's `root/index.html` and `root/install/index.html` (the short version of `docs/install.md`) |
+| A setting | `src/hicrun/settings.py` or `config.py` → `CONFIG.md` |
+| A registry field, or what `hic register` writes | `src/hicrun/register.py` → `data/registry/FIELDS.md` |
+| A definition field of a measure, query or figure | the asset set's YAML (the catalog, `hic describe` and the pages are made from it) → its `AUTHORING.md` → `docs/analyses.md` when the counts or areas change |
+| The tier | `scripts/test/tier.sh` → `docs/TESTING.md` |
+| Anything a user notices | `CHANGELOG.md`, Unreleased |
+
+The project site's pages (`root/...`) are in the site repository (`hicagent-site`), not here; they are updated in the
+same release round as the documents. Every document above with a Chinese mirror (`docs/zh/MIRRORS.tsv`) changes with it: `python3 scripts/docs/zh_status.py
+--stale` lists the mirrors whose source changed, and `scripts/release/docs_lint.py` checks each page's `source:` and
+its links.
 
 What the runtime shows an agent follows one rule: a choice the library settles is not shown; a choice that depends
 on the data is shown with the facts to judge it, as a gate or a settled line of the call result; two readings the

@@ -1,33 +1,33 @@
 ---
 title: Reading a result page
 status: current
-source: "src/hicrun/result.py; src/hicrun/page.py; src/hicrun/design.py; src/hicrun/ledger.py; a run of hic measure"
+source: "src/hicrun/result.py; src/hicrun/page.py; src/hicrun/design.py; src/hicrun/ledger.py; src/hicrun/ui/files.py; a run of hic measure"
 ---
 
-# Read a result page
+# Reading a result page
 
-Every call (`hic measure`, `hic query`, `hic compare`) writes its **result page**, `RESULT.md` in the call's folder,
-prints it whole when it ends and adds one line to the run log. Read the whole page before you use a number: the
-problems and choices that qualify a reading are not in its row. The examples are from the demo.
+Every call on your contact maps (`hic measure`, `hic query`, `hic compare`) writes its **result page**, `RESULT.md` in
+the call's folder, prints it whole when it ends and adds one line to the run log. Read the whole page before you use a
+number: the problems and choices that qualify a value are not in its row. The examples are from the demo.
 
 ## The four blocks
 
-**Problems** lists only what stops a reading from being read as it is, or asks you to act: failed jobs, data left
+**Problems** lists only what stops a value from being read as it is, or asks you to act: failed jobs, data left
 out, balancing, resolution, depth, validity, design. Each gives what this call found with its numbers, what it means,
 and `->` what can be done (a parameter value, a column, another call). Act on it, or carry it into the answer with its
 numbers.
 
-**Choices** is one line with every choice that can change the conclusion, each marked by who made it:
+**Choices** is one line with every data-dependent choice that can change the conclusion, each marked by who made it:
 
 | Marker | Meaning |
 |---|---|
 | `(yours)` | a value given on the call |
-| `(default, a decision)` | a default that is a decision; `hic describe <name> --detail` says why this value, what the other does and when to change it |
-| `(default, the data decide)` | a default this call's data put in question, with the fact and the call to run in brackets: run it before resting a claim on the reading |
+| `(default, a decision)` | a default that settles a data-dependent choice; `hic describe <name> --detail` says why this value, what the other does and when to change it |
+| `(default, the data decide)` | a default this call's data put in question, with the fact and the call to run in brackets: run it before resting a claim on the value |
 | `(laboratory default, …)` | a value set with `hic settings`, with who set it, when and why ([Defaults and the library](customize.md)) |
 
-**Result** has one table per question: `reading | value | basis or range`. The third column holds what the value
-rests on (an interval and what it is over, a test and its p, the counts behind a share). The library prints the
+**Result** has one table per question, headed `reading | value | basis or range`: each row is one value, and a
+"reading" is one row of the result table, named in the first column. The third column holds what the value rests on (an interval and what it is over, a test and its p, the counts behind a share). The library prints the
 numbers the analysis computed and judges no direction: the conclusion is the reader's. Besides plain rows, a table
 can show:
 
@@ -35,7 +35,8 @@ can show:
 - `opposite sign to <reading>`: this row has the other sign than another way to read the same thing;
 - `settled: …`: this call's data chose one of two ways to read a thing, with the reason and its numbers;
 - `F1 open: …` and `choose by: …`: two declared ways to read one thing reach different conclusions here; give the one
-  the question asks for, with the reason, or both.
+  the question asks for, with the reason, or both. An "open fork", as the run log calls it, is a data-dependent choice
+  the call left open.
 
 **More** names the files behind the page.
 
@@ -97,15 +98,26 @@ Each form has one place where you see it. All four occur in the demo's composite
 | `REPORT.md` | every line in full: each problem's whole meaning and the steps it came from, each row's note, a composite analysis's steps and every table |
 | `values.tsv` | one row per sample (in Python: `result.values()`) |
 | `steps.tsv` | a composite analysis's steps, each with its own result page |
-| `comparison.tsv` | a comparison's tests over the registered design: `n`, the effect, `p`, its floor, which row is primary |
+| `comparison.tsv` | a comparison's tests over the dataset's design: `n`, the effect, `p`, its floor, which row is primary |
 | `CARD.md` | an analysis's full record: parameters with their sources, image, inputs, outputs |
 
-The columns of every table are on `hic describe <name> --detail`. In the work folder, beside the calls:
+The columns of every table are on `hic describe <name> --detail`. In `./hic` in your project folder (`<work>` in the output), beside the calls:
 
 | File | What it holds |
 |---|---|
 | `RUNLOG.md` | the **run log**: one line per call, with its status and the problems it raised; scan it before you answer |
-| `PROBLEMS.md` | every problem of the run's calls once, the decisions the readings rest on and the open forks (`hic problems`) |
+| `PROBLEMS.md` | every problem of the run's calls once, the decision trees the values rest on and the open forks (`hic problems`) |
 | `ledger.jsonl` | the **call log**: every job with its script and image digests, inputs, parameters and output digests (`hic ledger`); a run is replayed from it ([Coming back and replaying](reproduce.md)) |
+
+## Looking at the files of a session
+
+The pages of `hic ui` and `hic serve` show a session's files on its Files tab: the folder as its README lists it
+(the answer, the scripts, figures and tables the agent made, the report, the log) and each call's files (the result
+page, its tables and figures, its jobs' tables). A picture is shown, code and logs read as text with line numbers, a
+table shows its first 200 rows with its row count, Markdown is rendered, and anything else gives its size and a
+download link. Nothing can be changed there. The line "On the server: cd ..." above the tabs is the same folder, to
+open in a shell ([What is recorded](serve.md#what-is-recorded)).
+
+![The Files tab of a session](images/files-view.png)
 
 **Next:** [Finding an analysis](analyses.md).

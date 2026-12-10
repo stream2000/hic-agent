@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from hicrun import config, data, runlog, settings
+from hicrun import config, data, runlog, session_folder, settings
 from hicrun.serve import assets as asset_versions
 from hicrun.serve import profiles
 from hicrun.setup import ask as ask_setup
@@ -70,7 +70,7 @@ def _unreadable_maps(name):
     is left to the analysis to report."""
     try:
         for sample in data.dataset(name).samples():
-            path = str(sample.map_record()[1].get('path') or '')
+            path = str((sample.map_files() or [{}])[0].get('path') or '')
             if path and '://' not in path and not Path(path).expanduser().exists():
                 return path
     except Exception:
@@ -78,8 +78,32 @@ def _unreadable_maps(name):
     return ''
 
 
-def validate(question, data_items, profile_name):
-    """(profile, data items) of a submission, or ValueError saying what to change."""
+def as_chosen(profile, model=None, own_code=None):
+    """The profile a submission runs: its harness and env, with the model and the own-code mode the person chose
+    (empty: the profile's). A profile whose own_code profiles.yaml sets is fixed: another value is refused."""
+    if own_code and own_code not in ask_setup.OWN_CODE:
+        raise ValueError(f'own_code is one of {", ".join(ask_setup.OWN_CODE)}, not {own_code!r}')
+    if own_code and profile.get('own_code') and own_code != profile['own_code']:
+        raise ValueError(f'{profile["name"]}: own_code is fixed to {profile["own_code"]} by the server\'s administrator '
+                         '(profiles.yaml)')
+    return {**profile, 'model': (model or '').strip() or profile['model'],
+            **({'own_code': own_code} if own_code else {})}
+
+
+def own_code_choices(profile):
+    """[(mode, the sentence decide() gives for it)] of the own-code modes `profile` can run here: a fixed profile has
+    its one; a mode decide() refuses, or a sandbox that does not start here, is not offered."""
+    eng = ask_setup.engine_name()
+    out = []
+    for mode in ([profile['own_code']] if profile.get('own_code') else ask_setup.OWN_CODE):
+        access = ask_setup.decide(profile['harness'], eng, {**profile, 'own_code': mode})
+        if not access.refusal and access.mode == mode:
+            out.append((mode, access.note))
+    return out
+
+
+def validate(question, data_items, profile_name, model=None, own_code=None):
+    """(profile as chosen, data items) of a submission, or ValueError saying what to change."""
     question = (question or '').strip()
     if not question:
         raise ValueError('give the question')
@@ -94,7 +118,7 @@ def validate(question, data_items, profile_name):
         if item in registered and (gone := _unreadable_maps(item)):
             raise ValueError(f'{item}: the registered map {gone} is not on this server (is its disk mounted, is the registry '
                              'path right?), so every analysis of it would fail')
-    profile = profiles.get(profile_name)
+    profile = as_chosen(profiles.get(profile_name), model, own_code)
     found = {a['name']: a for a in agent_setup.detect()}
     agent = found.get(profile['harness'])
     if agent is None:
@@ -102,10 +126,11 @@ def validate(question, data_items, profile_name):
     if not agent['logged_in'] and not profile['env']:
         raise ValueError(f'{profile["name"]}: {profile["harness"]} is not logged in on this server '
                          f'({agent["login_command"]})')
-    try:
-        ask_setup.check_access(profile['harness'] if profile['harness'] != 'agy' else 'claude')
-    except SystemExit as exc:
-        raise ValueError(str(exc)) from None
+    access = ask_setup.decide(profile['harness'], ask_setup.engine_name(), profile)
+    if access.refusal:
+        raise ValueError(access.refusal)
+    if own_code and access.mode != own_code:          # asked for a sandbox that does not start here
+        raise ValueError(f'own_code {own_code} cannot run here: {access.note}')
     return profile, items
 
 
@@ -134,10 +159,12 @@ def parse_parameters(text):
     return out
 
 
-def submit(question, data_items=(), profile_name=None, via='web', user=None, assets=None, parameters=()):
+def submit(question, data_items=(), profile_name=None, via='web', user=None, assets=None, parameters=(), model=None,
+           own_code=None):
     """Record a question as a queued session and return its id. `assets` is an offered ref name (or None: the version
-    the server runs with); `parameters` the lines (or dicts) of parse_parameters."""
-    profile, items = validate(question, data_items, profile_name)
+    the server runs with); `parameters` the lines (or dicts) of parse_parameters; `model` and `own_code` replace the
+    profile's (as_chosen)."""
+    profile, items = validate(question, data_items, profile_name, model, own_code)
     version = asset_versions.resolve(assets if isinstance(assets, str) or assets is None else assets.get('ref'))
     fixed = parse_parameters(parameters)
     sid = ask_setup.new_id()
@@ -145,11 +172,11 @@ def submit(question, data_items=(), profile_name=None, via='web', user=None, ass
     folder.mkdir(parents=True)
     spec = {'question': question.strip(), 'data': items,
             'profile': {'name': profile['name'], 'harness': profile['harness'], 'model': profile['model']},
-            'assets': version, 'parameters': fixed,
+            'own_code': own_code or None, 'assets': version, 'parameters': fixed,
             'submitted_by': user or getpass.getuser(), 'via': via}
     record = {'id': sid, 'question': spec['question'], 'agent': profile['harness'], 'model': profile['model'],
               'mode': 'interactive', 'status': 'queued', 'queued_at': now(), 'queued_seq': time.time_ns(), 'started': None, 'ended': None,
-              'spec': spec, 'data': items, 'answer': 'answer.md', 'transcript': 'transcript.jsonl',
+              'spec': spec, 'data': items, 'answer': 'answer.md', 'transcript': 'log/transcript.jsonl',
               'call_attribution': 'session_id', 'calls': []}
     ask_setup.write_session(folder, record)
     wake()
@@ -163,9 +190,11 @@ def run_queued(sid):
     if record is None or record.get('status') not in ('queued', 'running'):
         raise SystemExit(f'hic ask: no queued session {sid}')
     spec = record['spec']
-    profile = profiles.get(spec['profile']['name'])
     try:
+        profile = as_chosen(profiles.get(spec['profile']['name']), spec['profile'].get('model'), spec.get('own_code'))
         env = profiles.resolved_env(profile)
+    except ValueError as exc:            # the profile changed since the submission
+        return _fail(folder, record, str(exc))
     except OSError as exc:
         return _fail(folder, record, f'the profile\'s key file cannot be read: {exc}')
     profile = {**profile, 'env': env}
@@ -249,7 +278,7 @@ class Queue(threading.Thread):
                 folder = sessions_dir() / sid
                 record = _read(folder)
                 if record and record.get('status') in ACTIVE and not _alive(record):    # it ended without a record
-                    log = folder / 'hic-ask.log'
+                    log = session_folder.found(folder, 'hic-ask.log')
                     tail = log.read_text(errors='replace').strip().splitlines()[-3:] if log.is_file() else []
                     _fail(folder, record, 'the run ended without recording an end' + (': ' + ' / '.join(tail) if tail else ''))
         records = [r for r in (_read(f) for f in sessions_dir().glob('*/')) if r] if sessions_dir().is_dir() else []
@@ -267,7 +296,7 @@ class Queue(threading.Thread):
         sid = record['id']
         folder = sessions_dir() / sid
         env = {**os.environ, 'HICRUN_WORK': str(config.work().expanduser().resolve()), 'HICRUN_MODE': 'interactive'}
-        log = open(folder / 'hic-ask.log', 'w')
+        log = open(session_folder.log(folder, 'hic-ask.log'), 'w')
         proc = subprocess.Popen([sys.executable, '-m', 'hicrun.setup.ask', '--run-session', sid], env=env, cwd=folder,
                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         self.children[sid] = proc

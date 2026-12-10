@@ -1,44 +1,57 @@
 #!/usr/bin/env bash
 # HiCAgent installer. Installs `hic` (hicrun) and the analysis library into ~/.hicagent and the `hic` command into
-# ~/.local/bin. No root, nothing outside your home; a rerun upgrades. Read it before you run it.
-#
-#   curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
-#   curl -fsSL .../install.sh | bash -s -- --yes          # answer yes to every question (no terminal needed)
-#   bash install.sh [options]                              # from a clone
-#
-# Options:
-#   --from <source>      where the code comes from (or HICAGENT_SOURCE): a git repository (URL or local path, bare or
-#                        not), or an http(s) URL or path of a .tar.gz made by scripts/release/publish_installer.sh,
-#                        with its .sha256 beside it. Default: the GitHub repository.
-#   --assets-from <src>  the analysis library's git repository, when the submodule's own URL does not resolve from the source
-#                        (or HICAGENT_ASSETS_SOURCE)
-#   --version <ref>      the branch, tag or commit to install from a git source (default main; or HICAGENT_VERSION)
-#   --prefix <dir>       install into <dir> instead of ~/.hicagent: a new or empty folder, or an earlier install's
-#   --images <dir>       compute images are in (or are pulled into) <dir>; written into the config
-#   --references <dir>   reference tables are in (or are made in) <dir>; written into the config
-#   --edition light|full which images the analyses run in (or HICAGENT_EDITION); written into the config as
-#                        prefer_light_images. light (a new install's default): a small image registered as giving the
-#                        same outputs stands in where one is registered (custardpy-slim-3.6.1, 1.4 GB, for 71 analyses
-#                        and the comparison step of custardpy-3.6.1, 27.6 GB), so a first result takes minutes. full:
-#                        every analysis runs in the image it names, the configuration the evaluation ran. A rerun
-#                        without it keeps the config as it is; `hic settings set prefer_light_images false --reason ...`
-#                        switches later
-#   --no-agents          do not link the HiCAgent skill into your coding agents
-#   --no-modify-path     never offer to add the bin folder to your shell's rc file (or HICAGENT_NO_MODIFY_PATH=1)
-#   -y, --yes            answer yes to every question (add the PATH line)
-#   --dry-run            print what would be done; change nothing
-#   --uninstall          remove what the installer made, as its receipt <prefix>/installed.tsv lists it (it shows
-#                        the list first); your data, config and images stay
-#
-# What it does, one line each: checks the system; gets the code (git, else the tarball); finds or makes a Python with
-# PyYAML (uv makes a private one when needed); writes the hic command; writes ~/.hicagent/config.yaml (kept on a
-# rerun); checks for Apptainer, Docker or Podman (prints how to install one); links the skill into Claude Code, Codex and the other agents found
-# (`hic setup agents`); runs `hic doctor`. It sends nothing anywhere but the downloads it names. Each file or folder
-# it makes is recorded in <prefix>/installed.tsv, and --uninstall removes those and nothing else.
+# ~/.local/bin. No root, nothing outside your home; a rerun upgrades. Read it before you run it: usage() below is
+# its help (`curl ... | bash -s -- --help` prints it), with every option and what it does.
 #
 # Everything is inside main(), called on the last line: a download cut short runs nothing.
 
 set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+HiCAgent installer. Installs `hic` (hicrun) and the analysis library into ~/.hicagent and the `hic` command into
+~/.local/bin. No root, nothing outside your home; a rerun upgrades. Read it before you run it.
+
+  curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
+  curl -fsSL .../install.sh | bash -s -- --yes          # answer yes to every question (no terminal needed)
+  bash install.sh [options]                              # from a clone
+
+Options:
+  --from <source>      where the code comes from (or HICAGENT_SOURCE): a git repository (URL or local path, bare or
+                       not), or an http(s) URL or path of a .tar.gz made by scripts/release/publish_installer.sh,
+                       with its .sha256 beside it. Default: the GitHub repository.
+  --assets-from <src>  the analysis library's git repository, when the submodule's own URL does not resolve from the source
+                       (or HICAGENT_ASSETS_SOURCE)
+  --version <ref>      the branch, tag or commit (whole or its first characters) to install from a git source
+                       (default main; or HICAGENT_VERSION)
+  --prefix <dir>       install into <dir> instead of ~/.hicagent: a new or empty folder, or an earlier install's.
+                       Everything then stays in <dir>: the hic command is <dir>/bin/hic, no rc file is changed and
+                       no agent is linked, unless --bin-dir or --agents asks for it
+  --bin-dir <dir>      where the hic command goes (default ~/.local/bin; with --prefix, <prefix>/bin)
+  --images <dir>       compute images are in (or are pulled into) <dir>; written into the config
+  --references <dir>   reference tables are in (or are made in) <dir>; written into the config
+  --edition light|full which images the analyses run in (or HICAGENT_EDITION); written into the config as
+                       prefer_light_images. light (a new install's default): a small image registered as giving the
+                       same outputs stands in where one is registered (custardpy-slim-3.6.1, 1.4 GB, for 71 analyses
+                       and the comparison step of custardpy-3.6.1, 27.6 GB), so a first result takes minutes. full:
+                       every analysis runs in the image it names, the configuration the evaluation ran. A rerun
+                       without it keeps the config as it is; `hic settings set prefer_light_images false --reason ...`
+                       switches later
+  --no-agents          do not link the HiCAgent skill into your coding agents
+  --agents             link it also with --prefix
+  --no-modify-path     never offer to add the bin folder to your shell's rc file (or HICAGENT_NO_MODIFY_PATH=1)
+  -y, --yes            answer yes to every question (add the PATH line)
+  --dry-run            print what would be done; change nothing
+  --uninstall          remove what the installer made, as its receipt <prefix>/installed.tsv lists it (it shows
+                       the list first); your data, config and images stay
+
+What it does, one line each: checks the system; gets the code (git, else the tarball); finds or makes a Python with
+PyYAML (uv makes a private one when needed); writes the hic command; writes ~/.hicagent/config.yaml (kept on a
+rerun); checks for Apptainer, Docker or Podman (prints how to install one); links the skill into Claude Code, Codex and the other agents found
+(`hic setup agents`); runs `hic doctor`. It sends nothing anywhere but the downloads it names. Each file or folder
+it makes is recorded in <prefix>/installed.tsv, and --uninstall removes those and nothing else.
+HELP
+}
 
 DEFAULT_SOURCE="https://github.com/stream2000/hic-agent.git"   # publish_installer.sh may set another
 DEFAULT_ASSETS_SOURCE=""                                        # publish_installer.sh may set one
@@ -158,8 +171,17 @@ get_code() {   # into $PREFIX/hic-agent
             run git -C "$into" init -q
             run git -C "$into" remote add origin "$SOURCE"
         fi
-        run git -C "$into" fetch -q --depth 1 origin "$VERSION" 2>/dev/null || run git -C "$into" fetch -q origin "$VERSION"
-        run git -C "$into" checkout -q -f --detach FETCH_HEAD
+        local target=FETCH_HEAD
+        if ! { run git -C "$into" fetch -q --depth 1 origin "$VERSION" 2>/dev/null \
+               || run git -C "$into" fetch -q origin "$VERSION" 2>/dev/null; }; then
+            # a commit by its first characters, which a server does not fetch by name: its branches and tags, then
+            # the commit among them
+            run git -C "$into" fetch -q --tags origin '+refs/heads/*:refs/remotes/origin/*' \
+                || die "could not fetch from $SOURCE"
+            target=$(git -C "$into" rev-parse -q --verify "$VERSION^{commit}") \
+                || die "--version $VERSION: no branch, tag or commit of that name in $SOURCE"
+        fi
+        run git -C "$into" checkout -q -f --detach "$target"
         if [ -n "$ASSETS_SOURCE" ]; then
             run git -C "$into" config submodule.assets.url "$ASSETS_SOURCE"
         else
@@ -259,14 +281,17 @@ path_line() {
     local line="export PATH=\"$BIN_DIR:\$PATH\"" rc
     case ${SHELL:-} in */zsh) rc=$HOME/.zshrc ;; */bash) rc=$HOME/.bashrc ;; *) rc=$HOME/.profile ;; esac
     if [ "$NO_MODIFY_PATH" = 1 ]; then
-        say "    $BIN_DIR is not on PATH; add it yourself: $line"; return
+        say "    $BIN_DIR is not on PATH; add it yourself: $line"; export PATH="$BIN_DIR:$PATH"; return
     fi
-    if [ -f "$rc" ] && grep -Fxq "$line" "$rc"; then say "    $rc already adds $BIN_DIR (open a new shell)"; return; fi
+    if [ -f "$rc" ] && grep -Fxq "$line" "$rc"; then
+        say "    $rc already adds $BIN_DIR (open a new shell)"; RC_ADDED=1; export PATH="$BIN_DIR:$PATH"; return
+    fi
     say "    $BIN_DIR is not on PATH. The line that adds it: $line"
     if ask_yes "    Append it to $rc?" n; then
         if [ "$DRY" = 1 ]; then say "    would append it to $rc"; else
             printf '\n# added by the HiCAgent installer\n%s\n' "$line" >>"$rc"
             printf 'rcline\t%s\t%s\n' "$rc" "$line" >>"$PREFIX/installed.tsv"
+            RC_ADDED=1
             say "    added to $rc (open a new shell, or run the line above)"
         fi
     else
@@ -310,14 +335,16 @@ ours_launcher() {   # the hic command in $BIN_DIR, when it is hic's launcher for
 }
 
 uninstall() {
-    local receipt=$PREFIX/installed.tsv items=() kind path
+    local receipt=$PREFIX/installed.tsv items=() kind path launcher=$BIN_DIR/hic
     [ -f "$receipt" ] || die "no install receipt at $receipt: nothing removed (an install from before the receipt:
        run the installer once more with the same --prefix, which writes it, then --uninstall)"
     while IFS=$'\t' read -r kind path _; do
         [ "$kind" = made ] && [ -e "$path" ] || continue
+        case $path in */hic) ours_launcher "$path" && launcher=$path ;; esac     # wherever that install wrote it
         case $path in "$PREFIX"/?*) ;; */hic) ours_launcher "$path" || continue ;; *) continue ;; esac
         items+=("$path")
     done <"$receipt"
+    BIN_DIR=$(dirname "$launcher")
     say "This removes:"
     for path in "${items[@]}"; do say "  $path"; done
     ours_launcher "$BIN_DIR/hic" && say "  the skill links in your agents (hic setup agents --remove)"
@@ -345,36 +372,38 @@ installed_version() {   # the code now in $PREFIX/hic-agent: its commit, or the 
     return 0
 }
 
-final_screen() {
-    local agents plan linked="" now
+path_reminder() {   # the hic of `hic ...` above, when the user's shell does not find it by that name
+    [ "$ON_PATH" = 1 ] && return
+    if [ "$RC_ADDED" = 1 ]; then say "  (open a new shell first, or: export PATH=\"$BIN_DIR:\$PATH\")"
+    else say "  ($BIN_DIR is not on PATH: run $BIN_DIR/hic, or first: export PATH=\"$BIN_DIR:\$PATH\")"; fi
+}
+
+final_screen() {   # what to do next is read from this machine (hic doctor --next), not asked
+    local agents linked="" now
     now=$(installed_version)
     agents=$("$BIN_DIR/hic" setup agents --list 2>/dev/null)
-    plan=$("$BIN_DIR/hic" demo --plan 2>/dev/null || true)
-    if [ "$NO_AGENTS" = 1 ]; then linked=" (skill not linked: --no-agents)"
-    elif [ -n "$agents" ]; then linked="; each has the HiCAgent skill: ask about your Hi-C data in its own chat"; fi
+    [ "$NO_AGENTS" = 1 ] && linked=" (skill not linked: ${NO_AGENTS_WHY:---no-agents})"
     say ""
-    say "${B}HiCAgent is installed${N} in $PREFIX ($BIN_DIR/hic; config $PREFIX/config.yaml)."
+    say "${B}HiCAgent is installed${N} in $PREFIX (config $PREFIX/config.yaml)."
+    say "  Command:  $BIN_DIR/hic$([ "$ON_PATH" = 1 ] && echo ' (on PATH)')"
     say "  Agents:   ${agents:-none found}$linked"
     say "  Engine:   $(engine_name)"
     if [ -n "$OLD_VERSION" ]; then   # an upgrade: the results are there already
         if [ "$OLD_VERSION" = "$now" ]; then say "  Updated:  already $now; your results: hic ui   (hic history lists them)"
         else say "  Updated:  $OLD_VERSION -> $now; your results: hic ui   (hic history lists them)"; fi
-        case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "  (open a new shell first, or: export PATH=\"$BIN_DIR:\$PATH\")" ;; esac
+        path_reminder
         return
     fi
-    say "  Next:     hic register <name> <your .mcool/.cool/.hic files>, then ask your coding agent in your project folder"
-    say "            no maps at hand: hic demo   ${plan#hic demo: }   (hic with no arguments lists the rest)"
-    case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "  (open a new shell first, or: export PATH=\"$BIN_DIR:\$PATH\")" ;; esac
-    if [ "$YES" = 0 ] && { : </dev/tty; } 2>/dev/null && ask_yes "Run hic demo now?" n; then
-        "$BIN_DIR/hic" demo
-    fi
+    say "  Next:"
+    "$BIN_DIR/hic" doctor --next 2>/dev/null || true
+    path_reminder
 }
 
 main() {
     SOURCE=${HICAGENT_SOURCE:-$DEFAULT_SOURCE}
     ASSETS_SOURCE=${HICAGENT_ASSETS_SOURCE:-$DEFAULT_ASSETS_SOURCE}
     VERSION=${HICAGENT_VERSION:-$DEFAULT_VERSION}
-    PREFIX=$HOME/.hicagent BIN_DIR=$HOME/.local/bin PYTHON="" IMAGES=$DEFAULT_IMAGES REFERENCES=$DEFAULT_REFERENCES
+    PREFIX="" BIN_DIR="" PYTHON="" IMAGES=$DEFAULT_IMAGES REFERENCES=$DEFAULT_REFERENCES AGENTS_ASKED=0 RC_ADDED=0
     EDITION=${HICAGENT_EDITION:-}
     NO_AGENTS=0 NO_MODIFY_PATH=${HICAGENT_NO_MODIFY_PATH:-0} YES=0 DRY=0 UNINSTALL=0
     while [ $# -gt 0 ]; do
@@ -386,20 +415,32 @@ main() {
             --images) IMAGES=$2; shift ;;
             --references) REFERENCES=$2; shift ;;
             --edition) EDITION=$2; shift ;;
+            --bin-dir) BIN_DIR=$2; shift ;;
             --no-agents) NO_AGENTS=1 ;;
+            --agents) AGENTS_ASKED=1 ;;
             --no-modify-path) NO_MODIFY_PATH=1 ;;
             -y|--yes) YES=1 ;;
             --dry-run) DRY=1 ;;
             --uninstall) UNINSTALL=1 ;;
-            -h|--help) sed -n '2,/^# Everything/p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//' \
-                           || say "see the head of install.sh"; exit 0 ;;
+            -h|--help) usage; exit 0 ;;
             *) die "unknown option $1 (--help lists them)" ;;
         esac
         shift
     done
     case $EDITION in ""|light|full) ;; *) die "--edition takes light or full, not $EDITION" ;; esac
     refuse_sudo
+    # --prefix keeps every file the installer writes under it: the hic command, no rc line, no agent's skill link,
+    # unless --bin-dir or --agents says otherwise (a test install must not replace the user's own hic)
+    if [ -n "$PREFIX" ]; then
+        if [ -z "$BIN_DIR" ]; then BIN_DIR=$PREFIX/bin NO_MODIFY_PATH=1; fi
+        if [ "$AGENTS_ASKED" = 0 ] && [ "$NO_AGENTS" = 0 ]; then
+            NO_AGENTS=1 NO_AGENTS_WHY="--prefix keeps it in $PREFIX; --agents links it"
+        fi
+    fi
+    PREFIX=${PREFIX:-$HOME/.hicagent} BIN_DIR=${BIN_DIR:-$HOME/.local/bin}
     case $PREFIX in /*) ;; *) PREFIX=$PWD/$PREFIX ;; esac
+    case $BIN_DIR in /*) ;; *) BIN_DIR=$PWD/$BIN_DIR ;; esac
+    case ":$PATH:" in *":$BIN_DIR:"*) ON_PATH=1 ;; *) ON_PATH=0 ;; esac
     if [ "$UNINSTALL" = 1 ]; then uninstall; return; fi
     check_prefix
     [ "$DRY" = 1 ] || mkdir -p "$PREFIX"

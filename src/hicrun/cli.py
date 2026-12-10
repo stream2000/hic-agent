@@ -1,5 +1,7 @@
-"""The `hic` command: the same calls as the Python API, for the shell.
+"""The `hic` command: the same calls as the Python API, for the shell. The commands by who types them.
 
+The analysis (what an agent runs):
+  hic guide                                   the full usage for agents and people (USAGE.md)
   hic list [keyword]                          every composite analysis, analysis and method note, one line each, by
                                               keyword (an analysis area such as compartments, or a narrower one)
   hic describe <name> [<name> ...]            for choosing: what each answers, what not, a composite analysis's steps
@@ -9,47 +11,54 @@
                                               fields and methods), generated from the code
   hic datasets                                registered datasets
   hic samples <dataset> [--depth]             samples with condition, unit, cohort, pairs, resolutions (--depth: contacts, map resolution)
-  hic query <name> <dataset> key=value ...    run a composite analysis (several analyses answering one kind of question)
-  hic measure <name> <dataset> [--samples a,b] [input=path ...] key=value ...   run one analysis
-  hic compare <table.tsv> <dataset> --value <column> --reference <condition> [--conditions a,b] [--strata auto|none|<field>] [--units registry|pooled|samples|<field>]
-                                              compare one value between conditions with the dataset's design
-  hic ledger [kind] [--json]                  what was computed in this work folder (a table on a terminal; JSON lines
-                                              of the raw rows when piped or with --json)
+  hic register <name> <files or URLs>         maps as a dataset, from where they are (--help: conditions, replicates)
+  hic query <name> <dataset> key=value ... [cores=<n>]   run a composite analysis (several analyses answering one kind of question)
+  hic measure <name> <dataset> [--samples a,b] [input=path ...] key=value ... [cores=<n>]   run one analysis
+  hic compare <table.tsv|measure call> <dataset> --value <column> --reference <condition> [--conditions a,b] [--strata auto|none|<field>] [--units registry|pooled|samples|<field>]
+                                              compare one value between conditions with the dataset's design; a
+                                              measure's call (its folder, run log number or call id) gives its readings too
+  hic wait [<call id>|<number> ...] [--max 9m]   wait for calls running elsewhere: a line when one moves on, then its RESULT.md
   hic problems                                every problem of this run's calls, once (<work>/PROBLEMS.md)
-  hic wait [<call id>|<number> ...] [--max 9m]   wait for calls running elsewhere: a line a minute, then its RESULT.md
-  hic history [-n 20]                         one line per session and call, in local time, newest last
-  hic python <script> [args]                  run your script with the Python and `import hicrun` hic uses
-  hic methods [<session>|<number>] [--bib]    a methods section from the ledger of that run (commits, images, sources)
-  hic setup images [names...|--all] [--dry-run]   fetch the compute images now (else each is fetched when first needed)
-  hic setup references <assembly> [--gc 100000,...]   prepare an assembly's references now (hg38, hg19, mm10, mm39)
-
-hic query, hic measure and hic compare print their result page (RESULT.md in the call's folder) when they end and add
-one line to the run log, <work>/RUNLOG.md, and rewrite <work>/PROBLEMS.md. Values are read as YAML: resolution=100000, chroms=[chr1,chr6], qrange=[0,1].
-
-Setting up and starting (hicrun.setup; each takes --help):
-  hic clean [--dry-run]                       reclaim disk space from regenerable downloads
-  hic doctor [--disk]                         is everything ready: one line per item, with the command that fixes it
-  hic guide                                   the full usage for agents and people (USAGE.md)
-  hic ask "<question>" [--data files|dataset] [--agent auto|claude|codex]   answer with your coding agent, headless
   hic session start "<question>" | ask "<follow-up>" | answer [--file F]   in an agent's own chat: record the
                                               question, the calls and the answer as a session (hic ui, hic export)
-  hic demo [--ask]                            download a small public dataset, register it, run one composite analysis
-  hic setup config | agents [--remove]        write ~/.hicagent/config.yaml; link the skill into your agents
+  hic python <script> [args]                  run a script that does `import hicrun` with the Python hic uses
+                                              (hicrun and PyYAML; not necessarily numpy or pandas)
 
-Settings and agents (each takes --help):
+hic query, hic measure and hic compare print their result page (RESULT.md in the call's folder) when they end and add
+one line to the run log, <work>/RUNLOG.md, and rewrite <work>/PROBLEMS.md. Values are read as YAML: resolution=100000,
+chroms=[chr1,chr6], qrange=[0,1]. A query or measure runs in a process of its own: a closed terminal or a stopped agent
+ends the waiting, not the call (`hic wait <call id>` picks it up); Ctrl-C stops it. cores=<n> caps the cores its jobs use.
+
+Looking at the results:
+  hic history [-n 20]                         one line per session and call, in local time, newest last
+  hic ui [--port N] [--build DIR]             the run history, pages and figures in the browser
+  hic ledger [kind] [--json]                  what was computed in this work folder (a table on a terminal; JSON lines
+                                              of the raw rows when piped or with --json)
+  hic methods [<session>|<number>] [--bib]    a methods section from the ledger of that run (commits, images, sources)
+  hic export <session|work folder> <folder> [--zip]   a bundle to rerun and check
+
+Setting up and serving (each takes --help):
+  hic doctor [--disk] [--settings]            is everything ready: one line per item, with the command that fixes it
+  hic demo [--ask]                            no maps at hand: download a small public dataset, register it, run one
+                                              composite analysis
+  hic setup images [names...|--all] [--dry-run]   fetch the compute images now (else each is fetched when first needed)
+  hic setup references <assembly> [--gc 100000,...]   prepare an assembly's references now (hg38, hg19, mm10, mm39)
+  hic setup config | agents [--remove]        write ~/.hicagent/config.yaml; link the skill into your agents
+  hic clean [--dry-run]                       reclaim disk space from regenerable downloads
   hic settings [parameters [<name>] | set <key> <value> --reason ... | unset <key> --reason ... | history [<key>]]
-                                              runtime settings (prefer_light_images: the light or full edition) and
-                                              laboratory defaults of convention parameters, with
+                                              runtime settings and laboratory defaults of convention parameters, with
                                               where each value comes from and who changed it (also on hic ui)
+  hic ask "<question>" [--data files|dataset] [--agent auto|claude|codex]   answer with a coding agent, headless
   hic serve [--bind ADDR] [--auth USER:PASSWORD]   HiCAgent as a service: a Submit page, a queue of headless agents,
                                               an MCP endpoint, the history pages (for the machine with the data)
-  hic report <session> [--public]             the report of a finished session as one page (hic serve and hic ask
-                                              make it when a session ends)
-  hic figure list | render <name> <job folder>...   the figures a report draws from the tables of a session's jobs"""
+
+Used by hic serve and hic ask themselves: hic report <session> (a finished session's report) and hic figure (the
+figures a report draws)."""
 import argparse
 import json
 import sys
 import threading
+from pathlib import Path
 
 import yaml
 
@@ -113,7 +122,64 @@ def registration_text(ds):
     return '\n'.join(out).rstrip()
 
 
-START = """HiCAgent: Hi-C analyses for AI agents. Start here:
+def _measure_words(words):
+    """(name, dataset, samples, parameters) of the words after `hic measure`: the one reading the command and the
+    rebinding of a measure's call (hic compare) share."""
+    pairs = [a for a in words if '=' in a and not a.startswith('-')]
+    p = argparse.ArgumentParser(prog='hic measure')
+    p.add_argument('name'); p.add_argument('dataset'); p.add_argument('--samples')
+    bound = p.parse_args([a for a in words if a not in pairs])
+    return bound.name, bound.dataset, bound.samples.split(',') if bound.samples else None, _kv(pairs)
+
+
+def _compared(table):
+    """What `hic compare` compares: the result of a measure's call when `table` names one (its folder, the values.tsv
+    in it, its run log number or its call id) and its record keeps the command that made it, bound again from that
+    command (its jobs are reused; no run log line of its own), so the comparison reads the call's readings as
+    `hic.compare(result, ...)` does in Python; else `table` as given (a TSV with a sample column)."""
+    from hicrun import calls, runlog
+    rec = calls.call_of(table)
+    words = list((rec or {}).get('argv') or [])
+    if not (rec and rec.get('kind') == 'measure' and words[:1] == ['measure']):
+        if Path(table).is_file() or not (rec or Path(table).is_dir()):
+            return table
+        raise ValueError(f'{table} is a call folder (or names a call) that hic compare cannot bind again: it binds a '
+                         'call made with `hic measure` (its folder, run log number or call id). Give a table instead: '
+                         'its values.tsv, or a TSV of your own with a sample column')
+    name, dataset, samples, given = _measure_words(words[1:])
+    given.pop('cores', None)
+    import hicrun as hic
+    with runlog.call():          # part of this comparison, not a call of its own
+        out = hic.measure(name, dataset, samples=samples, **given)
+    named = Path(str(rec.get('result') or '')).parent
+    if not rec.get('result') or Path(out.folder).resolve() != named.resolve():
+        # the library, the settings or the data changed since: binding the command again made another call
+        raise ValueError(f'call {rec.get("number")} ({rec["id"]}) cannot be bound again as it was: its command now '
+                         f'gives another call (the library, a setting or the data changed since). Compare its table '
+                         f'instead: {named / "values.tsv"}')
+    print(f'hic compare: the readings of call {rec.get("number")} ({rec["id"]}, {" ".join(words)})', file=sys.stderr)
+    out.entry = rec.get('number')        # its problems are carried `from call <n>`, as from the call itself
+    return out
+
+
+PYTHON_ONLY = ('It has hicrun and PyYAML and need not have numpy, pandas or matplotlib: run a script that needs '
+               'those with your own Python environment.')
+# `hic python <script>`: the script as `python <script>` runs it, and a missing module says which Python this is
+PYTHON_RUNNER = ('import os, runpy, sys\n'
+                 'sys.argv = sys.argv[1:]\n'
+                 'sys.path[0] = os.path.dirname(os.path.abspath(sys.argv[0]))\n'
+                 'def hook(kind, exc, tb, default=sys.excepthook):\n'
+                 '    default(kind, exc, tb)\n'
+                 '    if issubclass(kind, ModuleNotFoundError):\n'
+                 f'        print({("hic python: this is the Python hic uses. " + PYTHON_ONLY)!r}, '
+                 'file=sys.stderr)\n'
+                 'sys.excepthook = hook\n'
+                 "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+
+START = """HiCAgent: Hi-C analyses for AI agents. From here your agent can take over: start it in your project folder
+(cd <project>, then claude or codex) and tell it where your contact maps are and what you want to know. The commands
+below are what it runs; you can type them yourself too.
   hic register <name> <files or URLs>       your maps as a dataset, from where they are (it prints what it read)
   then open your coding agent (Claude Code, Codex) in your project folder and ask; it calls hic, and the results go
   to ./hic there (or from the terminal: hic ask "<question>" --data <name>)
@@ -170,6 +236,7 @@ def main(argv=None):
 
 
 def _main(argv):
+    import os
     if not argv:
         from hicrun import calls
         last = calls.last_text()
@@ -177,11 +244,11 @@ def _main(argv):
         return 0
     if argv[0] == 'python':
         # the user's script with this Python and its import path (the launcher's PYTHONPATH holds hicrun)
-        import os
         if len(argv) < 2 or argv[1] in ('-h', '--help'):
-            print('hic python <script.py> [args]: run your script with the Python hic uses; `import hicrun` works')
+            print(f'hic python <script.py> [args]: run a script that does `import hicrun` with the Python hic uses. '
+                  f'{PYTHON_ONLY}')
             return 0 if len(argv) > 1 else 2
-        os.execv(sys.executable, [sys.executable, *argv[1:]])
+        os.execv(sys.executable, [sys.executable, '-c', PYTHON_RUNNER, *argv[1:]])
     if argv[0] == 'methods':
         from hicrun import methods
         return methods.main(argv[1:])
@@ -241,12 +308,15 @@ def _main(argv):
     p = sub.add_parser('clean', help='remove regenerable downloads and unused images that hic fetched')
     p.add_argument('--dry-run', action='store_true', help='show how much space would be freed')
     p = sub.add_parser('register', help='register contact maps or check a dataset')
-    p.add_argument('name', help='the dataset name to give (letters, digits, _ . -)')
+    p.add_argument('name', help='the dataset name to give (letters, digits, _ . -); under a registered name, the same '
+                   'files or none update its registration: only what is given changes')
     p.add_argument('files', nargs='*', help='.mcool, .cool or .hic files, or public http(s) URLs of them (downloaded once '
                    'into the hicagent folder, data/<name>/, and the URL recorded), one sample each, named by the file '
                    'stem; files that share a name (one folder a sample) are named by the folders that tell them apart. '
                    'Names that read <condition>_rep<N> give the condition and the replicate')
-    p.add_argument('--assembly', help='hg38, mm10, ... (default: read from the files)')
+    p.add_argument('--assembly', help='hg38, mm10, ... (default: read from the files; when they do not say it, the '
+                   'last line says so with the command that gives it); refused when the maps\' chromosome sizes '
+                   'contradict it')
     p.add_argument('--condition', action='append', default=[], metavar='FILE=LABEL',
                    help='the condition of a file (its path or sample name), once per file (default: read from a '
                    '<condition>_rep<N> name, else the sample name)')
@@ -318,14 +388,24 @@ def _main(argv):
             extra = registration_text(ds)
             if extra:
                 print('\n' + extra)
-        elif args.cmd == 'query':
-            hic.query(args.name, args.dataset, **_kv(args.kv))       # prints its result
-        elif args.cmd == 'measure':
-            samples = args.samples.split(',') if args.samples else None
-            hic.measure(args.name, args.dataset, samples=samples, **_kv(args.kv))
+        elif args.cmd in ('query', 'measure'):
+            given = _kv(args.kv)
+            from hicrun import config, runlog
+            if 'cores' in given:
+                config.check_cores(given['cores'])      # refused here, before the call starts on its own
+            if not os.environ.get(runlog.CALL_ENV):      # typed in a shell: the call runs on its own (hicrun.detach)
+                from hicrun import detach
+                if _debug:
+                    os.environ[DEBUG_ENV] = '1'
+                return detach.run(argv)
+            if args.cmd == 'query':
+                hic.query(args.name, args.dataset, **given)       # prints its result
+            else:
+                name, dataset, samples, _ = _measure_words(argv[1:])
+                hic.measure(name, dataset, samples=samples, **given)
         elif args.cmd == 'compare':
             strata = None if args.strata == 'none' else args.strata
-            hic.compare(args.table, args.dataset, value=args.value, reference=args.reference,
+            hic.compare(_compared(args.table), args.dataset, value=args.value, reference=args.reference,
                         conditions=args.conditions.split(',') if args.conditions else None, strata=strata,
                         effect_kind=args.effect, units=args.units)
         elif args.cmd == 'ui':

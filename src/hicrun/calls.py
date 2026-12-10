@@ -2,11 +2,14 @@
 the last line of a bare `hic`) and the ledger as a table (`hic ledger`).
 
   hic wait [<call id>|<run log number>] [--max 9m] [--every 1m]
-      wait for a call started elsewhere (in the background, another shell): a line every minute (its step, the time
-      since it started, its jobs done of those handed out so far), then its run log line and the RESULT.md to read.
+      wait for a call started elsewhere (in the background, another shell, a shell that was closed: the call runs in
+      a process of its own, hicrun.detach): a line when its step or its jobs done change (looked at every minute; the
+      time since it started, its jobs done of those handed out so far), then its run log line and the RESULT.md to read.
       It stops after --max (default 9 minutes, under a coding agent's longest shell call) and says to run it again.
       Without an id: every call running in the work folder now.
-  hic history [-n 20]   one line per `hic ask` session and per call made outside one, oldest first, in local time
+  hic history [-n 20]   one line per `hic ask` session and per call made outside one, oldest first, in local time; a
+                        session counts its calls (with a result, failed, stopped without a result) and names each call
+                        that was killed or stopped under it
   hic ledger [kind] [--json]
 
 Everything is read from what the calls already write: <work>/.calls/<id>.json (runlog.Running), RUNLOG.md, the
@@ -38,9 +41,17 @@ def _span(s):
     return f'{s // 3600}h{s // 60 % 60:02d}m' if s >= 3600 else f'{s // 60}m{s % 60:02d}s'
 
 
+def record(call_id, work=None):
+    """The record of call `call_id`, or None."""
+    try:
+        return json.loads((runlog.calls_dir(work) / f'{call_id}.json').read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def records(work=None):
     """Every call record in <work>/.calls/, oldest first."""
-    folder = Path(work or config.work()) / runlog.CALLS
+    folder = runlog.calls_dir(work)
     out = []
     for p in sorted(folder.glob('*.json')):
         try:
@@ -52,18 +63,14 @@ def records(work=None):
 
 def _alive(rec):
     """False when the call's process is gone on this host (it was killed before it could write its line)."""
-    if rec.get('host') != os.uname().nodename:
+    if rec.get('host') != os.uname().nodename or rec.get('pid') is None:
         return True
-    try:
-        os.kill(int(rec['pid']), 0)
-    except ProcessLookupError:
-        return False
-    except (PermissionError, TypeError, ValueError, KeyError):
-        return True
-    return True
+    if rec.get('pid_ns') and rec['pid_ns'] != runlog.pid_namespace():
+        return True             # started in another pid namespace (outside Codex's sandbox, read inside it): not seen
+    return runlog.alive(rec['pid'], rec.get('pid_start'))
 
 
-def _state(rec):
+def state(rec):
     return 'gone' if rec.get('state') == 'running' and not _alive(rec) else rec.get('state')
 
 
@@ -86,15 +93,46 @@ def heartbeat(rec):
     return f'hic wait: [{rec["id"]}] {_who(rec)} running {_span(_elapsed(rec))}{step}{jobs}'
 
 
+def still(rec):
+    """The short line of a minute in which nothing moved (one long job): the time so far and what it waits on."""
+    on = str(rec.get('step') or '').split(' started ')[0] or _who(rec)
+    return f'hic wait: [{rec["id"]}] still running, {_span(_elapsed(rec))}; waiting on {on[:100]}'
+
+
+def _progress(rec):
+    return rec.get('step'), rec.get('jobs_done'), rec.get('jobs_total')
+
+
 def end_line(rec):
-    state = _state(rec)
-    if state == 'ended':
+    now = state(rec)
+    if now == 'ended':
         return (f'hic wait: [{rec["id"]}] {_who(rec)}: {rec.get("status")} (run log line {rec.get("number")}) — '
                 f'{rec.get("result")}')
-    if state == 'gone':
+    if now == 'gone':
+        log = runlog.calls_dir() / f'{rec["id"]}.err'
         return (f'hic wait: [{rec["id"]}] {_who(rec)}: its process ({rec.get("pid")}) ended without a result (killed '
-                'or out of memory?); its finished jobs are kept and a rerun of the same call reuses them')
+                'or out of memory?); its finished jobs are kept and a rerun of the same call reuses them'
+                + (f'; what it printed: {log}' if log.is_file() else ''))
     return f'hic wait: [{rec["id"]}] {_who(rec)}: stopped before it ended; a rerun of the same call reuses its jobs'
+
+
+def call_of(key, work=None):
+    """The record of the call that `key` names: its folder or a file in it (RESULT.md, values.tsv), its run log number
+    or its id (or the start of it); None when no record names it (a table of your own, a call made in Python)."""
+    key = str(key)
+    recs = [r for r in records(work) if r.get('state') == 'ended']
+    path = Path(key).expanduser()
+    if path.exists():
+        folder = (path if path.is_dir() else path.parent).resolve()
+        found = [r for r in recs if r.get('result') and Path(str(r['result'])).parent.resolve() == folder]
+    elif key.isdigit():
+        found = [r for r in recs if str(r.get('number')) == key]
+    else:
+        found = [r for r in recs if len(key) >= 4 and r['id'].startswith(key)]
+        if len({r['id'] for r in found}) > 1:
+            raise ValueError(f'{key!r} names {len(found)} calls ({", ".join(r["id"] for r in found)}): give more of the '
+                             'call id')
+    return found[-1] if found else None
 
 
 def _find(key, work):
@@ -102,7 +140,7 @@ def _find(key, work):
     of a run log number. Returns (records, line): line is a run log line for a number with no record."""
     recs = records(work)
     if key is None:
-        return [r for r in recs if _state(r) == 'running'], None
+        return [r for r in recs if state(r) == 'running'], None
     found = [r for r in recs if r['id'].startswith(key)]
     if found:
         return found[-1:], None
@@ -118,7 +156,9 @@ def _find(key, work):
 
 
 def wait(key=None, most=WAIT_MAX, every=WAIT_EVERY, work=None, out=None, sleep=time.sleep, clock=time.monotonic):
-    """Wait for the call(s), printing heartbeat() every `every` seconds and end_line() when each ends; returns 0 when
+    """Wait for the call(s), printing heartbeat() when a call moves on (its step or job counts) and still() for a minute
+    in which nothing moved (so a single long job is not silence), and end_line() when each ends, said again as the
+    last lines when another line came after it (several calls, or the wait's own end); returns 0 when
     all ended with a result, 1 when one failed or stopped, 3 when one still runs after `most` seconds. `key` is one
     call (id or run log number), several (a list: each is waited for), or None (the calls running now)."""
     out = out or (lambda line: print(line, flush=True))
@@ -145,20 +185,34 @@ def wait(key=None, most=WAIT_MAX, every=WAIT_EVERY, work=None, out=None, sleep=t
             (f'; the last one: {end_line(last[-1])[len("hic wait: "):]}' if last else ''))
         return 0
     ids = [r['id'] for r in recs]
-    folder = Path(work or config.work()) / runlog.CALLS
     t0, said, code = clock(), clock(), 0
-    if all(_state(r) == 'running' for r in recs):
+    last = {}                  # what each call's last heartbeat said: a line is printed again only when it changed
+    ended, later = [], [0]     # the end lines said, and the lines said since the last of them
+
+    def finish():
+        """Each ended call's end line again as the last output, when another line came after it: a `tail` of the
+        output gives every call's status and page."""
+        if len(ended) > 1 or (ended and later[0]):
+            for text in ended:
+                out(text)
+
+    def say(text):
+        out(text)
+        later[0] += 1
+    if all(state(r) == 'running' for r in recs):
         for r in recs:
             out(heartbeat(r))
+            last[r['id']] = _progress(r)
     while ids:
         for i in list(ids):
-            try:
-                rec = json.loads((folder / f'{i}.json').read_text())
-            except (OSError, ValueError):
+            rec = record(i, work)
+            if rec is None:
                 continue
-            if _state(rec) != 'running':
+            if state(rec) != 'running':
                 ids.remove(i)
-                out(end_line(rec))
+                ended.append(end_line(rec))
+                out(ended[-1])
+                later[0] = 0
                 if rec.get('state') == 'ended' and rec.get('status') != 'failed':
                     if str(rec.get('result', '')).endswith('.md'):
                         out(f'Read it whole: {rec["result"]}')
@@ -167,17 +221,20 @@ def wait(key=None, most=WAIT_MAX, every=WAIT_EVERY, work=None, out=None, sleep=t
         if not ids:
             break
         if clock() - t0 >= most:
-            out(f'hic wait: still running after {_span(clock() - t0)} of waiting; run `hic wait {" ".join(ids)}` '
+            say(f'hic wait: still running after {_span(clock() - t0)} of waiting; run `hic wait {" ".join(ids)}` '
                 'again (the calls go on without it)')
+            finish()
             return 3
         if clock() - said >= every:
             said = clock()
             for i in ids:
-                try:
-                    out(heartbeat(json.loads((folder / f'{i}.json').read_text())))
-                except (OSError, ValueError):
-                    pass
+                rec = record(i, work)
+                if rec is None:
+                    continue
+                say(heartbeat(rec) if _progress(rec) != last.get(i) else still(rec))   # a line every minute
+                last[i] = _progress(rec)
         sleep(min(5, every))
+    finish()
     return code
 
 
@@ -192,19 +249,70 @@ def _short(text, n=70):
     return text if len(text) <= n else text[:n - 1] + '…'
 
 
+def lost(work=None):
+    """The call records of calls that ended without a run log line: killed (their process gone) or stopped by a
+    signal; oldest first."""
+    return [r for r in records(work) if state(r) in ('gone', 'stopped')]
+
+
+def lost_text(rec, work=None):
+    """What happened to a call that ended without a result, and that a rerun reuses its finished jobs."""
+    try:
+        heard = os.path.getmtime(runlog.calls_dir(work) / f'{rec["id"]}.json')
+        after = f' after {_span(heard - datetime.fromisoformat(rec["started"]).timestamp())}'
+    except (OSError, KeyError, ValueError):
+        after = ''
+    why = ('killed (its process ended without a result)' if state(rec) == 'gone'
+           else 'stopped (Ctrl-C or a signal)')
+    return (f'[{rec["id"]}] {_who(rec)}: {why}{after}; the same command reuses its finished jobs')
+
+
+def count_text(ended, failed, lost_calls):
+    """'<n> calls: <k> with a result, <f> failed, <s> stopped without a result' (the parts that are not 0), the one
+    count of a session's calls (hic history, hic session)."""
+    total = ended + len(lost_calls)
+    parts = [f'{ended - failed} with a result'] if failed or lost_calls else []
+    parts += [f'{failed} failed'] if failed else []
+    parts += [f'{len(lost_calls)} stopped without a result'] if lost_calls else []
+    return f'{total} call{"s" * (total != 1)}' + (f': {", ".join(parts)}' if parts else '')
+
+
+def session_count(work, session_id):
+    """count_text of a session from its calls in the run log (.problems.json) and its call records: what `hic
+    session` says, the same number `hic history` gives."""
+    rows = [r for r in runlog.calls_of(work) if r.get('session_id') == session_id]
+    return count_text(len(rows), sum(r.get('status') == 'failed' for r in rows),
+                      [r for r in lost(work) if r.get('session_id') == session_id])
+
+
 def items(work=None):
-    """[(moment, line)] oldest first: each session of `hic ask` (and of `hic demo`) and each call made outside one."""
+    """[(moment, line)] oldest first: each session of `hic ask` (and of `hic demo`), with the calls of it that ended
+    without a result on lines of their own under it, and each call made outside one (a call killed outside a session
+    too)."""
     from hicrun.ui.history import History, last_activity, when
     h = History(Path(work or config.work()))
     out = []
+    gone = lost(work)
+    sessions = {s['id'] for s in h.sessions}
     for s in h.sessions:
         answer = s['directory'] / (s.get('answer') or 'answer.md')
         last = s['items'][-1]['result'] if s.get('items') else ''
         where = answer if answer.is_file() else (last or s['directory'])
-        calls = len(s.get('items') or [])
+        mine = [r for r in gone if r.get('session_id') == s['id']]
+        counted = count_text(len(s.get('items') or []), sum(c.get('status') == 'failed' for c in s.get('items') or []),
+                             mine)
+        # a session continued later (hic session ask): each later question under the first, with its answer
+        later = [f'\n    then {_local(when(t.get("asked")))}: "{_short(t.get("question"))}"'
+                 + (f' — {s["directory"] / t["answer"]}' if t.get('answer') else '')
+                 for t in (s.get('turns') or [])[1:] if isinstance(t, dict)]
         out.append((last_activity(s),
                     f'{_local(when(s.get("started")))}  session {s["id"]} ({s.get("agent") or "?"}, '
-                    f'{s.get("status")}, {calls} call{"s" * (calls != 1)}): "{_short(s.get("question"))}" — {where}'))
+                    f'{s.get("status")}, {counted}): "{_short(s.get("question"))}" — {where}'
+                    + ''.join(later) + ''.join(f'\n    {lost_text(r, work)}' for r in mine)))
+    for r in gone:
+        if r.get('session_id') not in sessions:
+            moment = when(r.get('started'))
+            out.append((moment, f'{_local(moment)}  call {lost_text(r, work)}'))
     for group in h.outside:
         for c in group:
             data = (c.get('record') or {}).get('dataset')
@@ -217,7 +325,7 @@ def items(work=None):
 
 def history_text(n=20, work=None):
     found = items(work)
-    running = [r for r in records(work) if _state(r) == 'running']
+    running = [r for r in records(work) if state(r) == 'running']
     now = [f'running now: [{r.get("id")}] {_who(r)}, {_span(_elapsed(r))} (hic wait {r.get("id")})' for r in running]
     if not found:
         return '\n'.join(now) if now else \

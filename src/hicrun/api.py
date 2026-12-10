@@ -370,6 +370,9 @@ def _references(ds, record, resolution):
     if ds is None:
         return references, notes
     declared = list(record.get('references') or [])
+    if declared and str(ds.assembly) == 'unknown':
+        from hicrun.register import assembly_fix
+        notes.append(assembly_fix(ds))
     if 'gc' in declared and (fasta := ds.fasta(registered_only=True)):
         root = config.references() / str(ds.assembly)
         if fetch.managed_reference(root) or not (root / f'gc.{int(resolution)}.parquet').is_file():
@@ -406,6 +409,76 @@ def _content_and_given(name, record, job_inputs, input_names, content, optional)
     missing = sorted(input_names - set(job_inputs) - optional)
     if missing:
         raise MeasureError(f'{name}: inputs {missing} are not given; {record.get("inputs")}')
+
+
+CALL_FORM = 'or an earlier call of this work folder (its folder, run log number or call id), read as its result'
+
+
+def _called(name, record, key, value):
+    """Input `key` as its job reads it, settled before any job starts: a file given by a relative path made absolute
+    (the job runs in a folder of its own); an earlier call named by its folder, its run log number or its call id
+    bound as that call's result (_folder_result), whose table the binding then picks as for a result given in Python;
+    a result or anything else that is not a path as given. Any other text is refused, saying what was given and what
+    the input takes."""
+    if isinstance(value, bool) or not isinstance(value, (str, Path, int)):
+        return value
+    from hicrun import calls
+    text = str(value)
+    file, sep, inner = text.partition('::')          # a map URI: file.mcool::/resolutions/<bp>
+    path = Path(file).expanduser()
+    if path.is_file():
+        return str(path.resolve()) + sep + inner
+    try:
+        rec = None if path.is_dir() else calls.call_of(text)
+    except ValueError as exc:
+        raise MeasureError(f'{name}: {key}={text!r}: {exc}') from None
+    folder = path if path.is_dir() else Path(str(rec['result'])).parent if rec and rec.get('result') else None
+    if folder is not None:
+        return _folder_result(name, key, text, folder.resolve())
+    raise MeasureError(f'{name}: {key}={text!r} is no file, no call folder and no run log number or call id of this '
+                       f'work folder ({config.work()}); {key}= takes {input_form(record, key)}, {CALL_FORM}')
+
+
+def _folder_result(name, key, text, folder):
+    """The MeasureResult of the measure call whose result folder is `folder`, from its jobs.tsv (each job's tables and
+    facts), the ledger (its parameters) and the run log (its number and problems), as if its call had been made here;
+    a query's folder or any other folder is refused, naming the steps' folders for a query."""
+    steps = folder / 'steps.tsv'
+    if steps.is_file():
+        with steps.open() as handle:
+            rows = list(csv.DictReader(handle, delimiter='\t'))
+        listed = '; '.join(f'{r["step"]} ({r["measure"]}): {Path(r["result"]).parent}' for r in rows[:12]
+                           if r.get('result', '').endswith('RESULT.md'))
+        raise MeasureError(f'{name}: {key}={text!r} is a composite analysis ({folder.name}), whose steps give several '
+                           f'tables; give the folder of the step whose table {key}= reads: {listed}')
+    measure = folder.parent.name
+    try:
+        kind, record = catalog.get(measure) if (folder / 'jobs.tsv').is_file() else (None, None)
+    except KeyError:
+        kind = None
+    if kind != 'measure':
+        raise MeasureError(f'{name}: {key}={text!r} is the folder {folder}, which holds no call of a measure (a call\'s '
+                           f'folder has a RESULT.md and a jobs.tsv); {key}= takes a file, {CALL_FORM}')
+    jobs, errors = {}, []
+    with (folder / 'jobs.tsv').open() as handle:
+        for r in csv.DictReader(handle, delimiter='\t'):
+            try:
+                facts = json.loads((Path(r['folder']) / 'result.json').read_text()).get('facts') or {}
+            except (OSError, ValueError):
+                facts = {}
+            tables = {c[len('table:'):]: v for c, v in r.items() if c.startswith('table:') and v}
+            jobs[r['label']] = run.JobResult(r['label'], Path(r['folder']), tables, {}, facts, [], 0.0, True,
+                                             error=r.get('error') or '')
+            errors += [r['error']] if r.get('error') else []
+    if not jobs or len(errors) == len(jobs):
+        raise MeasureError(f'{name}: {key}={text!r} is the call {folder}, whose jobs all failed: it has no table to '
+                           'read (its RESULT.md says why)')
+    row = next((r for r in reversed(ledger.read('measure')) if str(r.get('folder')) == str(folder)), {})
+    ended = next((c for c in reversed(runlog.calls_of()) if Path(str(c.get('result'))).parent == folder), {})
+    return MeasureResult(name=measure, record=record, params=row.get('params') or {}, changed=row.get('changed') or {},
+                         jobs=jobs, folder=folder, per=record.get('per', 'sample'), errors=errors,
+                         problems=ended.get('problems') or [], entry=ended.get('call'),
+                         call={'given_as': text})
 
 
 def _bind(name, value, sample_label):
@@ -770,13 +843,16 @@ def _pooled_jobs(name, record, params, sample_objs, uris, cores, inputs_given, i
 
 
 def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='registry', depth_draws=None, _draw=None,
-            **given):
-    return _logged('measure', name, label,
-                   lambda: _measure(name, ds, samples, cores_per_job, label, units, depth_draws, _draw, **given),
-                   lambda stop: {'dataset': getattr(ds, 'name', ds),
-                                 'samples': [getattr(s, 'name', s) for s in samples] if samples is not None else None,
-                                 'units': units, 'depth_draws': depth_draws, 'cores_per_job': cores_per_job,
-                                 'given': given})
+            cores=None, **given):
+    """Run a measure (_measure says how its arguments bind). `cores`: the cores its jobs may use together (as
+    `cores=<n>` on the command line; config.call_cores)."""
+    with config.call_cores(cores):
+        return _logged('measure', name, label,
+                       lambda: _measure(name, ds, samples, cores_per_job, label, units, depth_draws, _draw, **given),
+                       lambda stop: {'dataset': getattr(ds, 'name', ds),
+                                     'samples': [getattr(s, 'name', s) for s in samples] if samples is not None else None,
+                                     'units': units, 'depth_draws': depth_draws, 'cores_per_job': cores_per_job,
+                                     'given': given})
 
 
 def _logged(kind, name, label, run, plan_call, logged_name=None):
@@ -849,7 +925,7 @@ def _start_text(name, record, params, jobs, cores, draws=0, n_maps=0):
     at_once = min(max(1, total // per), len(todo))
     rounds = math.ceil(len(todo) / at_once)
     head = (f'{len(todo)} of {len(jobs)} job(s) to run ({len(jobs) - len(todo)} already computed), {per} core(s) a job, '
-            f'{at_once} at a time on {config.cores_text(total)} ({rounds} round(s)); ')
+            f'{at_once} at a time on {config.cores_text(total, runlog.once("cores"))} ({rounds} round(s)); ')
     tail = '. Its run log line comes when the call ends.'
     own = _job_times(name, record, params.get('resolution'))
     spread = own[3].format(f'{_minutes(own[1])} to {_minutes(own[2])} min') if own else 'no measured time for its jobs'
@@ -913,6 +989,10 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
                 raise MeasureError(f'{name}: {key}= is read only with {when}; leave it out or set ' +
                                    ', '.join(f'{k}={v!r}' for k, v in when.items()))
             input_names.discard(key)
+    for key, value in inputs_given.items():
+        inputs_given[key] = ({k: _called(name, record, key, v) for k, v in value.items()} if isinstance(value, dict) else
+                             [_called(name, record, key, v) for v in value] if isinstance(value, list) else
+                             _called(name, record, key, value))
     remade = _inputs_at(record, params, inputs_given, call['given'])
     made_lines, made_notes = _made(name, record, ds, call, params, changed, inputs_given, _draw)
     remade += made_lines
@@ -1029,7 +1109,9 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
             if not sample_objs:
                 raise MeasureError(f'{name}: give samples= (the maps it reads)')
             strata_of = study_design.strata_of(record, params, ds, sample_objs)
-            job_inputs['maps'] = [study_design.group_item(s, uris[s.name], units, strata_of) for s in sample_objs]
+            job_inputs['maps'] = [study_design.group_item(s, uris[s.name], units, strata_of,
+                                                          study_design.alignment_stats_of(record))
+                                  for s in sample_objs]
             bound_desc['maps'] = f'{len(sample_objs)} maps at {params["resolution"]} bp'
             params['_members'] = [s.name for s in sample_objs]
         groups = {}     # {input: {name: condition}}: the dict entries named after registered samples
@@ -1329,7 +1411,8 @@ def _input_sources(inputs_given):
         found = []
         for v in (value.values() if isinstance(value, dict) else [value]):
             if isinstance(v, MeasureResult):
-                text = (_call_text(v.entry, v.name, v.call.get('label'), v.changed) if v.entry else None)
+                text = (_call_text(v.entry, v.name, v.call.get('label'), v.changed) if v.entry else
+                        f'{v.name} {v.folder}' if v.call.get('given_as') else None)
             elif isinstance(v, (str, Path)) and _under_work(v):
                 calls = _calls_by_job_folder() if calls is None else calls
                 text = _call_of_path(v, calls)
@@ -3068,13 +3151,15 @@ class QueryResult:
                 + (f'; run log line {self.entry}' if self.entry else '') + f'; steps: {", ".join(self.results)})')
 
 
-def query(name, ds, **params):
+def query(name, ds, cores=None, **params):
     """Run a verified query: a sourced, tested composition of measures and comparisons for one question type. The
     agent's own call appends its entry to the run log when it ends and prints the query's page (RESULT.md: its gates,
-    choices, readings and forks). The measures and comparisons inside it write no entry of their own."""
-    return _logged('query', name, None, lambda: _query(name, ds, **params),
-                   lambda stop: {'dataset': getattr(ds, 'name', ds), 'given': params,
-                                 'resolved': getattr(stop, 'resolved', None)})
+    choices, readings and forks). The measures and comparisons inside it write no entry of their own. `cores`: the
+    cores its jobs may use together (as `cores=<n>` on the command line; config.call_cores)."""
+    with config.call_cores(cores):
+        return _logged('query', name, None, lambda: _query(name, ds, **params),
+                       lambda stop: {'dataset': getattr(ds, 'name', ds), 'given': params,
+                                     'resolved': getattr(stop, 'resolved', None)})
 
 
 def _query(name, ds, **params):

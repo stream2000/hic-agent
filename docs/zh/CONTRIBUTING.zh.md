@@ -1,16 +1,32 @@
 ---
 title: "为 HiCAgent 做贡献"
 status: current
-source: "CONTRIBUTING.md (git blob 612907d454bc)"
+source: "CONTRIBUTING.md (git blob 431eafa06ab2)"
 ---
 
-> 中文镜像，以英文原文 `CONTRIBUTING.md` 为准（git blob 612907d454bc，2026-12-04 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `CONTRIBUTING.md` 为准（git blob 431eafa06ab2，2026-12-04 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 为 HiCAgent 做贡献
 
 按 README（`README.md`） 搭好环境。告诉读者哪些用户可见的行为变了、怎么复现、你验证了什么。字段和接口的文档放在定义它们的代码旁边（`src/hicrun/USAGE.md` 是 agent 读的那份）。
 
-功能改动里不改文档。在改动说明里写清每份受影响的文档现在该怎么写：改了 agent 看到的东西（命令、参数、输出、调用结果、报告或卡片的某个部分），写给 `src/hicrun/USAGE.md`；改了定义字段，写给资产集的 `AUTHORING.md`；改了配置，写给 `CONFIG.md`；改了测试档，写给 `docs/TESTING.md`。维护者在下一次把使用说明交给 agent 之前、以及发布之前，把文档和它们的中文镜像（`docs/zh/MIRRORS.tsv`）放在一个审过的改动里一起改；`python3 scripts/docs/zh_status.py` 列出原文已经改过的镜像。docstring、命令帮助、报错文字和测试跟着代码改。
+功能改动里不改文档。在改动说明里写清每份受影响的文档现在该怎么写；维护者在下一次把使用说明交给 agent 之前、以及发布之前，把文档和它们的中文镜像放在一个审过的改动里一起改。docstring、命令帮助、报错文字和测试跟着代码改。哪些说明要跟着一个改动改，只在下面这张表里写，按要改的顺序；由别处生成或只是指过去的文字不列：
+
+| 改了什么 | 在哪里写 |
+|---|---|
+| 一条命令的写法或输出（`register`、`query`、`measure`、`compare`、`wait` 等）、一个参数、调用结果、报告或卡片的某个部分 | `src/hicrun/USAGE.md`（正本；技能和 `hic guide` 打印它，MCP 的指南就是它前面加一段说明）→ `plugins/hicagent/skills/hicagent/SKILL.md`（生成：`python -m hicrun.setup.agents --write-plugin`）→ `cli.py` 的 `START` 和这条命令的帮助 → `docs/commands.md` 和用到它的页面（`quickstart.md`、`your-data.md`、`results.md`、`faq.md`）→ 改了 agent 看到什么或怎么等时，`docs/interaction-design.md` → 项目网站上展示这条命令的页面（`root/index.html`、`root/install/index.html`） |
+| MCP 端点：连接说明、一个工具或指南前面那段说明；`hic serve` 打印什么 | `src/hicrun/serve/mcp_http.py`（说明、`GUIDE`、服务的工具）、`src/hicrun/mcp.py`（只读工具）、`src/hicrun/serve/remote.py`（`links`：跑完的回复最后那几行：页面、zip 和文件夹）、`src/hicrun/serve/__init__.py`（`start_text`、`laptop_text`，以及指向「From your laptop's app」那一节的 `DOCS`）→ `docs/serve.md`（工具表、「Start it」、「From your laptop's app」，`hic_submit` 的选项在「Hand the question over」，「Take the results home」） |
+| `hic ui` 和 `hic serve` 的页面：每页的外框、一页的内容、提交页、Files 视图 | `src/hicrun/ui/shell.py` 及 `console.css`、`console.js`（外框：导航、标题、属性、标签页）、`src/hicrun/ui/__init__.py`（每页放什么）、`src/hicrun/serve/web.py`（提交页）、`src/hicrun/ui/files.py`（Files 视图）→ `docs/serve.md` 和 `docs/results.md`（「Looking at the files of a session」和它的截图 `docs/images/files-view.png`） |
+| session 文件夹的布局或它的 README | `src/hicrun/session_folder.py`（模块说明就是布局）→ `src/hicrun/setup/ask.py` 的 `prompt_text`（把布局告诉 agent 的那两行）→ `docs/serve.md`（「What is recorded」） |
+| `hic ask` 和 `hic serve` 的无头 agent（它的提示词、它自己的代码、它的沙箱） | `src/hicrun/setup/ask.py`（`prompt_text`、`own_code`、`sandbox_command`，以及 `hic ask --help` 打印的模块说明）→ `src/hicrun/sandbox.py`，和评测的启动器共用（`eval/run.py`：确认它的命令没变）→ `docs/serve.md`（「The headless agent's own code」） |
+| 装完之后的下一步、从哪里用、每条路上 agent 能做什么 | `src/hicrun/setup/doctor.py` 的 `start_lines`（安装器最后一屏和 `hic doctor --next`）→ `docs/install.md`（开头的表，含 agent 能做什么，以及示例输出；quickstart 和 serve.md 指向它）→ `README.md` 的 “Use it” → 项目网站的 `root/index.html` 和 `root/install/index.html`（`docs/install.md` 的短版） |
+| 一项设置 | `src/hicrun/settings.py` 或 `config.py` → `CONFIG.md` |
+| 一个登记字段，或 `hic register` 写什么 | `src/hicrun/register.py` → `data/registry/FIELDS.md` |
+| 量、查询或图的一个定义字段 | 资产集的 YAML（目录、`hic describe` 和各页面都由它生成）→ 它的 `AUTHORING.md` → 数目或领域变了时 `docs/analyses.md` |
+| 测试档 | `scripts/test/tier.sh` → `docs/TESTING.md` |
+| 用户能感到的任何改动 | `CHANGELOG.md` 的 Unreleased |
+
+项目网站的页面（`root/...`）在网站仓库（`hicagent-site`）里，不在这里；它们和文档在同一轮发布里一起更新。上面有中文镜像的文档（`docs/zh/MIRRORS.tsv`）都跟着一起改：`python3 scripts/docs/zh_status.py --stale` 列出原文改过的镜像，`scripts/release/docs_lint.py` 检查每页的 `source:` 和链接。
 
 运行时给 agent 看什么，只按一条规矩：库定了的选择不显示；依赖数据的选择连同判断用的事实一起显示，作为调用结果里的一个门或一行 settled；数据定不下来的两种读数并排显示，正负号不同的那些行作为一条事实写出。运行时不判断方向：只有当某个查询声明几个读数是读同一件事的几种方式、并且它们声明的结论不同时，才开分岔（`AGENTS.md`）。作业缓存按内容做键（配方和它的辅助模块、镜像 digest、输入、参数、参考表）；不影响结果的东西不放进键里。
 

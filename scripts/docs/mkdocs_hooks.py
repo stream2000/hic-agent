@@ -10,6 +10,7 @@ The library folder is `assets/` of this checkout, or HICDOCS_ASSETS.
 """
 from __future__ import annotations
 
+import html
 import os
 import posixpath
 import re
@@ -33,6 +34,7 @@ IMPORTED = {
 SITE_OF = {repo: site for site, repo in IMPORTED.items()}
 
 LINK = re.compile(r"(!?)\[([^\]\n]*)\]\(([^)\s]+)\)")
+CODE = re.compile(r"`[^`\n]*`")
 
 
 def _disk(repo_path: str) -> Path:
@@ -75,6 +77,18 @@ def _site_target(repo_target: str, files) -> str | None:
     return None
 
 
+def _table_code(m):
+    """Code in a table cell as one unbreakable span per word, so a narrow column wraps between words and never inside a
+    name or after the hyphens of an option. A pipe written `\\|` (GitHub needs it in a table) is a plain pipe."""
+    text = m.group(0)[1:-1].replace("\\|", "|")
+    def word(w):  # escaped for HTML, and for Markdown, which still reads emphasis and links inside inline HTML
+        w = html.escape(w, quote=False)
+        for ch in "|_*[\\":
+            w = w.replace(ch, "&#%d;" % ord(ch))
+        return '<span class="nw">' + w + "</span>"
+    return "<code>" + "".join(word(w) if w.strip() else w for w in re.split(r"(\s+)", text)) + "</code>"
+
+
 def on_page_markdown(markdown, page, config, files):
     # The repository's own front matter (`status: current`, `source:`) is for its documentation lint, not for the site:
     # Material would draw `status` as a page status mark.
@@ -99,5 +113,7 @@ def on_page_markdown(markdown, page, config, files):
     for line in markdown.split("\n"):
         if line.lstrip().startswith(("```", "~~~")):
             in_fence = not in_fence
+        if not in_fence and line.lstrip().startswith("|"):
+            line = CODE.sub(_table_code, line)
         out.append(line if in_fence else LINK.sub(fix, line))
     return "\n".join(out)

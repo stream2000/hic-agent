@@ -42,11 +42,12 @@ def unit_line(samples, units='registry'):
             'units=<registry field> takes the unit from a field.')
 
 
-def group_item(s, path, units, strata_of):
+def group_item(s, path, units, strata_of, extra=lambda s: {}):
     """One table of a group job's list input (its maps, or a per-sample result): the sample, its condition, unit and
-    registered pair, and its stratum when the measure splits by one (strata_of)."""
+    registered pair, its stratum when the measure splits by one (strata_of), and what else the measure reads of the
+    sample (extra: alignment_stats_of)."""
     return {'label': s.name, 'path': path, 'group': s.condition, 'unit': s.unit_for(units),
-            'unit_basis': s.unit_basis_for(units), 'pair_with': s.pair_with or '', **strata_of(s)}
+            'unit_basis': s.unit_basis_for(units), 'pair_with': s.pair_with or '', **strata_of(s), **extra(s)}
 
 
 def strata_of(record, params, ds, samples):
@@ -64,6 +65,15 @@ def strata_of(record, params, ds, samples):
     if not field_name:
         return lambda s: {}
     return lambda s: {'stratum': s.stratum(field_name) or ''}
+
+
+def alignment_stats_of(record):
+    """For a measure that declares `alignment_stats: true` (it reads the pipeline QC registered beside each map, as
+    library_batches does): each sample's registered alignment_stats file in its group item. Other measures, and
+    samples with none registered, get nothing, so no other job key moves."""
+    if not record.get('alignment_stats'):
+        return lambda s: {}
+    return lambda s: {'alignment_stats': path} if (path := s.alignment_stats()) else {}
 
 
 def measure_problems(record, name, samples, units):

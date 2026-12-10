@@ -1,10 +1,10 @@
 ---
 title: "写一个量（measure）"
 status: current
-source: "assets/AUTHORING.md (git blob f6c57a5ddc1b)"
+source: "assets/AUTHORING.md (git blob 9160898344e5)"
 ---
 
-> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob f6c57a5ddc1b，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob 9160898344e5，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 写一个量（measure）
 
@@ -94,7 +94,7 @@ depth_sensitive:                  # 可选：数字随测序深度变化（计�
   why_off: <draws 为 0 时：为什么默认用全深度>
   check: {ratio: <x>, facts: {<fact>: <value>}, source: <校准>}   # draws 为 0 时：被比较的图深度比到多少起，全深度读数会随深度移动；到了或超过它，Choices 一行说由数据定
 p_counts: {<p or q column>: <它数的是什么：单位、bin、基因、区域、环形移位>}   # 当数的不是单位时
-depth_line: false                 # 可选：不加 Depth 行（map_depth、map_draw 本身）
+depth_line: false                 # 可选：不加 Depth 行，也不报分辨率问题：深度和单个 bin 的接触数都不改变的值（map_depth、map_draw 本身；library_batches：占全部接触的比例）
 balanced_trans: [<参数条件>, ...]   # 可选：true，或用图的平衡权重读 trans 接触的那些调用（一个条件成立即可）
 inputs_at: {<input>: {<input param>: <own param>}}   # 可选：这个量自己持有某个给定结果的那项设置；beside: <own param> 再在那个取值上做一份
 sources: [<papers and tools>]
@@ -148,6 +148,7 @@ readings:
 - `registered_inputs: {<输入>: {type, role, missing}}`：接受数据集为它的组装版本登记的集合的输入（基因注释：`type: gene_set`、`role: gene_annotation`）。不给时绑定到唯一的登记匹配；给了登记名就用那一份。这个输入能解释的问题点名它（`registered_input: <输入>`）：问题的 `means` 会写明用了哪一份，有多份登记时它的行动列出它们并给出指定一份的调用；一份都没登记时，行动用 `missing`。
 - `refuse: [{when, say}]` 在调用时、转换任何图或跑任何作业之前，拒绝一种参数取值的组合：`when` 只比较参数（和问题的 `when` 一样），`say` 写为什么、该传什么。用在每个作业遇到这种组合都会失败的地方；配方仍保留自己的拒绝，给直接运行用。
 - `stratum_field`（一个参数，默认 `auto`）：在样本之间互相比的量，在分组输入里得到每个样本的分层。hicrun 像 compare 那样解析 `auto`（cohort、batch 或 series，第一个能把样本分开的；`none` = 不分层），并记下它选的字段。
+- `alignment_stats: true`：每个样本的分组条目带上它登记的流程 QC 的路径（登记里的 `alignment_stats`，`hic register` 从 CustardPy 样本文件夹的 `qc_report/` 记下），就像 `stratum_field` 带上分层一样。只有声明了它的量才拿到，所以别的作业键都不动；没有 QC 的样本什么也拿不到，由配方说明哪些样本没有 QC（`library_batches` 读 pairtools 统计和 CustardPy 的 `mapping_stats.txt`）。
 - 单位（Units）：分组输入为每个样本带 `unit` 和 `unit_basis`；没有登记单位时，每个文库是一个单位，`unit_basis` 会这样说明。在单位上做检验的配方，把 `p_counts`（n 数的是什么）写在它的 p 旁边。
 - 数 bin、基因、区域或移位的 p 或 q，要在 `p_counts` 里声明；量的结果卡会把它打印出来。一次调用只给得出这种 p 时（两个条件之间只有一次比较，比如按基因的变化），把它列成一个并排读数，它的 `answers` 写明比的是什么、它不是条件之间的检验；调用结果就在那里印出它，不再每次调用都报一条设计问题。
 - 区间和一个值的依据：由配方算，运行时只印；运行时什么都不判断。读数的区间写成 `<column>_low/_high`、`<column>_block_low/_high` 或 `<column>_ci_low/_high`（或用列名首字母：`median_difference` 写 `md_block_low`）；每行一个值的表，写 `block_low/high`、`ci_low/high` 或 `pair_min/max`（带 `n_pairs`；不足三个文库对的范围不印）。运行时把一行给出的第一个区间印在这一行的第三列，先取块区间。一个值所依据的其他每个数，都是读数在 `basis: [<列>]` 里点名的那一行的一列（一个份额和它的块区间、一个置换 p 和它的 BH q、份额背后的计数），每个连同自己的区间印出。一个检验、一个份额、一个族上的 q、一个按染色体的块区间：都在配方里算（`_stats.block_interval`、`share_columns`、`difference_columns`），写成一列，并在 `basis` 里点名。`basis` 里的文字列（`chroms_left_out`）不为空时照原文印，写成 `<列名>: <文字>`。区间跨的不是显而易见的那个东西时，在读数的 `answers` 里写明（`within one map`：一张图的各条染色体，不是重复）。
@@ -216,6 +217,10 @@ readings:
 4. 最后在 `tests/references/RECORD.tsv` 里写这一组的那一行：它记着存档输出的哈希，所以不重跑参考就重录输出，`test_expected_as_referenced` 会变红。
 
 改定义、让一个门或读数变了，就改了 `records.json`：用 `--record --row <id>` 重写那一行，并在提交说明里写为什么。按名字跑改动碰到的东西：`-k '<组或脚本>'` 选几组行和 `tests/scripts/` 里的脚本（不能写成行的检查：在桩出来的步骤上跑查询、辅助函数），`--row <id>` 选单行。定义检查（`tests/definitions/`）在宿主机上跑。全套（`scripts/test/integration.sh <images> <core>`）是集成测试，在起跑评测真跑之前跑，并在发布之前加 `--references`（`tests/references/` 的每个参考脚本都重跑一遍）再跑。
+
+## 图
+
+图是给人看的，在 agent 做完之后，用一个 session 的作业写出的表画出来：agent 看不到它。`figures/<name>.yaml` 给出 `title`、`measure`（一个名字；或者一个列表，其中任何一个都能给出那些表，这时用 `reads: {measure: [files]}` 按量写读哪些文件）、`look_for`（图里看什么）、`parameters`（每个带 `level` 和 `source`，和量的一样），以及在自己的图下面画别的量的表时的 `tracks: {measure: {file, column, label}}`。`figures/<name>.py` 定义 `draw(jobs, params, plt, read)`（定义里有 tracks 时还接收 `tracks=`：每一项带上同一个 session 里那个量的 `jobs`）。按登记的条件上色（`job.conditions`）。图加载时，它的文件夹和 `recipes/` 在路径上：`figures/_figure.py` 给出各图共用的东西（`number`、`condition_colours`、`DASHES`），图也可以导入配方的辅助模块（`_mapplot`）。`reports/default.yaml` 排定 session 报告画哪些图、按什么顺序；报告先每种图各取一张，再取第二张。`tests/definitions/check_figures.py` 拿每个定义对照它的量的输出，并用一套合成的表画出来：新图要在那里加一份夹具。
 
 ## 方法说明
 

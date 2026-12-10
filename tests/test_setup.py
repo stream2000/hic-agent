@@ -309,19 +309,80 @@ def test_ask_runs_claude_and_writes_the_session(home, tmp_path):
     assert (folder / 'answer.md').read_text() == 'The answer: Do the compartments differ?\n'
     assert saved['call_attribution'] == 'session_id' and saved['calls'] == ['query/q-1']
     assert saved['cost_usd'] == 0.01 and saved['started'] <= saved['ended'] and saved['ended'][-6] in '+-'
-    assert (folder / 'prompt.md').read_text().startswith('Do the compartments differ?')
-    assert len((folder / 'transcript.jsonl').read_text().splitlines()) == 7
+    prompt = (folder / 'log' / 'prompt.md').read_text()          # the session folder's layout (session_folder)
+    assert prompt.startswith('Do the compartments differ?') and 'scripts in scripts/, figures in figures/' in prompt
+    assert len((folder / 'log' / 'transcript.jsonl').read_text().splitlines()) == 7 and saved['transcript'] == 'log/transcript.jsonl'
     argv = json.loads((folder / 'argv.json').read_text())
     assert argv[argv.index('--permission-mode') + 1] == 'acceptEdits' and 'Bash(hic query *)' in argv
-    assert 'Bash(hic *)' not in argv and 'hic python' in (folder / 'prompt.md').read_text()
+    assert 'Bash(hic *)' not in argv and 'hic python' in prompt
+    readme = (folder / 'README.md').read_text()
+    assert readme.startswith('# Do the compartments differ?') and '| The answer | `answer.md` |' in readme
     shown = '\n'.join(lines)
     assert 'hic guide' in shown and 'hic query q demo' in shown and '-> 1. 01:02:03 query q: ok' in shown
-    assert f'hic export {record["id"]}' in shown
+    assert f'hic export {record["id"]}' in shown and f'Session folder: {folder} (its README says what is where)' in shown
 
 
-def test_ask_refuses_without_an_engine_and_codex_full_access_unless_asked(home, monkeypatch):
-    """No engine: refused before the agent starts, with what to install. Codex under Apptainer needs full access:
-    refused (with the reason and --agent claude) unless --full-access or ask_full_access: true."""
+
+WRITES_ITS_OWN = CLAUDE_FAKE.replace('emit({"type": "result"', '''for name, text in (("ma_plot.py", "open('ma.tsv')\\n"), ("ma.png", "png"), ("ma.tsv", "a\\tb\\n"),
+                   ("figures/heat.png", "png"), ("scripts/util.R", "x <- 1\\n"), ("own/extra.csv", "a,b\\n")):
+    os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
+    open(name, "w").write(text)
+emit({"type": "result"''')
+
+
+def test_what_the_agent_leaves_at_the_top_is_put_in_place_and_listed(home, tmp_path):
+    defaults.write()
+    _logged_in_claude(home)
+    fake_command(home, 'claude', WRITES_ITS_OWN.replace('{', '{{').replace('}', '}}'))
+    record = ask.ask('Is there an MA plot?', out=lambda *_: None)
+    folder = tmp_path / 'hic' / 'sessions' / record['id']
+    names = sorted(p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file())
+    assert {'README.md', 'answer.md', 'scripts/ma_plot.py', 'scripts/util.R', 'figures/ma.png', 'figures/heat.png',
+            'tables/ma.tsv', 'own/extra.csv', 'log/prompt.md', 'log/transcript.jsonl', 'log/agent.stderr',
+            'session.json'} <= set(names) and not (folder / 'ma.png').exists()
+    readme = (folder / 'README.md').read_text()
+    assert '| Script (writes tables/ma.tsv) | `scripts/ma_plot.py` |' in readme and '| Table | `own/extra.csv` |' in readme
+    assert 'ma.png → figures/ma.png' in readme and '`query/q-1/`' in readme
+
+
+LEAVES_A_CALL = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+if sys.argv[1:] == ['--version']:
+    sys.exit(print('fake 1.0'))
+sys.stdin.read()
+work = os.environ["HICRUN_WORK"]
+call = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+os.makedirs(os.path.join(work, ".calls"), exist_ok=True)
+json.dump({"id": "left01", "pid": call.pid, "host": os.uname().nodename, "kind": "query", "name": "q",
+           "started": "2026-12-10T10:00:00+09:00", "state": "running", "session_id": os.environ["HICRUN_SESSION_ID"]},
+          open(os.path.join(work, ".calls", "left01.json"), "w"))
+open(os.path.join(work, "left.pid"), "w").write(str(call.pid))
+print(json.dumps({"type": "result", "result": "An answer from what was there.", "total_cost_usd": 0.01}), flush=True)
+'''
+
+
+def test_a_call_the_agent_left_running_is_stopped_when_the_run_ends(home, tmp_path):
+    """A call lives in a process of its own, so one the agent started and did not wait for outlives it; when the
+    headless run ends normally (as with Ctrl-C), hic ask stops it before it removes the run's sandbox."""
+    defaults.write()
+    fake_command(home, 'claude', LEAVES_A_CALL.replace('{', '{{').replace('}', '}}'))
+    (home / '.claude').mkdir(exist_ok=True)
+    (home / '.claude' / '.credentials.json').write_text('{}')
+    lines = []
+    record = ask.ask('Q?', out=lines.append)
+    assert record['status'] == 'done' and record['stopped_calls'] == ['left01']
+    assert 'stopped the call(s) still running when the agent ended: left01' in '\n'.join(lines)
+    pid = int((tmp_path / 'hic' / 'left.pid').read_text())
+    from hicrun import runlog
+    assert not runlog.alive(pid)                   # signalled and ended, not left computing with no reader
+
+
+def test_ask_refuses_without_an_engine_and_codex_where_no_sandbox_starts(home, monkeypatch):
+    """No engine: refused before the agent starts, with what to install. Codex on an Apptainer host runs only in the
+    Apptainer sandbox; where none starts it is refused, with the reason and --agent claude. With Docker it runs in its
+    own workspace sandbox."""
+    from hicrun import sandbox
     defaults.write()
     fake_command(home, 'codex', CODEX_FAKE.replace('{', '{{').replace('}', '}}'))
     monkeypatch.setenv('OPENAI_API_KEY', 'x')
@@ -330,27 +391,19 @@ def test_ask_refuses_without_an_engine_and_codex_full_access_unless_asked(home, 
     with pytest.raises(SystemExit, match='no container engine.*install-unprivileged.sh'):
         ask.ask('Q?', out=lambda line: None)
     monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
-    with pytest.raises(SystemExit, match='(?s)full access.*/dev/fuse.*--agent claude.*--full-access.*ask_full_access'):
+    monkeypatch.setattr(sandbox, 'available', lambda: False)
+    with pytest.raises(SystemExit, match='(?s)only in an Apptainer sandbox.*--agent claude.*own_code: host'):
         ask.ask('Q?', out=lambda line: None)
     assert not sessions.exists() or not any(sessions.iterdir())          # nothing started, no session left
-    defaults.write(given={'ask_full_access': 'true'})
-    assert ask.ask('Q?', out=lambda line: None)['status'] == 'done'
-
-
-def test_ask_runs_codex_with_full_access_under_apptainer(home, monkeypatch):
-    defaults.write()
-    fake_command(home, 'codex', CODEX_FAKE.replace('{', '{{').replace('}', '}}'))
-    monkeypatch.setenv('OPENAI_API_KEY', 'x')
-    monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
-    record = ask.ask('Q?', full_access=True, out=lambda line: None)
+    monkeypatch.setattr(ask, 'engine_name', lambda: 'docker')
+    lines = []
+    record = ask.ask('Q?', out=lines.append)
     folder = home.parent / 'hic' / 'sessions' / record['id']
     argv = json.loads((folder / 'argv.json').read_text())
     assert record['status'] == 'done' and (folder / 'answer.md').read_text() == 'codex says yes\n'
-    assert argv[argv.index('--sandbox') + 1] == 'danger-full-access' and 'apptainer cannot start' in record['access']
-    assert record['usage'] == {'input_tokens': 3} and record['calls'] == []
-    monkeypatch.setattr(ask, 'engine_name', lambda: 'docker')
-    argv, note = ask.agent_command('codex', folder, home / 'w')
     assert argv[argv.index('--sandbox') + 1] == 'workspace-write' and 'sandbox_workspace_write.network_access=true' in argv
+    assert 'no sandbox' not in lines[0] and record['access'].startswith(f'own code off ({ask.NO_SANDBOX}): Codex')
+    assert record['usage'] == {'input_tokens': 3} and record['calls'] == []
 
 
 def test_ask_picks_the_first_logged_in_agent_and_says_how_to_log_in(home):
@@ -611,3 +664,60 @@ def test_a_running_session_whose_process_is_gone_reads_as_failed(tmp_path):
     states = {s['id']: s['status'] for s in History(tmp_path).sessions}
     assert states == {'alive': 'running', 'gone': 'failed'}
     assert '(?, failed, 0 calls): "gone"' in history_text(work=tmp_path)
+
+
+def test_the_next_steps_are_read_from_the_machine_not_asked(home, tmp_path, monkeypatch, capsys):
+    import platform
+    from hicrun import data
+    monkeypatch.setattr(data, 'datasets', lambda: ['huvec'])
+    for name in ('SSH_CONNECTION', 'SSH_CLIENT'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(platform, 'system', lambda: 'Linux')
+    lines = doctor.start_lines()
+    assert len(lines) == 1 and 'No coding agent here' in lines[0] and doctor.CLAUDE_INSTALL in lines[0]
+    monkeypatch.setenv('SSH_CONNECTION', '10.0.0.9 5000 10.0.0.1 22')          # on a server, over ssh, no agent
+    lines = doctor.start_lines()
+    assert doctor.CLAUDE_INSTALL in lines[0] and 'Remote-SSH' in lines[0] and 'hic serve' in lines[1]
+    fake_command(home, 'codex')
+    fake_command(home, 'claude')
+    agents.install(out=lambda line: None)
+    lines = doctor.start_lines()
+    assert len(lines) == 2 and 'linked into claude, codex' in lines[0] and 'run claude (or codex)' in lines[0]
+    assert lines[1].startswith('Codex in its default sandbox: approve running hic outside the sandbox')
+    monkeypatch.setattr(platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(data, 'datasets', lambda: [])
+    lines = doctor.start_lines()
+    assert 'On a Mac' in lines[2] and 'hic demo' in lines[3] and 'hic register' in lines[3]
+    assert doctor.main(['--next']) == 0 and capsys.readouterr().out.splitlines() == [f'    {line}' for line in lines]
+
+
+def _first_lines(monkeypatch, agent, engine, available, profile=None):
+    """The `hic ask:` line and the `access:` line a run prints, for one agent, engine and profile."""
+    from hicrun import sandbox
+    monkeypatch.setattr(ask, 'engine_name', lambda: engine)
+    monkeypatch.setattr(sandbox, 'available', lambda: available)
+    box = Path(os.environ['HOME']) / 'box'
+    box.mkdir(exist_ok=True)
+    monkeypatch.setattr(ask, 'sandbox_command', lambda *a, **k: ([], dict(os.environ), box))
+    lines = []
+    try:
+        ask.ask('Q?', agent, out=lines.append, profile=profile)
+    except OSError:          # in a sandbox the agent's binary is /opt/agent/<agent>, not here: the lines are written
+        pass
+    return lines[0], next(l for l in lines if l.startswith('  access: '))
+
+
+def test_the_first_lines_of_a_run_say_how_the_agent_runs(home, monkeypatch):
+    defaults.write()
+    _logged_in_claude(home)
+    fake_command(home, 'codex', CODEX_FAKE.replace('{', '{{').replace('}', '}}'))
+    monkeypatch.setenv('OPENAI_API_KEY', 'x')
+    for agent in ('claude', 'codex'):            # the mode is said once, on the access line, with its true reason
+        head, access = _first_lines(monkeypatch, agent, 'apptainer', True)
+        assert head.startswith(f'hic ask: {agent} fake 1.0 (asked for; ') and 'sandbox' not in head
+        assert access == f'  access: {ask.decide(agent, "apptainer").note}' and 'in an Apptainer sandbox' in access
+        head, access = _first_lines(monkeypatch, agent, 'docker', True)
+        assert 'sandbox' not in head and access.startswith(f'  access: own code off ({ask.NO_SANDBOX}): ')
+    head, access = _first_lines(monkeypatch, 'claude', 'apptainer', True, {'name': 'p', 'harness': 'claude',
+                                                                         'own_code': 'off', 'env': {}})
+    assert 'sandbox' not in head and access.startswith('  access: own code off (own_code: off in the profile): ')

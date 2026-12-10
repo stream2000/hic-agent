@@ -19,6 +19,11 @@ The profiles are listed in `profiles.yaml` beside the config file (the folder of
         ANTHROPIC_BASE_URL: http://127.0.0.1:8001
         ANTHROPIC_AUTH_TOKEN: file:~/.hicagent/secrets/qwen
 
+How a Claude Code or Codex profile runs code of its own, `own_code:` (hicrun.setup.ask.decide): `sandbox`, the
+default, in an Apptainer sandbox where Apptainer runs the jobs (the agent the evaluation measures), else off; `off`,
+Claude Code with hic's analysis and reading commands only, Codex in its own workspace sandbox (Docker or Podman);
+`host`, permissions skipped (Codex: full access) with no sandbox, at the operator's risk. agy keeps its own sandbox.
+
 With no such file, each of Claude Code and Codex that is on PATH and logged in is a profile of its default model. agy is
 a profile only when the file names it (its headless mode is experimental)."""
 from pathlib import Path
@@ -27,6 +32,7 @@ import yaml
 
 from hicrun import settings
 from hicrun.setup import agents as agent_setup
+from hicrun.setup.ask import OWN_CODE
 
 HARNESSES = ('claude', 'codex', 'agy')
 LABEL = {'claude': 'Claude Code', 'codex': 'Codex', 'agy': 'Agy'}
@@ -39,8 +45,12 @@ def path():
 def _clean(entry):
     if not isinstance(entry, dict) or not entry.get('name') or entry.get('harness') not in HARNESSES:
         raise ValueError(f'a profile needs a name and a harness of {", ".join(HARNESSES)}: {entry!r}')
+    own = entry.get('own_code')
+    if own is not None and own not in OWN_CODE:
+        raise ValueError(f'{entry["name"]}: own_code is one of {", ".join(OWN_CODE)}, not {own!r}')
     return {'name': str(entry['name']), 'harness': entry['harness'], 'model': str(entry.get('model') or ''),
-            'env': {str(k): str(v) for k, v in (entry.get('env') or {}).items()}, 'note': str(entry.get('note') or '')}
+            'env': {str(k): str(v) for k, v in (entry.get('env') or {}).items()}, 'note': str(entry.get('note') or ''),
+            **({'own_code': own} if own else {})}
 
 
 def load():

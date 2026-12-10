@@ -4,7 +4,7 @@ status: current
 source: "src/hicrun/settings.py; src/hicrun/config.py; src/hicrun/serve/assets.py; assets/AUTHORING.md"
 ---
 
-# Change a default or a decision tree
+# Defaults and the library
 
 Every parameter of an analysis has a value from one of three layers. The first that sets it wins:
 
@@ -12,7 +12,7 @@ Every parameter of an analysis has a value from one of three layers. The first t
 |---|---|---|---|
 | per-call value | `key=value` on the call (`hic query … view=arms`) | that call | `(yours)` |
 | laboratory default | `hic settings set <analysis>.<parameter> <value> --reason "..."` | every later call on this installation | `(laboratory default, set by <who> on <date>: <reason>; definition default <value>)` |
-| library default | the analysis definition in the library | every call | not listed, unless it is a decision: `(default, a decision)` or `(default, the data decide)` |
+| library default | the analysis definition in the library | every call | not listed, unless it settles a data-dependent choice: `(default, a decision)` or `(default, the data decide)` |
 
 Each parameter also has a **level** in its definition: `locked` parameters are part of what is measured and cannot
 be changed; `convention` parameters (an outside convention, such as the bin size of a published pipeline) can take a
@@ -36,8 +36,8 @@ reason is refused, so the history says why every default differs from the librar
 
 ## Change the library
 
-When a result page shows a decision that does not fit your data, or an analysis is missing, change the library
-itself. The library (the `assets/` folder of the checkout: definitions, decision trees, scripts, figures) is a git
+When a result page shows a data-dependent choice settled in a way that does not fit your data, or an analysis is
+missing, change the library itself. The library (the `assets/` folder of the checkout: definitions, decision trees, scripts, figures) is a git
 repository, and a change is a commit on a branch. You run the same question again with that branch and compare the
 two result pages; no command of HiCAgent's own is needed.
 
@@ -45,14 +45,15 @@ two result pages; no command of HiCAgent's own is needed.
 it there:
 
 ```sh
-git -C ~/.hicagent/hic-agent/assets worktree add ~/fix-eigenvector -b fix-eigenvector
+git -C ~/.hicagent/hic-agent/assets \
+  worktree add ~/fix-eigenvector -b fix-eigenvector
 ```
 
 Open your coding agent in `~/fix-eigenvector`. The folder holds `AGENTS.md`,
-[`AUTHORING.md`](../assets/AUTHORING.md) (how a definition, a decision and a test row are written) and
+[`AUTHORING.md`](../assets/AUTHORING.md) (how a definition, a decision tree and a test row are written) and
 [`MEASURE-DESIGN.md`](../assets/MEASURE-DESIGN.md) (why analyses are built as they are); an agent that reads them and
 the definitions of similar analyses writes the change in the library's own form. A new analysis is a definition under
-`measures/`, its script under `recipes/`, a row in `tests/cases.yaml` and a reference computed by the standard tool.
+`measures/`, its script under `recipes/`, a row in `tests/cases.yaml` and the standard tool's output on the same input, to check it against.
 
 **2. Check it** with the library's tests of what you changed:
 `scripts/test/integration.sh <images> <core checkout> -k '<name>'`. Commit with the reason and the session where you
@@ -63,7 +64,8 @@ saw the problem in the message.
 /// tab | With `hic serve`
 
 ```sh
-hic settings set serve_asset_refs main,fix-eigenvector --reason "trying the eigenvector fix"
+hic settings set serve_asset_refs main,fix-eigenvector \
+  --reason "trying the eigenvector fix"
 ```
 
 The Submit page (Advanced: Asset version) and `hic_submit` (`assets="fix-eigenvector"`) now offer the branch, and

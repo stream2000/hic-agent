@@ -4,14 +4,14 @@ status: current
 source: "src/hicrun/catalog.py; src/hicrun/describe.py; the library's measures/ and queries/ (assets/)"
 ---
 
-# Find the analysis for a question
+# Finding an analysis
 
-The library has 78 analyses and 6 composite analyses in 8 areas, plus 4 method notes: decisions that apply across
-analyses (readings that follow depth are compared at equal depth; replicates are the unit of a test; positions chosen
-on one map are read on data that did not choose them; genomic objects are not independent). Every analysis runs a
-standard tool in a registered container image and is checked against a direct run of that tool. The
+The library has 78 analyses and 6 composite analyses in 8 areas, plus 4 method notes: data-dependent choices
+settled once for every analysis (values that follow depth are compared at equal depth; a test counts independent
+biological replicates; positions chosen on one contact map are read on data that did not choose them; genomic objects
+are not independent). Every analysis runs a standard tool in a fixed container image and is checked against a direct run of that tool. The
 [full catalog](https://hicagent.japaneast.cloudapp.azure.com/example/catalog.html) has a page for each, with its
-parameters, sources and decisions.
+parameters, sources and decision trees.
 
 ## The eight areas
 
@@ -86,16 +86,16 @@ compartment_comparison [query]: A/B compartments compared between conditions, bo
 ```
 
 `hic describe <name> --detail` is the definition page: every parameter with its default, its source and the
-alternatives, the decisions and why each was made, the method notes that apply, the limits, the call and the output
+alternatives, the decision trees and why each choice is settled that way, the method notes that apply, the limits, the call and the output
 tables. `hic describe <name> --code` prints the script. Read the definition page before you change a parameter: it
 says what the other value does and when to use it.
 
 /// note | When no analysis covers a step
 
-An agent then writes that step itself (with `hic python <script>`, or the standard tool in one of the registered
-images) and says so in its answer. If the step comes up again, make it an analysis in the library:
+An agent then writes that step itself (with `hic python <script>`, or the standard tool in one of the fixed
+container images) and says so in its answer. If the step comes up again, make it an analysis in the library:
 [Defaults and the library](customize.md#change-the-library).
 
 ///
 
-**Next:** [Running as a service](serve.md).
+**Next:** [From your laptop, or as a service](serve.md).

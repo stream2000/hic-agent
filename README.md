@@ -7,18 +7,25 @@
 [Paper and benchmark](https://hicagent.japaneast.cloudapp.azure.com/paper/) ·
 [Documentation](docs/index.md)
 
-An AI agent that analyses Hi-C data makes many small choices on the fly: which eigenvector is the compartment track,
+An AI agent that analyses Hi-C data makes many small data-dependent choices on the fly: which eigenvector is the compartment track,
 which of two normalisations to use, what counts as a replicate. Each looks reasonable alone, and together they can
 reverse the conclusion. HiCAgent is a command-line tool, `hic`, and a library of 78 analyses that the agent calls
-instead. Each analysis runs a standard tool (cooltools, cooler, CustardPy and others) in a fixed container image. The
-choices that depend on the data are settled by a stored decision tree, and the result page prints those choices and
-the checks above the numbers. The agent still plans the analysis and interprets the result. Every call is recorded and
+instead. Each analysis runs a standard tool (cooltools, cooler, CustardPy and others) in a fixed container image. Each
+data-dependent choice is settled by a stored decision tree, and the result page prints how it was settled and the
+checks above the numbers. The agent still plans the analysis and interprets the result. Every call is recorded and
 can be replayed without the agent.
 
 ## Quick start
 
 ```sh
 curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash   # no root; everything goes into your home
+```
+
+From here your agent can take over: start it in your project folder (`cd <project>`, then `claude` or `codex`) and
+tell it where your contact maps are and what you want to know. The commands below are what it runs; you can type them
+yourself too.
+
+```sh
 hic doctor                                                                   # each thing not ready ends with the command that fixes it
 hic demo                                                                     # a public mouse Micro-C example, end to end
 ```
@@ -31,7 +38,8 @@ seconds after. HiCAgent is tested on Linux and on an Apple-silicon Mac (Colima w
 
 ## Use it
 
-**In your coding agent.** Open Claude Code or Codex in the folder that holds your maps and ask as you would ask a
+**In your coding agent.** Install on the machine that holds your contact maps and run the agent there: ssh in (or
+use VS Code or Cursor Remote-SSH), open Claude Code or Codex in your project folder and ask as you would ask a
 colleague. The installer links the HiCAgent skill into the agents it finds (Claude Code, Codex, Gemini CLI,
 Antigravity); the agent finds the analysis with `hic list` and `hic describe` and runs it.
 
@@ -41,16 +49,17 @@ Antigravity); the agent finds the analysis with `hic list` and `hic describe` an
 hic ask "Do TAD boundaries weaken after auxin?" --data untreated=untreated.mcool auxin=auxin.mcool
 ```
 
-`hic ask` registers the files (.mcool, .cool or Juicer .hic), starts the agent (`--agent auto|claude|codex`) and
+`hic ask` records the files (.mcool, .cool or Juicer .hic) as a dataset, starts the agent (`--agent auto|claude|codex`) and
 records the session: question, answer, transcript and calls. Codex's sandbox cannot start Apptainer, so with Codex on
 an Apptainer host `hic ask` asks you once to allow full access or to use `--agent claude`.
 
-**As a service on a shared machine.** `hic serve` runs one process on the machine that holds the data: a Submit page
-for people, an MCP endpoint for remote agents, and a queue of headless agents (Claude Code and Codex; Agy is experimental; the model is a
-choice). Each submission is a session with its own work folder; the page shows the answer, what it rests on and the
-figures worth looking at when the run ends. A remote agent can instead run `hic query`, `hic measure` and `hic compare` on the server itself
+**From the app on your laptop, or as a service.** `hic serve` runs one process on the machine that holds the data: a
+Submit page for people, an MCP endpoint for the agent in the app on your laptop, and a queue of headless agents (Claude Code and Codex; Agy is experimental; you choose
+the model). Each submission is a session with its own folder; the page shows the answer, what it rests on and the
+figures worth looking at when the run ends. A remote agent can instead register contact maps and run `hic query`, `hic measure` and `hic compare` on the server itself
 (`hic_run`) and read the results with the read-only tools; the calls are recorded as a session, the thread between them stays in that
-agent's own conversation. It binds to 127.0.0.1 and has no accounts: reach it through an SSH tunnel. How to use it well from an agent (what to give as the question, how to wait, long answers, figures, the download): [docs/serve.md](docs/serve.md).
+agent's own conversation. It binds to 127.0.0.1 and has no accounts: one SSH tunnel reaches the pages and the endpoint, and `hic serve --print-mcp-config` prints
+the lines to open it and register the endpoint. How to use it well from an agent (what to give as the question, how to wait, long answers, figures, the download): [docs/serve.md](docs/serve.md).
 
 ## What the agent calls
 
@@ -61,7 +70,7 @@ the run log.
 |---|---|---|
 | analysis | `hic measure` | computes one defined quantity with a standard tool; every parameter has a default and a source |
 | composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and data-dependent choices it declares |
-| comparison | `hic compare` | tests one value between conditions with the dataset's registered design (replicates, strata, pairs) |
+| comparison | `hic compare` | tests one value between conditions over the dataset's design (replicates, strata, pairs) |
 
 ```sh
 hic list compartments                            # the analyses of one area, one line each
@@ -86,16 +95,16 @@ hic export <session> <folder> [--zip]  # a bundle that reruns and verifies the r
 hic clean --dry-run                    # how much disk hic can free (only what it fetched and can fetch again)
 ```
 
-Every job is written to a ledger: the analysis code and image digests, inputs, parameters (default or changed) and
-output digests. The export bundle holds the result pages, `reproduce.sh` (reruns every job with the same library
+Every job is written to the call log (`hic ledger`): the analysis code and image digests, inputs, parameters (default or changed) and
+output digests. The standalone package (the export bundle) holds the result pages, `reproduce.sh` (reruns every job with the same library
 commit, image digests and parameters), `verify.sh` (compares the outputs with the recorded digests, Cooler files by
 content) and the inputs with their checksums and sources. No agent is needed to replay. `hic ui` serves on 127.0.0.1
 only; on a remote machine forward the port (`ssh -L 8765:localhost:8765 <host>`).
 
 ## Change the library
 
-The library is a git repository. When a result page shows a decision that does not fit your data, or an analysis is
-missing, change it on a branch (a coding agent in the `assets/` folder has `AUTHORING.md` and the existing analyses to
+The library is a git repository. When a result page shows a data-dependent choice settled in a way that does not fit your data, or an
+analysis is missing, change it on a branch (a coding agent in the `assets/` folder has `AUTHORING.md` and the existing analyses to
 write from), check it with the library's tests, run the same question again with that branch, and compare the two
 result pages: [Changing the library](docs/assets.md).
 
@@ -109,7 +118,7 @@ The documentation site is at <https://hicagent.japaneast.cloudapp.azure.com/docs
   [finding an analysis](docs/analyses.md), [running as a service](docs/serve.md),
   [coming back and replaying](docs/reproduce.md), [defaults and the library](docs/customize.md)
 - Reference: [commands](docs/commands.md), [FAQ and troubleshooting](docs/faq.md), [configuration](CONFIG.md),
-  [dataset registration fields](data/registry/FIELDS.md), [what changed](CHANGELOG.md)
+  [dataset file fields](data/registry/FIELDS.md), [what changed](CHANGELOG.md)
 - Development: [contributing](CONTRIBUTING.md), [testing](docs/TESTING.md),
   [the design of what an agent is shown](docs/interaction-design.md), [how an agent uses hic](src/hicrun/USAGE.md);
   the library's `AUTHORING.md` and `MEASURE-DESIGN.md` in `assets/`
@@ -127,7 +136,8 @@ every scored run; [docs/evaluation.md](docs/evaluation.md) says how the evaluati
 ## Citation
 
 *HiCAgent: a Hi-C analysis library with deterministic decision trees for AI agents* (manuscript
-in preparation). Until it is out, please cite this repository; the [project home](https://hicagent.japaneast.cloudapp.azure.com/paper/)
+in preparation). Until the paper is out, please cite the software: HiCAgent: Hi-C analyses for AI agents.
+<https://hicagent.japaneast.cloudapp.azure.com/> (2026). The [paper page](https://hicagent.japaneast.cloudapp.azure.com/paper/)
 has the current citation.
 
 ## License

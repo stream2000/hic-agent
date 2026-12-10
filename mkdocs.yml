@@ -1,4 +1,4 @@
-site_name: HiCAgent
+site_name: HiCAgent documentation
 site_description: Hi-C analyses that AI coding agents call, with the data-dependent choices settled and shown.
 docs_dir: docs
 use_directory_urls: false
@@ -8,6 +8,7 @@ hooks:
   - scripts/docs/mkdocs_hooks.py
 
 nav:
+  - "← HiCAgent home": https://hicagent.japaneast.cloudapp.azure.com/
   - Get started:
       - Overview: index.md
       - Install: install.md
@@ -16,14 +17,14 @@ nav:
       - Your own data: your-data.md
       - Reading a result page: results.md
       - Finding an analysis: analyses.md
-      - Running as a service: serve.md
+      - From your laptop, or as a service: serve.md
       - Coming back and replaying: reproduce.md
       - Defaults and the library: customize.md
   - Reference:
       - Commands: commands.md
       - FAQ and troubleshooting: faq.md
       - Configuration: config.md
-      - Dataset registration fields: fields.md
+      - Dataset file fields: fields.md
   - About:
       - Evaluation and citation: evaluation.md
       - Changelog: changelog.md
@@ -33,7 +34,6 @@ nav:
       - Interaction design: interaction-design.md
       - Writing an analysis: authoring.md
       - How analyses are designed: measure-design.md
-  - Project home: https://hicagent.japaneast.cloudapp.azure.com/
 
 theme:
   name: material
@@ -78,6 +78,7 @@ markdown_extensions:
       pygments_lang_class: true
   - pymdownx.inlinehilite
   - pymdownx.blocks.admonition
+  - pymdownx.blocks.details
   - pymdownx.blocks.tab:
       alternate_style: true
 
@@ -85,3 +86,5 @@ copyright: HiCAgent is licensed under Apache-2.0.
 
 extra:
   generator: false
+  # the logo in the header leads back to the project site, not to the first page of the docs
+  homepage: https://hicagent.japaneast.cloudapp.azure.com/

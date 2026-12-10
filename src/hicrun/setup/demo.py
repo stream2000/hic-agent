@@ -234,6 +234,11 @@ def conclusion(result):
     line = f'after cohesin loss (IAA) {" and ".join(parts)}'
     if any(g.get('kind') == 'design' for g in result.gates):
         line += '; one map per condition, so this is a difference between these two maps, not yet between conditions'
+    # a default the data put in question (the Choices line's "(default, the data decide)"): the sentence carries it as
+    # the page does, so the summary does not rest on a reading the page says to redo first
+    for choice in getattr(result, 'choices', None) or []:
+        if choice.get('how') == 'data' and choice.get('fact'):
+            line += f'; read at {choice["param"]}={choice["value"]!r}, though {choice["fact"]}'
     return line[0].upper() + line[1:] + '.'
 
 
@@ -260,6 +265,8 @@ class Session:
         self.record.update(ended=self.ask.now(), status=status,
                            calls=self.ask.session_folders(self.work, self.id), **({'error': error} if error else {}))
         self.ask.write_session(self.folder, self.record)
+        from hicrun import session_folder
+        session_folder.finish(self.work, self.id)
 
 
 if __name__ == '__main__':

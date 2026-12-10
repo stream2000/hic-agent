@@ -56,6 +56,10 @@ def test_a_question_its_calls_a_follow_up_and_the_answers_make_one_session(work,
     build(history, site, datasets={})
     page = (site / f"session-{record['id']}.html").read_text()
     assert 'Do the compartments change?' in page and 'Does it hold at equal depth?' in page and '+1.09 log2' in page
+    # hic history: the follow-up under the first question, with its answer file (a session continued another day)
+    from hicrun import calls
+    line = next(text for text in calls.history_text(0).splitlines() if 'Does it hold' in text)
+    assert line.startswith('    then ') and line.endswith(str(folder / 'answer-2.md'))
 
 
 def test_a_follow_up_that_overturns_the_first_answer_is_what_the_history_card_shows(work, monkeypatch):

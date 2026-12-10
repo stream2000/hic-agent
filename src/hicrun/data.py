@@ -122,6 +122,12 @@ class Sample:
     def map_kind(self):
         return self.map_record()[0]
 
+    def map_files(self):
+        """The file records of the sample's map, as registered: the map's own, else each layer's that names a path."""
+        record = self.map_record()[1]
+        return [record] if record.get('path') else [r for r in (record.get('resolutions') or {}).values()
+                                                     if r and r.get('path')]
+
     @staticmethod
     def _layers(record):
         layers = record.get('resolutions') or {}
@@ -184,6 +190,17 @@ class Sample:
             notes.append(f'{self.name}: the registry records balancing as not converged at {resolution} bp (the measure\'s own '
                          'facts say which weights it read)')
         return notes
+
+    def alignment_stats(self):
+        """The path of the sample's registered pipeline QC (alignment_stats: a file record, or a list whose first
+        entry is read), relative to the registration's folder when not absolute; None when none is registered."""
+        entry = self.record.get('alignment_stats')
+        entry = entry[0] if isinstance(entry, list) and entry else entry
+        path = entry.get('path') if isinstance(entry, dict) else entry if isinstance(entry, str) else None
+        if not path:
+            return None
+        base = self.dataset.path.parent if self.dataset is not None else Path('.')
+        return str((base / path).absolute())
 
     def facts(self):
         out = {k: v for k, v in self.record.items() if k != 'files'}
@@ -296,12 +313,20 @@ class Dataset:
         mapping = self.record.get('contig_base')
         return {str(contig): str(base) for contig, base in mapping.items()} if mapping else None
 
+    def _unknown(self):
+        """For a failure about the references of a registration made without its assembly: the line that gives it."""
+        if str(self.assembly) != 'unknown':
+            return ''
+        from hicrun.register import assembly_fix
+        return '. ' + assembly_fix(self)
+
     def reference_file(self, kind, resolution=None):
         if kind == 'fasta':
             found = self.fasta()
             if found is None:
                 raise FileNotFoundError(f'no genome FASTA (with .fai) for assembly {self.assembly}: give genome_fasta in the '
-                                        'registration or put genome.fa (with .fai) in the references root under the assembly')
+                                        'registration or put genome.fa (with .fai) in the references root under the '
+                                        'assembly' + self._unknown())
             return found
         if kind not in ('gc', 'arms'):
             raise ValueError(f'unknown reference kind {kind!r} (gc, arms, fasta)')
@@ -310,7 +335,7 @@ class Dataset:
         if not path.exists():
             have = sorted(p.name for p in root.glob('*')) if root.exists() else []
             raise FileNotFoundError(f'no {kind} reference for assembly {self.assembly} at {resolution} bp: {path} '
-                                    f'(the references root has {have or "nothing for this assembly"})')
+                                    f'(the references root has {have or "nothing for this assembly"})' + self._unknown())
         return path.resolve()
 
     def table(self):
@@ -367,4 +392,5 @@ def dataset(name):
         return Dataset(name, found[name])
     if Path(name).is_file():
         return Dataset(Path(name).stem, name)
-    raise KeyError(f'no dataset {name!r}; registered: {", ".join(found) or "none"} (HICRUN_REGISTRY)')
+    raise KeyError(f'no dataset {name!r}; registered: {", ".join(found) or "none"} (HICRUN_REGISTRY). Maps not '
+                   f'registered yet: hic register {name} <files or URLs> first')

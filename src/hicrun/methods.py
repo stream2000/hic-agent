@@ -26,8 +26,14 @@ def _short(commit):
 
 
 def _value(v):
+    """A parameter's value as the methods section gives it: a list whole; a dict (one value per chromosome, as
+    map_draw's targets) by its count and, when its values are numbers, their range."""
     if isinstance(v, (list, tuple)):
         return '[' + ', '.join(map(str, v)) + ']'
+    if isinstance(v, dict):
+        numbers = [x for x in v.values() if isinstance(x, (int, float)) and not isinstance(x, bool)]
+        return (f'{{{len(v)} entr{"y" if len(v) == 1 else "ies"}'
+                + (f', {min(numbers):,} to {max(numbers):,}' if len(numbers) == len(v) and v else '') + '}')
     return str(v)
 
 
