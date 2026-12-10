@@ -164,8 +164,12 @@ The hic calls in between are the session's. `hic session` alone says which sessi
 ## The user's data
 
 - `hic datasets` lists the registered datasets; `hic samples <dataset>` their samples, conditions and files.
-- Files the user names that are not registered (`.mcool`, `.cool`, `.hic`): register them first,
-  `hic register <name> <file> ... --condition <file>=<label> ...` (`hic register --help`), then use `<name>`.
+- Files the user names that are not registered (`.mcool`, `.cool`, `.hic`, on this machine or at public URLs):
+  register them yourself first, `hic register <name> <file or URL> ...` (`hic register --help`), then use `<name>`.
+  Give the files where they are (never copy them): files that share a name are named by their sample folders, and
+  names that read `<condition>_rep<N>` give the condition and the replicate. Check what it prints against what the
+  user said; `--condition <sample>=<label>` and `--replicate <sample>=<N>` set them otherwise. Add
+  `--replicates biological` (or `technical`) only when the user or the data's record says which they are.
 - Results, the run log (`RUNLOG.md`) and the problems page (`PROBLEMS.md`) go to the work folder `hic doctor` names.
   Report numbers from the call pages, with the problems that touch them. Read each page whole (the call prints its
   RESULT.md when it ends): not through head, tail or grep, as its problems, choices and readings are spread over it.
@@ -173,8 +177,9 @@ The hic calls in between are the session's. `hic session` alone says which sessi
 ## Long calls
 
 A call that runs jobs can take many minutes (a query's first run on large maps: 10 to 30). When your shell call has
-a time limit, start the call in the background with your shell tool's own background mode (Claude Code:
-run_in_background; not a trailing `&`, which Claude Code stops to ask about) and then run `hic wait`, with
+a time limit, start the call in the background with your shell tool's own background mode and its longest timeout
+(Claude Code: run_in_background with timeout 7200000; not a trailing `&`, which Claude Code stops to ask about), so the
+call is not stopped at the default limit, and then run `hic wait`, with
 your shell tool's longest timeout (Claude Code: 600000 ms): it prints a line a minute (the step, the time, the jobs
 done) and, when the call ends, its run log line and the RESULT.md to read whole. If it says the call is still running,
 run `hic wait` again. Do not poll job folders or loop on `sleep`. Coming back later: `hic history` lists the sessions

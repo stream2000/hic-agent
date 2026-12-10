@@ -1,10 +1,10 @@
 ---
 title: "验证过的 Hi-C 分析：`hic` 与 `import hicrun`"
 status: current
-source: "src/hicrun/USAGE.md (git blob 757c1c064475)"
+source: "src/hicrun/USAGE.md (git blob 1520b5e314f6)"
 ---
 
-> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 757c1c064475，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 1520b5e314f6，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 验证过的 Hi-C 分析：`hic` 与 `import hicrun`
 
@@ -49,8 +49,8 @@ hic samples <dataset> [--depth]         # 条件、单位、队列、配对、�
 hic query <name> <dataset> reference='<cond>' condition='<cond>' [key=value ...]
 hic measure <name> <dataset> --samples a,b [key=value ...]
 hic compare <table.tsv> <dataset> --value <col> --reference '<cond>' [--units registry|pooled|samples|<field>]
-hic register <name> <file> ... [--condition <file>=<label>] [--url <file>=<url>]   # 把用户自己的接触图登记成数据集
-hic wait [<call id>|<number>] [--max 9m]   # 在后台跑的调用：每分钟一行，最后给出它的 RESULT.md
+hic register <name> <file|URL> ... [--condition <sample>=<label>] [--replicate <sample>=<N>]   # 把用户自己的接触图登记成数据集
+hic wait [<call id>|<number> ...] [--max 9m]   # 在后台跑的调用：每分钟一行，最后给出它的 RESULT.md
 hic history                             # 本工作目录的会话和调用，本地时间
 hic session start "<question>" | ask "<follow-up>" | answer [--file F]   # 在你自己的对话里：把问题、调用和你的答案记成一个会话
 hic ledger [kind] [--json]              # 本工作目录已计算的全部记录（接管道时输出 JSON 行）
@@ -60,7 +60,7 @@ hic doctor                              # 哪些已就绪；缺的每一项给�
 hic clean [--dry-run]                   # 腾盘：只删 hic 自己取来、能再取的东西
 ```
 
-- 用户点名、但还没登记的文件（`.mcool`、`.cool`、`.hic`，每个一个样本）：`hic register` 把它们登记成一个数据集（组装版本从文件里读；`--url` 记下文件的下载地址，导出时可以重新取），然后用它的名字。
+- 用户点名、但还没登记的文件（`.mcool`、`.cool`、`.hic`，每个一个样本，在本机或在公开网址上）：`hic register` 把它们登记成一个数据集（组装版本从文件里读；网址会下载一次并记下，和 `--url` 记下本机文件的下载地址一样，导出时可以重新取），然后用它的名字。文件就在原处给：同名的文件（一个样本一个文件夹）按这些文件夹命名，形如 `<条件>_rep<N>` 的名字读出条件和重复号；`--replicates biological`（或 `technical`）只在用户或数据的记录说明了时才给，登记这些重复是什么，比较就按它数单位。读到了什么它会打印出来。
 - 之后再回来：只打 `hic` 会说出上一次会话，`hic history` 列出所有会话，`hic ui` 在浏览器里显示每次调用和结果，`hic export <session> <folder>` 写出一个导出包，不用 agent 就能从记账重跑这次运行的作业并核对输出。`hic methods` 是草稿：要对着结果页核对。
 
 - `hic query` 只接受其定义页列出的参数（`label=`、`units=`、`cores_per_job=` 属于 `hic measure`；`depth_draws=` 只在查询页列出时才能用）。

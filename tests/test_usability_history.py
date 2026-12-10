@@ -259,8 +259,28 @@ def test_catalog_pages_share_cli_grouping_and_descriptions(tmp_path, monkeypatch
     target.mkdir()
     build(History(tmp_path), target, datasets={})
     assert '## Contact maps' in catalog.list_text()
-    assert f'href="{asset_page("depth")}"' in (target / 'catalog.html').read_text()
+    page = (target / 'catalog.html').read_text()
+    assert f'href="{asset_page("depth")}"' in page and '· analysis ·' in page
     assert 'How many contacts were observed?' in (target / asset_page('depth')).read_text()
+
+
+def test_a_definition_page_folds_by_heading_with_the_decisions_open():
+    from hicrun.ui import _definition_folds
+
+    text = ('Title  [measure x]\n\nIt computes one value.\n\nDecisions in this measure (each call):\n'
+            '  view = 1\n\nCall:\n  hic.measure(...)\n')
+    folds = _definition_folds(text)
+    assert folds.count('<details') == 3
+    assert '<details class="panel" open><summary>Decisions in this measure</summary>' in folds
+    assert '<summary>Overview</summary><pre class="definition">Title  [measure x]\n\nIt computes' in folds
+
+
+def test_the_flagged_problems_of_a_session_card_read_once_with_a_count():
+    from hicrun.ui import _problem_list
+
+    calls = [{'number': n, 'name': 'compare', 'status': 'failed', 'result': 'no map', 'detail': {}} for n in (1, 2)]
+    assert _problem_list(calls) == ('<ul><li>compare · no map × 2 · calls '
+                                   '<a href="call-1.html">1</a>, <a href="call-2.html">2</a></li></ul>')
 
 
 def test_replay_runs_independent_jobs_within_the_budget_and_waits_for_inputs(tmp_path, monkeypatch):
@@ -547,3 +567,21 @@ def test_ui_takes_the_next_free_port_and_says_so(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert served['port'] != port and f'Port {port} is in use' in out
     assert f'http://127.0.0.1:{served["port"]}/' in out
+
+
+def test_a_shared_snapshot_redacts_the_text_files_of_a_session_report(tmp_path):
+    from hicrun.ui import Pages
+
+    report = tmp_path / 'work' / 'sessions' / 's1' / 'report'
+    (report / 'files').mkdir(parents=True)
+    (report / 'report.html').write_text('<p>Folder: /home/someone/work/queries/q</p>')
+    (report / 'files' / 'RESULT.md').write_text('Folder: /tmp/x/work/queries/q')
+    (report / 'files' / 'fig.png').write_bytes(b'\x89PNG/home/kept')
+    target = tmp_path / 'site'
+    target.mkdir()
+    pages = Pages(SimpleNamespace(work=tmp_path / 'work'), target, transform=export.redact)
+    link = pages.report_link({'id': 's1', 'directory': report.parent})
+    copied = target / link.split('/')[0]
+    assert '/home/' not in (copied / 'report.html').read_text()
+    assert (copied / 'files' / 'RESULT.md').read_text() == 'Folder: [local path]'
+    assert (copied / 'files' / 'fig.png').read_bytes() == b'\x89PNG/home/kept'

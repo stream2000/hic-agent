@@ -211,7 +211,8 @@ def infer_assembly(kind, record, builds):
     return None
 
 
-def _labels(files, assignments, name, conversion):
+def _labels(files, assignments, name, conversion, names=()):
+    """{file: value} for FILE=VALUE assignments: FILE is a supplied path, a supplied file's name, or its sample name."""
     labels = {}
     for item, label in (assignments or {}).items():
         if not label:
@@ -219,13 +220,62 @@ def _labels(files, assignments, name, conversion):
         supplied = Path(item).expanduser().resolve()
         matches = [path for path in files if path == supplied]
         if not matches and Path(item).name == item:
-            matches = [path for path in files if path.name == item]
+            matches = [path for path, sample in zip(files, names) if sample == item] or \
+                [path for path in files if path.name == item]
         if len(matches) != 1:
-            raise ValueError(f'{name} assignment {item!r} must identify one supplied file')
+            raise ValueError(f'{name} assignment {item!r} must identify one supplied file (its path or its sample name)')
         if matches[0] in labels:
             raise ValueError(f'duplicate {name} assignment for {item}')
         labels[matches[0]] = conversion(label)
     return labels
+
+
+def sample_names(given):
+    """The sample name of each file as given (a link keeps its own name): its stem, or, where stems repeat, the nearest
+    folder above the files whose names tell them all apart. A pipeline that writes one folder a sample under one file
+    name (CustardPy's <sample>/cool/contact.bwa.q30.mcool, Juicer's <sample>/aligned/inter_30.hic) names its samples by
+    those folders."""
+    stems = [path.stem for path in given]
+    if len(set(stems)) == len(stems):
+        return stems
+    above = [path.parent.parts[::-1] for path in given]          # nearest folder first
+    for depth in range(max(len(parts) for parts in above)):
+        names = [parts[depth] if depth < len(parts) else None for parts in above]
+        if None not in names and len(set(names)) == len(names):
+            return names
+    raise ValueError(f'sample names: the files share the name {stems[0]!r} and no folder above them tells them apart; '
+                     'give each file a distinct name (a symbolic link named after the sample does)')
+
+
+REPLICATE_NAME = re.compile(r'(?P<condition>.+?)[_.-]?(?:rep|replicate)[_.-]?(?P<number>\d+)', re.I)
+
+
+def conditions_from_names(names):
+    """{sample: (condition, replicate)} when every sample name reads <condition>_rep<N> (rep or replicate, with or
+    without _ . -), else {}."""
+    found = [REPLICATE_NAME.fullmatch(name) for name in names]
+    return {name: (m['condition'], int(m['number'])) for name, m in zip(names, found)} if all(found) else {}
+
+
+MAP_SUFFIXES = ('.mcool', '.cool', '.hic')
+
+
+def download_map(name, url):
+    """The local copy of a contact map at a public URL, downloaded once into <hicagent home>/data/<dataset>/ under the
+    URL's file name (resumed when cut short); the URL is recorded with the sample, so an export can fetch it again."""
+    from urllib.parse import unquote, urlsplit
+    from hicrun import fetch
+    from hicrun.setup import home
+    fetch.public_url(url)
+    file = unquote(Path(urlsplit(url).path).name)
+    if not file.endswith(MAP_SUFFIXES):
+        raise ValueError(f'{url}: give a URL that ends in the .mcool, .cool or .hic file name')
+    target = home() / 'data' / name / file
+    if not target.is_file():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        print(f'hic register: downloading {url} to {target}', file=sys.stderr, flush=True)
+        fetch.download(url, target, label=file)
+    return target
 
 
 def _smart_prompt(prompt, default):
@@ -249,22 +299,36 @@ def _destination(name, registry):
     raise ValueError('configure a registry directory in hicrun config or HICRUN_REGISTRY')
 
 
-def register(name, files, assembly=None, conditions=None, replicates=None, *, registry=None, interactive=False, urls=None):
-    """Write a registry YAML and return its path. Conditions and replicates map file paths to labels."""
+def register(name, files, assembly=None, conditions=None, replicates=None, *, registry=None, interactive=False, urls=None,
+             replicate_kind=None):
+    """Write a registry YAML and return its path. Conditions and replicates map file paths to labels. replicate_kind
+    says what the numbered replicates are: 'biological' (each its own biological unit), 'technical' (the replicates of
+    a condition share one unit, the condition), or None (not said: a comparison then says the units are unknown)."""
+    if replicate_kind not in (None, 'biological', 'technical'):
+        raise ValueError("replicates are 'biological' or 'technical'")
     if not re.fullmatch(r'[\w][\w.-]*', name):
         raise ValueError('dataset name must start with a letter, digit or underscore and use only these plus dots and hyphens')
-    paths = [Path(path).expanduser().resolve(strict=True) for path in files]
+    urls = dict(urls or {})
+    files = list(files)
+    for i, item in enumerate(files):
+        if str(item).startswith(('http://', 'https://')):
+            files[i] = str(download_map(name, item))
+            urls.setdefault(files[i], item)
+    given = [Path(path).expanduser().absolute() for path in files]
+    paths = [path.resolve(strict=True) for path in given]
     if not paths or len(set(paths)) != len(paths) or any(not path.is_file() for path in paths):
         raise ValueError('supply one or more distinct contact-map files')
+    names = sample_names(given)
     target = _destination(name, registry)
     if target.exists() or registry is None and name in data.datasets():
         raise ValueError(f'dataset {name!r} is already registered')
-    conditions = _labels(paths, conditions, 'condition', str)
-    replicates = _labels(paths, replicates, 'replicate', int)
+    conditions = _labels(paths, conditions, 'condition', str, names)
+    replicates = _labels(paths, replicates, 'replicate', int, names)
     if any(number < 1 for number in replicates.values()):
         raise ValueError('replicate numbers must be positive')
     from hicrun.fetch import public_url
-    urls = _labels(paths, urls, 'url', public_url)
+    urls = _labels(paths, urls, 'url', public_url, names)
+    named = {} if conditions else conditions_from_names(names)
     inspected = []
     for path in paths:      # reading a map and its checksum takes minutes on a large file: say what is being read
         started = time.time()
@@ -287,25 +351,39 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
             guess = next(iter(present), 'unknown')
             assembly = _smart_prompt('Assembly', guess) if interactive else guess
             messages.append(f'assembly {assembly!r} was not established from every map')
+    if names != [path.stem for path in given]:
+        messages.append('sample names from the folders that tell the files apart: ' + ', '.join(names))
+    if named:
+        messages.append('conditions and replicates read from the sample names: ' + '; '.join(
+            f'{s} {c} {n}' for s, (c, n) in named.items()) + ' (--condition and --replicate set them instead)')
     samples = {}
-    for path, (kind, facts, _) in zip(paths, inspected):
-        name_in_study = path.stem
-        if name_in_study in samples:
-            raise ValueError(f'sample names from file stems must be unique ({name_in_study!r})')
-        condition = conditions.get(path)
+    for path, name_in_study, (kind, facts, _) in zip(paths, names, inspected):
+        condition = conditions.get(path) or named.get(name_in_study, (None,))[0]
         if not condition:
-            condition = _smart_prompt(f'Condition for {path.name}', name_in_study) if interactive else name_in_study
-            messages.append(f'{path.name}: condition {condition!r}')
+            condition = _smart_prompt(f'Condition for {name_in_study}', name_in_study) if interactive else name_in_study
+            messages.append(f'{name_in_study}: condition {condition!r}')
         replicate = replicates.get(path)
+        if replicate is None and name_in_study in named:
+            replicate = named[name_in_study][1]
         if replicate is None:
-            value = _smart_prompt(f'Replicate for {path.name}', '') if interactive else ''
+            value = _smart_prompt(f'Replicate for {name_in_study}', '') if interactive else ''
             replicate = int(value) if value else None
             if replicate is not None and replicate < 1:
                 raise ValueError('replicate numbers must be positive')
-            messages.append(f'{path.name}: replicate {replicate if replicate is not None else "unassigned"}')
+            messages.append(f'{name_in_study}: replicate {replicate if replicate is not None else "unassigned"}')
         if path in urls:
             facts['url'] = urls[path]
         samples[name_in_study] = {'condition': condition, 'replicate': replicate, 'files': {kind: facts}}
+        if replicate is not None and replicate_kind:
+            # what the replicates are is the user's fact: biological ones are each a unit, technical ones share one
+            samples[name_in_study]['biological_unit'] = name_in_study if replicate_kind == 'biological' else condition
+    numbered = [s for s, r in samples.items() if r['replicate'] is not None]
+    if numbered and replicate_kind:
+        messages.append(f'the numbered replicates are registered as {replicate_kind} (biological_unit: '
+                        + ('each its own unit' if replicate_kind == 'biological' else "one unit a condition") + ')')
+    elif numbered:
+        messages.append('the replicates are not said to be biological or technical, so a comparison counts each library '
+                        'as a unit and says the units are unknown; --replicates biological (or technical) says it')
     record = {'schema_version': 1, 'assembly': assembly, 'coordinate_system': '0-based half-open', 'samples': samples}
     if _build_name(assembly) in ASSEMBLIES:
         record['species'] = ASSEMBLIES[_build_name(assembly)][0]
@@ -365,7 +443,7 @@ def _assignments(values, separator=str.rpartition):
 
 def command(args):
     if args.check:
-        if args.files or args.assembly or args.condition or args.replicate or args.url:
+        if args.files or args.assembly or args.condition or args.replicate or args.url or args.replicates:
             raise ValueError('--check takes only the name of an existing dataset')
         print(f'OK {check(data.dataset(args.name))}')
     else:
@@ -375,4 +453,4 @@ def command(args):
             urls = _assignments(args.url, str.partition)
         print(register(args.name, args.files, args.assembly, _assignments(args.condition),
                        _assignments(args.replicate), interactive=sys.stdin.isatty(),
-                       urls=urls))
+                       urls=urls, replicate_kind=args.replicates))

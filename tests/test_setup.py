@@ -31,6 +31,7 @@ def home(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(config, 'user_config', lambda: h / '.hicagent' / 'config.yaml')
     monkeypatch.setattr(config, 'work', REAL_WORK)
+    monkeypatch.chdir(tmp_path)        # the work folder is ./hic where a command runs (the config writes none)
     config.config.cache_clear()
     catalog.images.cache_clear()       # an earlier test in this process read another asset set's images.yaml
     yield h
@@ -52,8 +53,9 @@ def test_the_user_config_is_read_when_hicrun_config_is_not_set(home, tmp_path, m
     path, written = defaults.write(given={'images': str(tmp_path / 'sif')})
     assert written and path == home / '.hicagent' / 'config.yaml'
     assert config.config_file() == str(path)
-    assert config.images() == tmp_path / 'sif' and config.work() == home / '.hicagent' / 'work'
-    assert (home / '.hicagent' / 'registry').is_dir() and (home / '.hicagent' / 'work').is_dir()
+    # no work folder is written: each project keeps its results in ./hic where the command runs
+    assert config.images() == tmp_path / 'sif' and config.work() == tmp_path / 'hic'
+    assert (home / '.hicagent' / 'registry').is_dir() and not (home / '.hicagent' / 'work').exists()
     other = tmp_path / 'other.yaml'
     other.write_text('images: /elsewhere\n')
     monkeypatch.setenv('HICRUN_CONFIG', str(other))
@@ -300,7 +302,7 @@ def test_ask_runs_claude_and_writes_the_session(home, tmp_path):
     _logged_in_claude(home)
     lines = []
     record = ask.ask('Do the compartments differ?', out=lines.append)
-    work = home / '.hicagent' / 'work'
+    work = tmp_path / 'hic'
     folder = work / 'sessions' / record['id']
     saved = json.loads((folder / 'session.json').read_text())
     assert saved == record and saved['status'] == 'done' and saved['agent'] == 'claude' and saved['model'] == 'fake-model'
@@ -323,7 +325,7 @@ def test_ask_refuses_without_an_engine_and_codex_full_access_unless_asked(home, 
     defaults.write()
     fake_command(home, 'codex', CODEX_FAKE.replace('{', '{{').replace('}', '}}'))
     monkeypatch.setenv('OPENAI_API_KEY', 'x')
-    sessions = home / '.hicagent' / 'work' / 'sessions'
+    sessions = home.parent / 'hic' / 'sessions'
     monkeypatch.setattr(ask, 'engine_name', lambda: '')
     with pytest.raises(SystemExit, match='no container engine.*install-unprivileged.sh'):
         ask.ask('Q?', out=lambda line: None)
@@ -341,7 +343,7 @@ def test_ask_runs_codex_with_full_access_under_apptainer(home, monkeypatch):
     monkeypatch.setenv('OPENAI_API_KEY', 'x')
     monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
     record = ask.ask('Q?', full_access=True, out=lambda line: None)
-    folder = home / '.hicagent' / 'work' / 'sessions' / record['id']
+    folder = home.parent / 'hic' / 'sessions' / record['id']
     argv = json.loads((folder / 'argv.json').read_text())
     assert record['status'] == 'done' and (folder / 'answer.md').read_text() == 'codex says yes\n'
     assert argv[argv.index('--sandbox') + 1] == 'danger-full-access' and 'apptainer cannot start' in record['access']

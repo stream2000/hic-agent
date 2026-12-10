@@ -80,7 +80,7 @@ figure{margin:0;border:1px solid var(--line);border-radius:8px;padding:9px;backg
 figure img{width:100%;height:auto}
 figure.seen{margin:12px 0}figure.seen figcaption{font-size:.92em;margin-top:6px}
 figcaption{padding-top:5px;font-size:.85rem;color:var(--muted);overflow-wrap:anywhere}
-.gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:12px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:12px;align-items:start}
 img{max-width:100%}
 .prose h1{font-size:1.35rem}
 .prose h2{font-size:1.15rem;margin-top:1.1rem}
@@ -199,15 +199,20 @@ def _resolution_list(value):
 
 def _problem_list(calls):
     """The problems of the calls once each, with the calls that raised them (the same problem of two calls is one
-    entry), and a failed call by its status."""
-    entries = []
+    entry), and a failed call by its status. Entries that read the same are one line, with "× n"."""
+    lines = {}
     for title, numbers in blocks.merged_problems(calls):
-        links = ', '.join(f'<a href="call-{number}.html">{number}</a>' for number in numbers)
-        entries.append(f'<li>{escape(title)} · {escape(blocks.calls_text(numbers).split(" ", 1)[0])} {links}</li>')
+        lines.setdefault(escape(title), []).append(numbers)
     for call in calls:
         if call['status'] == 'failed':
-            entries.append(f'<li><a href="call-{call["number"]}.html">{escape(call["name"])}</a>'
-                           f' · {escape(call["result"] or call["status"])}</li>')
+            text = f'{escape(call["name"])} · {escape(call["result"] or call["status"])}'
+            lines.setdefault(text, []).append([call['number']])
+    entries = []
+    for text, groups in lines.items():
+        numbers = sorted({n for group in groups for n in group})
+        links = ', '.join(f'<a href="call-{number}.html">{number}</a>' for number in numbers)
+        times = f' × {len(groups)}' if len(groups) > 1 else ''
+        entries.append(f'<li>{text}{times} · {escape(blocks.calls_text(numbers).split(" ", 1)[0])} {links}</li>')
     return '<ul>' + ''.join(entries) + '</ul>' if entries else ''
 
 
@@ -565,6 +570,9 @@ class Pages:
         destination = self.target / name
         if not destination.exists():
             shutil.copytree(session['directory'] / 'report', destination)
+            for path in destination.rglob('*'):     # a shared snapshot: its text files go through the transform too
+                if path.is_file() and path.suffix.lower() in TABLES | SCRIPTS | {'.md', '.txt', '.json', '.html'}:
+                    path.write_text(self.transform(read_text(path)), encoding='utf-8')
         return f'{name}/report.html'
 
     def call(self, call, parent, conclusion=''):
@@ -640,7 +648,7 @@ class Pages:
         self.page(f'call-{call["number"]}.html', title, ''.join(out))
 
     def catalog(self, groups):
-        out = ['<h1>Catalog</h1>', '<p>Browse verified questions and measures by analysis topic.</p>']
+        out = ['<h1>Catalog</h1>', '<p>Browse the analyses by area.</p>']
         if not groups:
             out.append('<p class="meta">No assets found. Set <code>HICRUN_ASSETS</code> to an asset checkout.</p>')
         written = set()
@@ -649,16 +657,15 @@ class Pages:
             for name, kind, title in entries:
                 href = asset_page(name)
                 out.append(f'<li><a href="{href}">{escape(title or name)}</a> '
-                           f'<span class="meta">· {escape(kind)} · <code>{escape(name)}</code></span></li>')
+                           f'<span class="meta">· {escape(KIND_LABELS.get(kind, kind))} · <code>{escape(name)}</code></span></li>')
                 if name not in written:
                     written.add(name)
                     brief = escape(describe(name))
-                    detail = escape(describe(name, detail=True))
+                    detail = describe(name, detail=True)
                     self.page(href, title or name,
                               '<p class="crumb"><a href="catalog.html">← Catalog</a></p>'
                               f'<h1>{escape(title or name)}</h1><p class="meta"><code>{escape(name)}</code></p>'
-                              f'<pre class="definition">{brief}</pre><details class="panel">'
-                              f'<summary>Full definition</summary><pre class="definition">{detail}</pre></details>')
+                              f'<pre class="definition">{brief}</pre>' + _definition_folds(detail))
             out.append('</ul></section>')
         self.page('catalog.html', 'Catalog', ''.join(out), 'catalog.html')
 
@@ -678,6 +685,34 @@ class Pages:
         if not records:
             out.append('<p class="meta">No datasets are registered.</p>')
         self.page('datasets.html', 'Datasets', ''.join(out), 'datasets.html')
+
+
+KIND_LABELS = {'measure': 'analysis', 'query': 'composite analysis'}
+
+
+def _definition_folds(text):
+    """The full definition, unchanged, folded by its own headings (a line at the margin after a blank line, with a
+    short label before its colon, starts one); the decisions are open."""
+    def heading(line):
+        return line.split('(', 1)[0].split(':', 1)[0].strip()
+
+    parts, current = [], []
+    for line in text.split('\n'):
+        if (current and line[:1].strip() and not current[-1].strip() and ':' in line
+                and len(heading(line)) <= 40):
+            parts.append(current)
+            current = []
+        current.append(line)
+    if current:
+        parts.append(current)
+    out = []
+    for i, lines in enumerate(parts):
+        head = heading(lines[0]) if i else 'Overview'
+        body = '\n'.join(lines).rstrip('\n')
+        opened = ' open' if head.startswith('Decisions') else ''
+        out.append(f'<details class="panel"{opened}><summary>{escape(head)}</summary>'
+                   f'<pre class="definition">{escape(body)}</pre></details>')
+    return ''.join(out)
 
 
 def asset_page(name):

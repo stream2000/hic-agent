@@ -29,8 +29,12 @@ The hic calls in between are the session's. `hic session` alone says which sessi
 ## The user's data
 
 - `hic datasets` lists the registered datasets; `hic samples <dataset>` their samples, conditions and files.
-- Files the user names that are not registered (`.mcool`, `.cool`, `.hic`): register them first,
-  `hic register <name> <file> ... --condition <file>=<label> ...` (`hic register --help`), then use `<name>`.
+- Files the user names that are not registered (`.mcool`, `.cool`, `.hic`, on this machine or at public URLs):
+  register them yourself first, `hic register <name> <file or URL> ...` (`hic register --help`), then use `<name>`.
+  Give the files where they are (never copy them): files that share a name are named by their sample folders, and
+  names that read `<condition>_rep<N>` give the condition and the replicate. Check what it prints against what the
+  user said; `--condition <sample>=<label>` and `--replicate <sample>=<N>` set them otherwise. Add
+  `--replicates biological` (or `technical`) only when the user or the data's record says which they are.
 - Results, the run log (`RUNLOG.md`) and the problems page (`PROBLEMS.md`) go to the work folder `hic doctor` names.
   Report numbers from the call pages, with the problems that touch them. Read each page whole (the call prints its
   RESULT.md when it ends): not through head, tail or grep, as its problems, choices and readings are spread over it.
@@ -38,8 +42,9 @@ The hic calls in between are the session's. `hic session` alone says which sessi
 ## Long calls
 
 A call that runs jobs can take many minutes (a query's first run on large maps: 10 to 30). When your shell call has
-a time limit, start the call in the background with your shell tool's own background mode (Claude Code:
-run_in_background; not a trailing `&`, which Claude Code stops to ask about) and then run `hic wait`, with
+a time limit, start the call in the background with your shell tool's own background mode and its longest timeout
+(Claude Code: run_in_background with timeout 7200000; not a trailing `&`, which Claude Code stops to ask about), so the
+call is not stopped at the default limit, and then run `hic wait`, with
 your shell tool's longest timeout (Claude Code: 600000 ms): it prints a line a minute (the step, the time, the jobs
 done) and, when the call ends, its run log line and the RESULT.md to read whole. If it says the call is still running,
 run `hic wait` again. Do not poll job folders or loop on `sleep`. Coming back later: `hic history` lists the sessions
@@ -67,8 +72,8 @@ hic samples <dataset> [--depth]         # conditions, units, cohorts, pairs, res
 hic query <name> <dataset> reference='<cond>' condition='<cond>' [key=value ...]
 hic measure <name> <dataset> --samples a,b [key=value ...]
 hic compare <table.tsv> <dataset> --value <col> --reference '<cond>' [--units registry|pooled|samples|<field>]
-hic register <name> <file> ... [--condition <file>=<label>] [--url <file>=<url>]   # the user's own maps as a dataset
-hic wait [<call id>|<number>] [--max 9m]   # a call running in the background: a line a minute, then its RESULT.md
+hic register <name> <file|URL> ... [--condition <sample>=<label>] [--replicate <sample>=<N>]   # the user's own maps as a dataset
+hic wait [<call id>|<number> ...] [--max 9m]   # calls running in the background: a line a minute, then its RESULT.md
 hic history                             # the sessions and calls of this work folder, in local time
 hic session start "<question>" | ask "<follow-up>" | answer [--file F]   # in your own chat: record the question, the calls and your answer as a session
 hic ledger [kind] [--json]              # everything computed in this work folder (JSON lines when piped)
@@ -78,7 +83,7 @@ hic doctor                              # what is ready; anything missing with t
 hic clean [--dry-run]                   # free disk: only what hic fetched and can fetch again
 ```
 
-- Files the user names that are not registered (`.mcool`, `.cool`, `.hic`, one sample each): `hic register` makes them one dataset (assembly read from the files; `--url` records where a file can be downloaded, so an export can fetch it), then use its name.
+- Files the user names that are not registered (`.mcool`, `.cool`, `.hic`, one sample each, on this machine or at a public URL): `hic register` makes them one dataset (assembly read from the files; a URL is downloaded once and recorded, as `--url` records where a local file can be downloaded, so an export can fetch it), then use its name. Give the files where they are: files that share a name (one folder a sample) are named by those folders, names that read `<condition>_rep<N>` give the condition and the replicate; `--replicates biological` (or `technical`), given only when the user or the data's record says which, registers what the replicates are, so a comparison counts its units from it. It prints what it read.
 - Coming back later: a bare `hic` names the last session, `hic history` lists them, `hic ui` shows every call and result in a browser, and `hic export <session> <folder>` writes a bundle that reruns the run's jobs from the ledger without an agent and checks the outputs. `hic methods` is a draft: check it against the result pages.
 
 - `hic query` accepts only parameters listed on its page (`label=`, `units=`, `cores_per_job=` belong to `hic measure`; `depth_draws=` only where the query lists it).

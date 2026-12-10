@@ -1,5 +1,5 @@
 ---
-title: Evaluation
+title: Evaluation and citation
 status: current
 source: "the evaluation the maintainers run; its questions, rubrics and run trajectories are in the public benchmark archive"
 ---
@@ -29,3 +29,13 @@ verdicts and the trajectory of every scored run (session transcript, call log an
 and run archive: <https://hicagent.japaneast.cloudapp.azure.com/benchmark/>. Question and scoring files carry a canary
 string so that they can be excluded from model training data. The command-line tool and the library never read them,
 and nothing in the library is written for one question.
+
+## Citation
+
+*HiCAgent: a Hi-C analysis library with deterministic decision trees for AI agents* (manuscript in preparation).
+Until it is out, please cite this repository; the [paper page](https://hicagent.japaneast.cloudapp.azure.com/paper/)
+has the current citation.
+
+## Changes
+
+What changed in each release, and which changes can change a result: [Changelog](../CHANGELOG.md).

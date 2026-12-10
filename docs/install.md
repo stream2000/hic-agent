@@ -1,76 +1,113 @@
 ---
 title: Install
 status: current
-source: "install.sh; README.md (before it was shortened)"
+source: "install.sh; src/hicrun/setup/doctor.py; src/hicrun/config.py; a fresh install on a Linux server"
 ---
 
 # Install
-
-The short version is in the README (Quick start). This page has the details.
 
 ```sh
 curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
 ```
 
-No root; everything goes into your home: the code and the library in `~/.hicagent/`, the settings in
-`~/.hicagent/config.yaml` (`CONFIG.md`) and one command, `~/.local/bin/hic`. It takes a few seconds (a
-minute when it has to make a Python with PyYAML), links the HiCAgent skill into the coding agents it finds (Claude
-Code, Codex, Gemini CLI, Antigravity) and ends with `hic doctor`. Run it again to upgrade. The script is short: read
-it before you run it. Options go after `bash -s --` (`--help` lists them):
+No root is needed; everything goes into your home: the code and the library in `~/.hicagent/`, the settings in
+`~/.hicagent/config.yaml` and one command, `~/.local/bin/hic`. Results are not kept there: each project keeps its own
+in `./hic`, in the folder where you run `hic` or your agent. The installer takes a few seconds, links the HiCAgent
+skill into the coding agents it finds (Claude Code, Codex, Gemini CLI, Antigravity) and ends with `hic doctor`. The
+script is short: read it before you run it. Options go after
+`bash -s --` (`--help` lists them):
 
 ```sh
 curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash -s -- --edition full --yes
 ```
 
+Run the same line again to upgrade.
+
 ## Requirements
 
-An ordinary user account and a container engine: Apptainer, Docker or Podman. On Linux, Apptainer and Docker have run
-every analysis end to end; Podman has not yet. On macOS, HiCAgent has been run on an Apple-silicon Mac with Colima (a release binary, no administrator rights needed)
-started with `colima start --vm-type vz --vz-rosetta`: the installer, `hic doctor` and `hic demo` ran there, the demo
-in about 4 minutes. Docker Desktop is the other usual route; we have not tried it. The images are linux/amd64, so on
-Apple silicon Rosetta makes them much faster. Unpacked inside the Docker VM the images take more room than their
-download size: the first TAD-boundary question pulls two more images (hmmlearn and TADCompare), and with `custardpy-
-slim` the three came to about 20 GB in the VM, so give it the disk. Windows is not tested.
+An ordinary user account and a container engine: Apptainer, Docker or Podman. Nothing else is installed on the host:
+the analysis software is in the container images, each downloaded the first time a job needs it.
 
-Docker's containerd image store (the default of Docker Desktop and of
-Docker Engine 29) needs no setting, and `hic doctor` reports a credential helper named in `~/.docker/config.json`
-(such as a leftover `"credsStore": "desktop"`) that is not on your PATH. With no engine, `hic doctor` prints the one
-command that installs Apptainer in your home. Nothing else is installed on the host: the analysis software is in the
-images, each downloaded the first time a job needs it.
+/// tab | Linux
+
+Apptainer and Docker have run every analysis end to end; Podman has not yet. With no engine, `hic doctor` prints the
+one command that installs Apptainer in your home.
+
+///
+
+/// tab | macOS
+
+Use an engine with a Linux virtual machine. HiCAgent has been run on an Apple-silicon Mac with
+[Colima](https://github.com/abiosoft/colima) (a release binary, no administrator rights needed), started with:
+
+```sh
+colima start --vm-type vz --vz-rosetta
+```
+
+The installer, `hic doctor` and `hic demo` ran there, the demo in about 4 minutes. Docker Desktop is the other usual
+route; it has not been tried. The images are built for x86_64, so on Apple silicon Rosetta makes them much faster
+than plain emulation.
+
+///
+
+/// tab | Windows
+
+Not tested.
+
+///
+
+/// warning | Disk inside a Docker virtual machine
+
+Unpacked inside the virtual machine the images take more room than their download size: the first TAD-boundary
+question pulls two more images, and with the light image the three came to about 20 GB in the VM. Give it the disk.
+
+///
 
 ## Light or full edition
 
-`--edition` chooses which images the analyses run in:
+`--edition` chooses which images the analyses run in. The analysis definitions are the same in both.
 
 | Edition | What runs | The demo downloads |
 |---|---|---|
 | `light` (default) | 71 of the 78 analyses, and the comparison step, run in `custardpy-slim-3.6.1` (1.4 GB), registered as giving the same outputs as `custardpy-3.6.1` (tables byte-identical, Cooler files equal in content, on the reference data). The others run in the image they name. | 3.7 GB |
-| `full` | Every analysis runs in the image it names: the configuration the evaluation ran (`custardpy-3.6.1` alone is 27.6 GB). | about 30 GB |
+| `full` | Every analysis runs in the image it names (`custardpy-3.6.1` alone is 27.6 GB). | about 30 GB |
 
-The edition is the setting `prefer_light_images` in the config; the analysis definitions are the same in both. The
-result page and `hic methods` say when a job ran in a substitute image, and `hic doctor` shows which edition is on.
-Switch later with `hic settings set prefer_light_images false --reason "..."` (or `true`). Rerunning the installer
-without `--edition` keeps your config as it is.
+The result page and `hic methods` say when a job ran in a substitute image. Switch later with
+`hic settings set prefer_light_images false --reason "..."` (or `true`).
 
-## The demo
+## What the installer prints
 
-`hic demo` downloads two Micro-C maps of mouse ES cells (chr1 and chr12, RAD21 degron untreated and after auxin;
-Hsieh et al. 2022, GEO GSE178982), registers them and runs one composite analysis: do A/B compartments change when
-cohesin is removed? The first time, it downloads the maps (0.4 GB), the light image (1.4 GB), UCSC's mm10 genome
-(0.9 GB, for the GC table that orients the compartment eigenvector) and the image that computes that table (1.0 GB),
-all from the project portal (the maps and the genome fall back to OSF and UCSC); it needs about 6 GB free in your
-home. Measured on a Linux server in a fresh home: 9.5 minutes the first time (3 of them downloading), about 20
-seconds after. `hic demo --plan` says what it still has to download. It prints the result page and a one-line answer.
+The end of a fresh install on a Linux server (Apptainer, three agents found, none logged in yet):
 
-When a command fails for a known reason (a download, the container engine, a refused call), it prints one line with
-the reason and what to do; `--debug` (or `HICRUN_DEBUG=1`) shows the whole traceback.
+```text
+==> Doctor
+HiCAgent doctor: hicrun 0.9.0 (4b25c7c) at ~/.hicagent/hic-agent (10 items ok)
+  warn  Images      ~/.hicagent/images: 0 of 7 present; the rest (25.9 GB) are pulled on first use; 487.7 GB free
+                    -> hic setup images --all   (optional: pull them all now)
+  warn  References  none at ~/.hicagent/references; made for an assembly when an analysis first needs it
+                    -> hic setup references hg38   (optional: prepare one now)
+  warn  claude      2.1.340 (Claude Code); not logged in; skill installed
+                    -> claude, then /login
+  warn  codex       codex-cli 0.172.0; not logged in; skill installed
+                    -> codex login
+  warn  agy         1.5.27; not logged in; skill installed
+                    -> agy, then sign in
+
+Ready: nothing blocks a run. Start with: hic register <name> <your maps>, or hic demo with no maps at hand
+```
+
+Each line that is not ready ends with the command that fixes it; a `warn` does not block a run. Run `hic doctor` at
+any time to see the same check; `hic doctor --disk` adds the disk used by the images, the references, the work folder
+and the engine's store.
 
 ## Uninstall
 
 ```sh
-bash ~/.hicagent/hic-agent/install.sh --uninstall   # lists what the installer recorded making, then removes only that; data, config and images stay
+bash ~/.hicagent/hic-agent/install.sh --uninstall   # removes only what the installer recorded making
 hic setup agents --remove                          # only the skill links in your agents
 ```
+
+Your data, config and images stay.
 
 ## From a clone
 
@@ -79,16 +116,10 @@ git clone --recurse-submodules https://hicagent.japaneast.cloudapp.azure.com/git
 cd hic-agent && bash install.sh --from .
 ```
 
-The `hic` command needs Python 3.10 or later with PyYAML (`bin/hic` uses `/usr/bin/python3`, or `HICRUN_PYTHON`).
-Without the installer's config file, `prefer_light_images` is off (the full edition). The images are listed with
-their digests in `assets/images.yaml`. In Docker, the [Dockerfile](../Dockerfile)'s header gives the build and run
-lines (jobs run as sibling containers); `.devcontainer/` opens a Codespace ready for `hic demo`.
+The clone is read-only; the library is the submodule at `assets/`. The GitHub repositories become public when the
+paper is published. The `hic` command needs Python 3.10 or later with PyYAML. Without the installer's config file,
+`prefer_light_images` is off (the full edition). The [Dockerfile](../Dockerfile)'s header gives the lines to build and
+run HiCAgent in Docker, and `.devcontainer/` opens a Codespace ready for `hic demo`. The folders and every setting are in [Configuration](../CONFIG.md); the development setup is in
+[Contributing](../CONTRIBUTING.md).
 
-For development, create the Conda environment (`conda env create -f environment.yml`) and run the tests:
-
-```sh
-scripts/test/tier.sh core          # tests/: the command-line tool, synthetic data only; blocks every commit
-```
-
-The library's own tests run in their images from the library repository: `scripts/test/integration.sh <images> <this
-checkout>` (with `--references` before a release). See [TESTING.md](TESTING.md).
+**Next:** [Quick start](quickstart.md): register your maps and ask your agent, or run the demo.

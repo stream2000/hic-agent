@@ -1,0 +1,51 @@
+/* HiCAgent docs: the project site's green, and the few layouts the pages use. No fonts or scripts from elsewhere. */
+:root {
+  --md-text-font: system-ui;
+  --md-code-font: ui-monospace;
+}
+/* The project site's font stacks (font: false loads none from elsewhere) */
+body, input, aside { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Liberation Sans", Arial, sans-serif; }
+.md-typeset code, .md-typeset kbd, .md-typeset pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+:root, [data-md-color-scheme="default"] {
+  --md-primary-fg-color: #0b6e65;
+  --md-primary-fg-color--light: #2b8a80;
+  --md-primary-fg-color--dark: #08534c;
+  --md-accent-fg-color: #0b6e65;
+  --md-typeset-a-color: #0b6e65;
+  --hic-line: #d2d4d0;
+  --hic-note: #454c55;
+}
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #12403b;
+  --md-primary-fg-color--light: #1d5a53;
+  --md-primary-fg-color--dark: #0c2e2a;
+  --md-accent-fg-color: #55cfc0;
+  --md-typeset-a-color: #55cfc0;
+  --hic-line: #3a4047;
+  --hic-note: #c3c8ce;
+}
+
+/* Overview: the flow diagram, drawn in the text colour so it reads in both themes */
+.md-typeset figure.flow { margin: 1.5em auto; max-width: 400px; }
+.md-typeset figure.flow svg { width: 100%; height: auto; color: var(--md-typeset-color); font-family: inherit; }
+.md-typeset figure.flow figcaption { max-width: none; font-size: .72rem; color: var(--hic-note); text-align: left; }
+
+/* A result page shown block by block, with how to read each block beside it */
+.md-typeset .annotated { margin: 1.2em 0; border-top: 1px solid var(--hic-line); }
+.md-typeset .anno-row {
+  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.2rem;
+  padding: .4rem 0; border-bottom: 1px solid var(--hic-line);
+}
+.md-typeset .anno-row .anno-code > div, .md-typeset .anno-row pre { margin: .3em 0; }
+.md-typeset .anno-row .anno-note { font-size: .72rem; color: var(--hic-note); align-self: center; }
+.md-typeset .anno-row .anno-note p { margin: .4em 0; }
+@media screen and (max-width: 44.9375em) {
+  .md-typeset .anno-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Printed output wraps instead of scrolling: it is read as text (commands, in sh blocks, keep one line each) */
+.md-typeset .language-text pre > code,
+.md-typeset .language-console pre > code,
+.md-typeset .annotated pre > code,
+.md-typeset .grid.cards pre > code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-typeset .grid.cards pre { font-size: .9em; }

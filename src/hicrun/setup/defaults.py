@@ -5,7 +5,9 @@ HICRUN_CONFIG is not set (config.config_file). Every folder is under ~/.hicagent
   images      ~/.hicagent/images       compute images, pulled there on first use
   references  ~/.hicagent/references   per-assembly tables, made there on first use
   registry    ~/.hicagent/registry     dataset registrations (hic register, hic demo)
-  work        ~/.hicagent/work         results, the run log, sessions of hic ask (hic ui reads it)
+  work        not written: ./hic under the folder a command runs in, so a project's results, run log and
+              sessions sit in that project (hic ui and hic history there read them); --set work=<folder> for one
+              folder whatever the current one
   prefer_light_images  true            jobs run in a lighter image registered as giving the same outputs
                                        (custardpy-slim-3.6.1, 1.4 GB, for custardpy-3.6.1, 27.6 GB); false runs the
                                        images the measures name, the configuration the evaluations ran
@@ -33,7 +35,7 @@ LIGHT = ('# true: a job runs in a lighter image registered as giving the same ou
 def default_values(root=None):
     root = Path(root or home())
     return {'assets': str(repo() / 'assets'), 'images': str(root / 'images'), 'references': str(root / 'references'),
-            'registry': str(root / 'registry'), 'work': str(root / 'work'), 'prefer_light_images': 'true'}
+            'registry': str(root / 'registry'), 'prefer_light_images': 'true'}
 
 
 def text(values):
@@ -47,8 +49,8 @@ def text(values):
 
 
 def write(path=None, force=False, given=None):
-    """Write the config file unless it exists (or force). Returns (path, written). Makes the registry and work
-    folders, so `hic datasets` and a first call find them."""
+    """Write the config file unless it exists (or force). Returns (path, written). Makes the registry folder (and a
+    work folder given), so `hic datasets` and a first call find them."""
     path = Path(path or config.user_config())
     values = {**default_values(path.parent), **(given or {})}
     written = force or not path.is_file()
@@ -68,7 +70,8 @@ def write(path=None, force=False, given=None):
         path.write_text(text(values))
         config.config.cache_clear()
         for key in ('registry', 'work'):
-            Path(values[key]).mkdir(parents=True, exist_ok=True)
+            if values.get(key):
+                Path(values[key]).mkdir(parents=True, exist_ok=True)
     return path, written
 
 

@@ -1,10 +1,10 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob 7cc67289aa0a)"
+source: "README.md (git blob ff854affb54f)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob 7cc67289aa0a，2026-12-09 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob ff854affb54f，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
@@ -78,21 +78,22 @@ hic clean --dry-run                    # hic 能腾出多少磁盘（只算它�
 
 ## 文档
 
-- [安装](install.zh.md)、[配置](CONFIG.zh.md) 和数据集登记（`data/registry/FIELDS.md`）
-- [agent 怎么用 hic](USAGE.zh.md) 和[它打印内容的设计](interaction-design.zh.md)
-- [改库](assets.zh.md)、[HiCAgent 怎么评测](../evaluation.md) 和[测试](TESTING.zh.md)
-- 改了什么（`CHANGELOG.md`）
-- 分析本身和怎么写一个，在库仓库里：`assets/`（`AUTHORING.md`、`MEASURE-DESIGN.md`）
+文档站在 <https://hicagent.japaneast.cloudapp.azure.com/docs/>；同样的页面在 [docs/](../index.md)（英文；带中文镜像的页面链到镜像）：
+
+- 入门：[概览](../index.md)、[安装](install.zh.md)、[快速开始](../quickstart.md)
+- 使用：[你自己的数据](../your-data.md)、[读结果页](../results.md)、[找分析](../analyses.md)、[当服务运行](serve.zh.md)、[回头再看和重放](../reproduce.md)、[默认值和库](../customize.md)
+- 参考：[命令](../commands.md)、[常见问题和排错](../faq.md)、[配置](CONFIG.zh.md)、数据集登记字段（`data/registry/FIELDS.md`）、改了什么（`CHANGELOG.md`）
+- 开发：[参与贡献](CONTRIBUTING.zh.md)、[测试](TESTING.zh.md)、[agent 看到的内容的设计](interaction-design.zh.md)、[agent 怎么用 hic](USAGE.zh.md)；库的 `AUTHORING.md` 和 `MEASURE-DESIGN.md` 在 `assets/` 里
 
 代码：`git clone --recurse-submodules https://hicagent.japaneast.cloudapp.azure.com/git/hic-agent.git`（只读；库是 `assets/` 这个子模块）。GitHub 上的两个仓库在论文发表时公开。
 
 ## 证据
 
-在 18 个取自已发表 Hi-C 研究、做 HiCAgent 时没用过的问题上，同一个模型带 HiCAgent 比只用编码 agent 平均高 8.7 分（0–100 分，95% 区间 3.4 到 14.8）。[论文页](https://hicagent.japaneast.cloudapp.azure.com/paper/)和 [benchmark](https://hicagent.japaneast.cloudapp.azure.com/benchmark/) 有题目、评分办法和每次打过分的运行；怎么重跑见 [docs/evaluation.md](../evaluation.md)。
+HiCAgent 用取自已发表 Hi-C 研究的问题评测，同一个编码 agent 和模型分别带它和不带它跑。[论文页](https://hicagent.japaneast.cloudapp.azure.com/paper/)给出结果，[benchmark](https://hicagent.japaneast.cloudapp.azure.com/benchmark/) 有题目、评分办法和每次打过分的运行；评测怎么跑见 [docs/evaluation.md](../evaluation.md)。
 
 ## 引用
 
-*HiCAgent: settling the data-dependent analysis choices that decide AI agents' conclusions in genomics*（稿件准备中）。发表之前请引用这个仓库；[项目主页](https://hicagent.japaneast.cloudapp.azure.com/paper/)有当前的引用格式。
+*HiCAgent: a Hi-C analysis library with deterministic decision trees for AI agents*（稿件准备中）。发表之前请引用这个仓库；[项目主页](https://hicagent.japaneast.cloudapp.azure.com/paper/)有当前的引用格式。
 
 ## 许可
 

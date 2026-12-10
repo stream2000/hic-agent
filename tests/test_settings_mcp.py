@@ -1,5 +1,5 @@
 """The settings a laboratory changes (hicrun.settings: hic settings, the Settings page of hic ui, hic doctor) and the
-read-only MCP server (hic mcp). Synthetic fixtures only: a settings database under tmp_path, the faked measure of
+read-only MCP tools (hicrun.mcp). Synthetic fixtures only: a settings database under tmp_path, the faked measure of
 test_given_sets, a faked export, and the MCP server spoken to through a subprocess."""
 import json
 import os
@@ -277,8 +277,10 @@ def test_the_server_takes_a_change_only_with_its_token_from_this_machine(tmp_pat
 
 def _mcp(messages, env):
     lines = ''.join(json.dumps(m) + '\n' for m in messages)
-    got = subprocess.run([sys.executable, '-m', 'hicrun', 'mcp'], input=lines, capture_output=True, text=True,
-                         env=env, timeout=120)
+    answer = ('import json, sys\nfrom hicrun import mcp\nfor line in sys.stdin:\n'
+              '    reply = mcp.handle(json.loads(line))\n    if reply:\n        print(json.dumps(reply))\n')
+    got = subprocess.run([sys.executable, '-c', answer], input=lines, capture_output=True, text=True, env=env,
+                         timeout=120)
     assert got.returncode == 0, got.stderr
     return {r['id']: r for r in map(json.loads, got.stdout.splitlines())}
 
@@ -351,13 +353,6 @@ def test_mcp_handshake_and_every_tool_through_a_subprocess(tmp_path):
     assert newer[1]['result']['protocolVersion'] == '2025-11-25'
 
 
-def test_mcp_print_config_names_both_agents():
-    from hicrun import mcp
-    text = mcp.config_text()
-    assert 'claude mcp add --scope user hicagent --' in text and 'codex mcp add hicagent --' in text
-    assert '[mcp_servers.hicagent]' in text and text.rstrip().endswith('HICRUN_WORK=/path).')
-
-
 def test_describe_code_prints_the_code_behind_an_analysis_numbered_and_in_parts():
     from hicrun import mcp
     text, error = mcp.call_tool('hic_describe', {'names': ['boundary_comparison'], 'code': True})
@@ -370,3 +365,17 @@ def test_describe_code_prints_the_code_behind_an_analysis_numbered_and_in_parts(
     assert not error and measure.startswith('recipes/')
     assert mcp.call_tool('hic_describe', {'names': ['a', 'b'], 'code': True})[1]              # one name only
     assert mcp.call_tool('hic_describe', {'names': ['no_such_analysis'], 'code': True})[1]
+
+
+def test_history_answers_from_a_request_thread_of_hic_serve(tmp_path, monkeypatch):
+    # hic serve answers each request in a thread: hic history's SIGPIPE handler is for the main thread only (12-10)
+    from hicrun import mcp
+    monkeypatch.setenv('HICRUN_WORK', str(tmp_path / 'work'))
+    config.config.cache_clear()
+    got = {}
+    worker = threading.Thread(target=lambda: got.update(answer=mcp.call_tool('hic_history', {})))
+    worker.start()
+    worker.join(60)
+    text, error = got['answer']
+    assert not error, text
+    config.config.cache_clear()

@@ -1,111 +1,138 @@
 ---
-title: Running HiCAgent as a service
+title: Running as a service
 status: current
-source: "src/hicrun/serve/; src/hicrun/mcp.py; src/hicrun/settings.py"
+source: "src/hicrun/serve/; src/hicrun/mcp.py; src/hicrun/settings.py; a session run through hic_run"
 ---
 
-# Running HiCAgent as a service
+# Run HiCAgent as a service
 
-`hic serve` runs one process on the machine that holds the data (and the images): a Submit page for people, an MCP
-endpoint for agents on other machines, and a queue of headless agents. It binds to 127.0.0.1 and has no accounts; from
-another machine, forward the port (`ssh -L 8765:127.0.0.1:8765 <server>`). If the port is taken it uses the next free
-one and prints the address it chose.
+`hic serve` runs one process on the machine that holds the data and the images: a Submit page for people, an MCP
+endpoint for agents on other machines, and a queue of headless agents. Use it when the maps live on a shared server.
+
+## Start it
+
+```console
+$ hic serve --port 18765
+HiCAgent server at http://127.0.0.1:18765/ (settings: /settings.html, submit: /submit, MCP: /mcp)
+To register the MCP endpoint (http://127.0.0.1:18765/mcp): hic serve --print-mcp-config --port 18765
+```
+
+Without `--port` it takes the `ui_port` setting, 8765.
+
+It binds to 127.0.0.1 and has no accounts. From another machine, forward the port first:
 
 ```sh
-hic serve                          # prints the address of the page and of the MCP endpoint
-hic serve --print-mcp-config       # how to register the endpoint in Claude Code and Codex (add --port if it moved)
+ssh -L 8765:127.0.0.1:8765 <server>
 ```
+
+If the port is taken it uses the next free one and says so. `hic serve --print-mcp-config` prints the lines that
+register the endpoint:
+
+```text
+Claude Code:
+  claude mcp add --transport http --scope user hicagent http://127.0.0.1:8765/mcp
+
+Codex (~/.codex/config.toml):
+  [mcp_servers.hicagent]
+  url = "http://127.0.0.1:8765/mcp"
+```
+
+If you forward to a different local port, set `serve_public_url` so the links in the replies match.
 
 ## Two ways to use it
 
-**Hand the question over.** Type it on the Submit page, or call `hic_submit` from an agent. A headless agent on the
-server (Claude Code or Codex, with the model you choose) answers it with HiCAgent. You get a session page and, when it
-ends, the answer with what it rests on: the choices made, the problems to handle, the open forks, the figures worth
-looking at. `hic_job` with `wait=50` waits for it; a long answer is read in parts with `from`.
+/// tab | Hand the question over
 
-**Run the analysis yourself.** Your own agent (for example Claude in an app on a laptop) finds an analysis with
-`hic_list` and `hic_describe`, runs it with `hic_run` and reads the result. The server runs the command as an agent
-with a shell would, so a long call is not ended by your agent's own shell timeout.
+Type the question on the Submit page, or call `hic_submit` from an agent with the question as the user asked it. A
+headless agent on the server (Claude Code or Codex, with the model you choose) answers it with HiCAgent. A first run
+on large maps can take an hour or more (a rerun reuses every finished job). Call `hic_job` with `wait=50` again until
+it ends, or come back to it later: the job goes on either way, and while it runs `hic_job` lists the calls made so
+far. Polling faster only fills the conversation.
+When it ends you get the answer with what it rests on: the choices made, the problems to handle, the open forks and
+the figures worth looking at. A long answer is read in parts (`hic_job id=<id> from=<n>`).
+
+Use this for a whole analysis: the headless agent has a shell on the server and its conversation is recorded.
+
+///
+
+/// tab | Run the analysis yourself
+
+Your own agent (for example Claude in a desktop app) finds an analysis with `hic_list` and `hic_describe`, runs it
+with `hic_run` and reads the result. `hic_run` runs `hic query`, `hic measure` and `hic compare` only, as an agent
+with a shell would, so a long call is not ended by your agent's own time limit.
 
 ```text
-hic_run  argv=["query", "boundary_comparison", "demo_rad21"]
-         -> Session 20261209-160201-9a73, run 1: finished   (the call's result page: problems, choices, readings)
-hic_run  session="20261209-160201-9a73"  argv=["measure", "insulation_profile", "demo_rad21"]
-hic_result  call="last"      the whole result page of the last call
-hic_problems                 every problem of the calls, once
+hic_run  argv=["measure", "decay_slope", "demo_rad21"]
+         question="Does the slope of P(s) change after cohesin loss?"
+-> Session 20261210-100710-1923, run 1: still running. Wait with hic_run(session="20261210-100710-1923", run=1, wait=50).
+
+hic_run  session="20261210-100710-1923"  run=1  wait=50
+-> Session 20261210-100710-1923, run 1: finished
+
+   # measure decay_slope: 1 problem
+   2 samples at 10 kb. Folder: ~/my-project/hic/decay_slope/69f2107252
+   ## Problems
+   1. Design (one unit a condition, 2 of 2 conditions: UT, IAA). …
+   ## Choices
+   chroms=all_nuclear (default, a decision); slope_ranges = auto: 100000-1000000, 1000000-10000000 (tail start 97735986 bp) in every one of 2 samples …
+   ## Result
+   | slope_1 (main: the combined slope over the first range (range_1), by default the loop scale (0.1-1 Mb)) | condition=UT -1.12 (cis_far_over_trans_1 570), condition=IAA -1.07 (cis_far_over_trans_1 390) |
+   …
+
+hic_run  session="20261210-100710-1923"  answer="The loop-scale slope of P(s) is -1.12 untreated and -1.07 …"
+-> Session 20261210-100710-1923: answer recorded (1 call(s)); its report is made
 ```
 
-`hic_run` runs `hic query`, `hic measure` and `hic compare` only. A call opens a session and returns its id; give the
-user's question, word for word, to name it (without one the command line is the name), and give the session with the next
-calls to keep them together. A call that is still running says so; ask again with `session`, `run` and `wait=50`.
-When your agent has answered the user, `hic_run` with `session` and `answer` records the answer: the session page then shows
-it beside the calls, with the report; a session whose answer is never recorded has its calls and no report.
+The first call opens a session and returns its id; give the user's question, word for word, to name it, and give the
+session with the next calls to keep them together. A call still running says so: ask again with `session`, `run`
+and `wait=50`. When your agent has answered, `hic_run` with `session` and `answer` records the answer beside the
+calls.
 
-What each way is for. A whole analysis (several calls, a figure, a report, a record of how the answer came) is done by
-handing the question over: the headless agent has a shell on the server, so it can look at anything it needs, and its
-conversation is recorded. With `hic_run` your agent runs single calls and gets back data and checks (readings, choices,
-problems): it cannot run its own code on the server, because the server runs what its operator registered and nothing
-more. To look further than a result page shows, take the results home (next section), or, if an exploration turns out to
-be useful, make it a measure or a query in the library ([changing the library](assets.md)).
+Use this to check one number or one reading; your agent cannot run its own code on the server.
 
-## Using it well
+///
 
-- **Register it.** `hic serve --print-mcp-config` prints the line for Claude Code and Codex. From another machine forward the
-  port first (`ssh -L 8765:127.0.0.1:8765 <server>`); if you forward to a different local port, set `serve_public_url` so the
-  links in the replies match.
-- **Ask the question as the user asked it.** `hic_submit`'s `question` (and `hic_run`'s) is recorded as the session's
-  question, so give it the question itself, not instructions about the tools. One question may ask for several analyses
-  (two in one question ran in under four minutes).
-- **Wait with `wait=50`.** A submitted question takes a few minutes to ten. Call `hic_job` with `wait=50` again until it
-  ends; polling faster only fills the conversation. If your client ends the call at a shorter time, use a smaller `wait`.
-- **Read a long answer in parts.** `hic_job` shows the first part of the answer and says where the rest starts
-  (`hic_job id=<id> from=<n>`).
-- **A follow-up is quick.** A call whose inputs, parameters and image were run before in the same work folder is reused, so a
-  second question on the same data starts from the finished results.
-- **Links are the server's.** A page or report link points at the server's address; read the results with the tools
-  (`hic_result`, `hic_job`), or download the run.
-- **Which way.** Hand the question over for a whole analysis; use `hic_run` to check one number or one reading. A call's
-  arguments are `query <name> <dataset> key=value ...`, as on the command line.
+A follow-up is quick either way: a job that already ran in the same work folder is reused.
 
-## Taking the results home
+## Take the results home
 
-- **Read a table.** `hic_result` with `page=files` lists what a call wrote (names, sizes, rows of a table); with `file=<name>`
-  it returns a page of one table or text file, the header with every page, `from_row` to go on. Only tables, text and
-  figures are read this way; a contact matrix stays on the server.
-- **Get the figures.** `hic_result` with `file=<a .png>` returns a figure a call wrote as an image; `hic_job` with `figure=N`
-  returns one of the figures of a finished job (its answer lists them).
-- **Download the run.** `hic_job` gives the link `/export-<session>.zip` (also on the session page): the bundle
-  `hic export <session> <folder> --zip` makes, with the result pages and tables, the scripts, the recorded inputs and the
-  replay recipe. The server builds it when asked.
+| To | Use |
+|---|---|
+| list what a call wrote | `hic_result` with `page=files` (names, sizes, rows of each table) |
+| read a table or a text file | `hic_result` with `file=<name>`: one page at a time, the header with every page, `from_row` to go on |
+| get a figure | `hic_result` with `file=<a .png>`, or `hic_job` with `figure=N` for a finished job |
+| download the whole run | the link `/export-<session>.zip` that `hic_job` and the session page give: the bundle `hic export --zip` makes |
 
-What your own agent does with these files on your side is not recorded by HiCAgent, like the thread between its calls.
+A contact matrix stays on the server.
+
+## What is recorded
+
+Every call that `hic_run` or a headless agent makes is a call of a session in the work folder and appears in `hic ui`
+and `hic export` like any other. A question handed over is reproducible as a whole: the headless agent's transcript
+is part of its session. When your own agent runs the calls, the thread between them stays in its own conversation,
+and the calls can be rerun one by one. A remote agent reads the result pages, the definition pages and code, the
+files a call wrote and the registrations; no other file on the server.
 
 ## The tools
 
 | Tool | What it does |
 |---|---|
-| `hic_list`, `hic_describe`, `hic_datasets`, `hic_samples`, `hic_methods` | Find and read analyses (their definitions, and with `code` the code behind them) and datasets (read-only; also `hic mcp` on a local machine). |
-| `hic_history`, `hic_result`, `hic_problems`, `hic_settings` | Read what the calls did: result pages, the tables and figures a call wrote, problems, the laboratory's settings (read-only). |
-| `hic_run` | Run `hic query`, `measure` or `compare` on the server, as a call of a chat session. |
-| `hic_profiles`, `hic_submit`, `hic_job`, `hic_jobs`, `hic_cancel` | Hand a question to a headless agent: its profiles and datasets, submit, state and answer (with the download link and its figures), latest jobs, cancel. |
-
-## What a remote agent can see, and what is recorded
-
-A remote agent sees what a result page shows (readings, choices, problems, where the answer is), the definition pages
-(`hic_describe` with `detail`, with their sources), the code behind an analysis (`hic_describe` with `code` and one
-name: a measure's recipe or a query's script, numbered, in parts when long), the tables, text and figures a call wrote
-(`hic_result` with `file`) and the datasets' registrations. It does not read other files on the server. That an agent needs the code to use an analysis is a sign that its definition page is
-incomplete and should be fixed.
-
-Every call that `hic_run` or a headless agent makes is a call of a session in the work folder, with its arguments, the
-asset version and its results, and appears in `hic ui` and `hic export` like any other. What is not recorded is the
-thread between the calls when your own agent runs the analysis: which calls to make, in what order, how to read them.
-That stays in its own conversation, so such an analysis can be rerun call by call, but is not reproducible as a whole.
-A question handed over is: the headless agent's transcript is part of its session.
+| `hic_list`, `hic_describe`, `hic_datasets`, `hic_samples`, `hic_methods` | find and read analyses and datasets (read-only) |
+| `hic_history`, `hic_result`, `hic_problems`, `hic_settings` | read what the calls did: result pages, the tables and figures a call wrote, problems, the laboratory's settings |
+| `hic_run` | run `hic query`, `measure` or `compare` on the server, as a call of a session |
+| `hic_profiles`, `hic_submit`, `hic_job`, `hic_jobs`, `hic_cancel` | hand a question to a headless agent: profiles and datasets, submit, state and answer, latest jobs, cancel |
 
 ## Settings
 
-`hic settings` (or the Settings page of `hic ui`): `serve_max_jobs` (questions run at the same time, default 2),
-`serve_asset_refs` (versions of the library the Submit page and `hic_submit` offer besides the running one; see
-[changing the library](assets.md)) and `serve_public_url` (the address put in the links the tools return, when you
-reach the server through a forward on another port).
+Set with `hic settings set <key> <value> --reason "..."` or on the Settings page:
+
+| Setting | What it sets |
+|---|---|
+| `serve_max_jobs` | questions run at the same time (default 2) |
+| `serve_asset_refs` | library versions the Submit page and `hic_submit` offer besides the running one ([Defaults and the library](customize.md#change-the-library)) |
+| `serve_public_url` | the address put in the links the tools return, when you reach the server through a forward on another port |
+
+`hic serve --bind <address> --auth user:password` opens it to a network with HTTP basic authentication; there is no
+account system, so prefer the SSH forward.
+
+**Next:** [Coming back and replaying](reproduce.md).

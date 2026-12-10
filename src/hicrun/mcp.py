@@ -1,23 +1,19 @@
-"""`hic mcp`: a Model Context Protocol server over stdio with the read-only commands of hic, for an agent that takes
-tools from MCP rather than from a shell. It runs nothing: no query, measure, compare, ask, and no setting change.
-
-  hic mcp                   serve on stdin/stdout (the agent starts it; see --print-config)
-  hic mcp --print-config    the lines that register it with Claude Code and with Codex
+"""The read-only MCP tools of hic, which the MCP endpoint of `hic serve` (hicrun.serve.mcp_http) gives beside its own
+(12-10: the stdio server `hic mcp` was removed; an agent on the same machine has the shell and the skill, a remote one
+the service). They run nothing: no query, measure, compare, ask, and no setting change.
 
 Each tool returns the text the command prints (`hic list`, `hic describe [--detail]`, `hic datasets`, `hic samples`,
 `hic history`, `hic problems`, `hic methods`, `hic settings`): the tool runs the command's own code in this process
 and returns what it wrote, so an agent reads the same page either way. `hic_result` returns a call's result file
 (RESULT.md, or the CARD.md or REPORT.md beside it) as the run log names it.
 
-The protocol is written here with the standard library (JSON-RPC 2.0, one message a line on stdin and stdout,
-`initialize`, `ping`, `tools/list`, `tools/call`), so hic needs no MCP package. Protocol versions: SUPPORTED; a client
+The protocol is written here with the standard library (JSON-RPC 2.0: `initialize`, `ping`, `tools/list`,
+`tools/call`; `handle` answers one message), so hic needs no MCP package. Protocol versions: SUPPORTED; a client
 that asks for another gets the newest of them. Work folder, asset set and settings are read as by every hic command
 (the config file, the environment the agent gives the server); the catalog and settings are read again at each call."""
 import contextlib
 import io
 import json
-import shlex
-import sys
 import threading
 from pathlib import Path
 
@@ -330,59 +326,3 @@ def _ok(mid, result):
 
 def _error(mid, code, text):
     return {'jsonrpc': '2.0', 'id': mid, 'error': {'code': code, 'message': text}}
-
-
-def serve(stdin=None, stdout=None):
-    """Read one JSON-RPC message a line from stdin, write each response as one line to stdout, until stdin ends.
-    Nothing else is written to stdout (a command's own output is captured into its tool result)."""
-    stdin = stdin or sys.stdin
-    stdout = stdout or sys.stdout
-    for line in stdin:
-        if not line.strip():
-            continue
-        try:
-            message = json.loads(line)
-        except ValueError:
-            reply = _error(None, -32700, 'parse error')
-        else:
-            reply = [r for r in map(handle, message) if r] if isinstance(message, list) else handle(message)
-        if reply:
-            stdout.write(json.dumps(reply, ensure_ascii=False) + '\n')
-            stdout.flush()
-    return 0
-
-
-def config_text():
-    """The lines that register this server with Claude Code and Codex, for the hic on PATH (else this checkout's)."""
-    import shutil
-    from hicrun.setup import repo
-    hic = shutil.which('hic') or str(repo() / 'bin' / 'hic')
-    command = shlex.join([hic, 'mcp'])
-    toml = json.dumps(hic)
-    return f"""Register the read-only HiCAgent MCP server (it runs nothing; analyses stay on the hic command line).
-
-Claude Code (this user, every project; --scope project writes .mcp.json in the current project instead):
-  claude mcp add --scope user {NAME} -- {command}
-
-Codex:
-  codex mcp add {NAME} -- {command}
-or in ~/.codex/config.toml:
-  [mcp_servers.{NAME}]
-  command = {toml}
-  args = ["mcp"]
-
-The server reads the work folder, asset set and settings as every hic command does (the config file, or HICRUN_*
-variables given to the server: claude mcp add ... -e HICRUN_WORK=/path, codex mcp add ... --env HICRUN_WORK=/path).
-"""
-
-
-def main(argv=None):
-    import argparse
-    p = argparse.ArgumentParser(prog='hic mcp', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--print-config', action='store_true', help='print the lines that register the server with Claude '
-                   'Code and Codex, and exit')
-    args = p.parse_args(argv)
-    if args.print_config:
-        print(config_text(), end='')
-        return 0
-    return serve()

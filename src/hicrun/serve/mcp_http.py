@@ -1,4 +1,4 @@
-"""The MCP endpoint of `hic serve` (POST /mcp, JSON in and out): the read-only tools of `hic mcp` and six more:
+"""The MCP endpoint of `hic serve` (POST /mcp, JSON in and out): the read-only tools of hicrun.mcp and six more:
 
   hic_run        run hic query, measure or compare on the server as an agent with a shell would (hicrun.serve.remote)
 
@@ -74,7 +74,9 @@ TOOLS = [
 INSTRUCTIONS = (
     'HiCAgent as a service. Two ways. (1) Hand the question over: hic_submit with the user\'s question as they asked it '
     '(only the question, no instructions about tools), then hic_job with wait=50, again and again until it ends: a '
-    'headless agent on the server answers, in a few minutes to ten. The answer comes with what it rests on, the figures '
+    'headless agent on the server answers. A first run on large maps can take an hour or more; the job goes on whether '
+    'you wait or not, so tell the user it is still running and call hic_job again later instead of answering without it. '
+    'The answer comes with what it rests on, the figures '
     '(hic_job figure=N returns one as an image) and a download link for the whole run; a long answer is read in parts '
     'with hic_job from=. One question may ask for several analyses. (2) Run single calls yourself: find an analysis with '
     'hic_list and hic_describe, run it with hic_run (argv such as ["query", "<name>", "<dataset>", "key=value"]; '

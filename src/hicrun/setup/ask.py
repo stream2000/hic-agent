@@ -138,8 +138,8 @@ then find the analysis: `hic list` → `hic describe <name>` → `hic describe <
 `hic query`, `hic measure` or `hic compare`. Read each call's page (its RESULT.md, which the call prints when it ends)
 whole too: do not cut it or a hic command's output with head, tail or grep, as its problems, choices and readings
 are spread over the whole page. A call that outlasts your shell call: start it with your shell tool's
-background mode (not a trailing `&`, which is refused here), then `hic wait` (a line a minute; run it again until the
-call ends).
+background mode and its longest timeout (not a trailing `&`, which is refused here), then `hic wait` (a line a minute;
+run it again until the call ends).
 hic writes its results and its run log to {work} (RUNLOG.md, PROBLEMS.md). Write any file of your own only in this
 folder ({folder}); never change the input files.{"" if own_code else NO_OWN_CODE}
 
@@ -348,9 +348,10 @@ def ask(question, agent='auto', data_items=(), model=None, full_access=False, ou
               'call_attribution': 'session_id', 'calls': [], 'command': argv, 'access': note,
               'usage': {}, 'cost_usd': None, 'exit_code': None}
     write_session(folder, record)
-    # Claude Code's shell calls stop at 2 minutes unless the agent asks for more: 10 minutes lets a call or a
-    # `hic wait` (9 minutes) run in the foreground, and a call that outlasts them may be given up to 2 hours
-    env = {'BASH_DEFAULT_TIMEOUT_MS': '600000', 'BASH_MAX_TIMEOUT_MS': '7200000', **os.environ,
+    # Claude Code stops a shell call at 2 minutes unless the agent asks for more, a call it put in the background too
+    # (12-10: an analysis started in the background without a timeout was stopped at the 10 minutes this default once
+    # was, and run again): 2 hours by default and at most; `hic wait` returns within its own --max (9 minutes)
+    env = {'BASH_DEFAULT_TIMEOUT_MS': '7200000', 'BASH_MAX_TIMEOUT_MS': '7200000', **os.environ,
            **((profile or {}).get('env') or {}), 'HICRUN_MODE': 'interactive',
            'HICRUN_WORK': str(work), runlog.SESSION_ENV: sid, 'HICRUN_PYTHON': sys.executable,
            'PATH': f'{repo() / "bin"}{os.pathsep}{os.environ.get("PATH", "")}'}

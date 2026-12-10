@@ -4,9 +4,10 @@ hicrun (`src/hicrun/config.py`) takes its settings from environment variables, t
 defaults. An environment variable wins over the file. The file is the first that exists of `HICRUN_CONFIG`,
 `~/.hicagent/config.yaml` and `/etc/hicrun/config.yaml` ([config.example.yaml](config.example.yaml) shows the keys).
 
-The installer writes `~/.hicagent/config.yaml` with `hic setup config`, and keeps it on a rerun. It names five
-folders under `~/.hicagent/`: `images`, `references`, `registry` (what `hic register` and `hic demo` write), `work`
-(results, the run log, the sessions of `hic ask`; what `hic ui` shows) and the asset set of the installed checkout.
+The installer writes `~/.hicagent/config.yaml` with `hic setup config`, and keeps it on a rerun. It names three
+folders under `~/.hicagent/`: `images`, `references`, `registry` (what `hic register` and `hic demo` write), and the
+asset set of the installed checkout. It writes no `work`: results, the run log and the sessions of `hic ask` (what
+`hic ui` shows) go to `./hic` in the folder a command runs in, so each project keeps its own.
 `hic setup config --set images=/data/sif` changes one key and keeps the rest; `--force` writes the file again.
 `hic doctor` prints the file in use and every folder.
 
@@ -17,7 +18,7 @@ folders under `~/.hicagent/`: `images`, `references`, `registry` (what `hic regi
 | images | HICRUN_IMAGES | The folder with the SIF files `images.yaml` names (Apptainer). Default `~/.hicagent/images`. An image a job needs is fetched there the first time from the source `images.yaml` registers (`hic setup images [names\|--all]` does it ahead); Docker and Podman pull a registry image into their own store, and an image the project builds is downloaded there as an archive and loaded. |
 | engine | HICRUN_ENGINE | The container engine: `apptainer`, `docker` or `podman`. Default: the first of them that works, in that order. |
 | registry | HICRUN_REGISTRY | A folder of dataset registrations (`<name>.yaml`), or several folders or files separated by `:` (a list in YAML). `hic register` writes to the first folder. How to write one by hand: [data/registry/FIELDS.md](data/registry/FIELDS.md). |
-| work | HICRUN_WORK | Where job folders, cards, reports, the run log, the ledger and the `hic ask` sessions go. Default `./hic` under the current folder (the installer's file sets `~/.hicagent/work`). |
+| work | HICRUN_WORK | Where job folders, cards, reports, the run log, the ledger and the `hic ask` sessions go. Default `./hic` under the current folder, so each project keeps its own results and history (the installer writes no `work`; a config file from an installer before 12-10 sets `~/.hicagent/work`, one folder for every project). |
 | cores | HICRUN_CORES | Cores this session may use; the jobs of a call, and of a replay, share them. Default: the cores this process may run on (its CPU affinity, as set by `taskset` or a batch scheduler), else the CPU count. |
 | gpu | HICRUN_GPU | A CUDA device (an index such as `0`, or a GPU UUID) for measures whose `cost` asks for one. Default: none. Read on each call. |
 | cache | (file only) | A read-only folder of finished heavy job folders (`<measure>/<label>-<key>/`, for example kept from earlier runs). A heavy job that misses in the work folder is copied in from it when its folder is there, then reused as usual. Default: none. |

@@ -1,16 +1,16 @@
 ---
 title: "运行时配置"
 status: current
-source: "CONFIG.md (git blob 475a908ce077)"
+source: "CONFIG.md (git blob 71315cdc7874)"
 ---
 
-> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob 475a908ce077，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob 71315cdc7874，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 运行时配置
 
 hicrun（`src/hicrun/config.py`）的设置先取自环境变量，再取自一个 YAML 文件，最后取默认值。环境变量优先于文件。文件取 `HICRUN_CONFIG`、`~/.hicagent/config.yaml`、`/etc/hicrun/config.yaml` 中第一个存在的（`config.example.yaml` 列出各个键）。
 
-安装器用 `hic setup config` 写 `~/.hicagent/config.yaml`，重跑安装器时保留它。它在 `~/.hicagent/` 下指定五处：`images`、`references`、`registry`（`hic register` 和 `hic demo` 写到这里）、`work`（结果、运行日志、`hic ask` 的会话；`hic ui` 显示的就是它），以及所装检出里的资产集。`hic setup config --set images=/data/sif` 只改一个键、其余保留；`--force` 重写整个文件。`hic doctor` 印出正在用的文件和每个文件夹。
+安装器用 `hic setup config` 写 `~/.hicagent/config.yaml`，重跑安装器时保留它。它在 `~/.hicagent/` 下指定三处：`images`、`references`、`registry`（`hic register` 和 `hic demo` 写到这里），以及所装检出里的资产集。它不写 `work`：结果、运行日志和 `hic ask` 的会话（`hic ui` 显示的就是它）放在命令所在文件夹的 `./hic`，每个项目各有一份。`hic setup config --set images=/data/sif` 只改一个键、其余保留；`--force` 重写整个文件。`hic doctor` 印出正在用的文件和每个文件夹。
 
 | YAML key | 环境变量 | 默认值或用途 |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ hicrun（`src/hicrun/config.py`）的设置先取自环境变量，再取自一�
 | images | HICRUN_IMAGES | 存放 `images.yaml` 指名的 SIF 文件的文件夹（Apptainer）。默认 `~/.hicagent/images`。作业第一次需要某个镜像时，从 `images.yaml` 登记的来源取到这里（`hic setup images [names\|--all]` 可以提前取）；Docker 和 Podman 把仓库镜像拉进它们自己的存储，本项目自建的镜像以压缩包下载到这里再载入。 |
 | engine | HICRUN_ENGINE | 容器引擎：`apptainer`、`docker` 或 `podman`。默认：按这个顺序第一个能用的。 |
 | registry | HICRUN_REGISTRY | 一个存放数据集登记（`<name>.yaml`）的文件夹，或用 `:` 隔开的多个文件夹或文件（YAML 里写成列表）。`hic register` 写到第一个文件夹。手写一份怎么写：`data/registry/FIELDS.md`。 |
-| work | HICRUN_WORK | 作业文件夹、结果卡、报告、运行日志、记账（ledger）和 `hic ask` 的会话存放的位置。默认是当前文件夹下的 `./hic`（安装器写的文件设为 `~/.hicagent/work`）。 |
+| work | HICRUN_WORK | 作业文件夹、结果卡、报告、运行日志、记账（ledger）和 `hic ask` 的会话存放的位置。默认是当前文件夹下的 `./hic`，每个项目各有自己的结果和历史（安装器不写 `work`；12-10 之前的安装器写的文件设为 `~/.hicagent/work`，所有项目共用一处）。 |
 | cores | HICRUN_CORES | 这个会话可以使用的核数；一次调用的作业、一次重跑的作业共用这些核。默认：本进程能在上面跑的核（它的 CPU 亲和性，由 `taskset` 或批处理调度器设定），取不到时用 CPU 数。 |
 | gpu | HICRUN_GPU | 给 `cost` 要求 GPU 的量用的 CUDA 设备（下标如 `0`，或 GPU UUID）。默认：无。每次调用时读取。 |
 | cache | （只在文件里） | 一个只读文件夹，放做完的重作业文件夹（`<measure>/<label>-<key>/`，例如从以前的运行里留下的）。重作业在工作文件夹里没命中时，若这里有它的文件夹，就拷进来，然后照常复用。默认：无。 |

@@ -101,26 +101,32 @@ result pages: [Changing the library](docs/assets.md).
 
 ## Documentation
 
-- [Install](docs/install.md), [configuration](CONFIG.md) and [dataset registration](data/registry/FIELDS.md)
-- [How an agent uses hic](src/hicrun/USAGE.md) and [the design of what it prints](docs/interaction-design.md)
-- [Changing the library](docs/assets.md), [how HiCAgent is evaluated](docs/evaluation.md) and [testing](docs/TESTING.md)
-- [What changed](CHANGELOG.md)
-- The analyses and how to write one live in the library repository: `assets/` (`AUTHORING.md`, `MEASURE-DESIGN.md`)
+The documentation site is at <https://hicagent.japaneast.cloudapp.azure.com/docs/>; the same pages are in
+[docs/](docs/index.md):
+
+- Get started: [overview](docs/index.md), [install](docs/install.md), [quick start](docs/quickstart.md)
+- Use: [your own data](docs/your-data.md), [reading a result page](docs/results.md),
+  [finding an analysis](docs/analyses.md), [running as a service](docs/serve.md),
+  [coming back and replaying](docs/reproduce.md), [defaults and the library](docs/customize.md)
+- Reference: [commands](docs/commands.md), [FAQ and troubleshooting](docs/faq.md), [configuration](CONFIG.md),
+  [dataset registration fields](data/registry/FIELDS.md), [what changed](CHANGELOG.md)
+- Development: [contributing](CONTRIBUTING.md), [testing](docs/TESTING.md),
+  [the design of what an agent is shown](docs/interaction-design.md), [how an agent uses hic](src/hicrun/USAGE.md);
+  the library's `AUTHORING.md` and `MEASURE-DESIGN.md` in `assets/`
 
 Code: `git clone --recurse-submodules https://hicagent.japaneast.cloudapp.azure.com/git/hic-agent.git` (read-only; the
 library is the submodule at `assets/`). The GitHub repositories become public when the paper is published.
 
 ## Evidence
 
-On 18 questions taken from published Hi-C studies and not used while building HiCAgent, the same model answered with
-HiCAgent scored 8.7 points higher on a 0–100 scale than the coding agent alone (95% interval 3.4 to 14.8). The
-[paper page](https://hicagent.japaneast.cloudapp.azure.com/paper/) and the
-[benchmark](https://hicagent.japaneast.cloudapp.azure.com/benchmark/) hold the questions, how they are scored, and
-every scored run; [docs/evaluation.md](docs/evaluation.md) says how to rerun them.
+HiCAgent is evaluated on questions taken from published Hi-C studies, with the same coding agent and model run with
+and without it. The [paper page](https://hicagent.japaneast.cloudapp.azure.com/paper/) gives the results, and the
+[benchmark](https://hicagent.japaneast.cloudapp.azure.com/benchmark/) holds the questions, how they are scored and
+every scored run; [docs/evaluation.md](docs/evaluation.md) says how the evaluation is run.
 
 ## Citation
 
-*HiCAgent: settling the data-dependent analysis choices that decide AI agents' conclusions in genomics* (manuscript
+*HiCAgent: a Hi-C analysis library with deterministic decision trees for AI agents* (manuscript
 in preparation). Until it is out, please cite this repository; the [project home](https://hicagent.japaneast.cloudapp.azure.com/paper/)
 has the current citation.
 

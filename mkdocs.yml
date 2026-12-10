@@ -1,8 +1,87 @@
 site_name: HiCAgent
+site_description: Hi-C analyses that AI coding agents call, with the data-dependent choices settled and shown.
 docs_dir: docs
 use_directory_urls: false
+exclude_docs: |
+  zh/
+hooks:
+  - scripts/docs/mkdocs_hooks.py
+
 nav:
-  - Home: index.md
-  - Testing: TESTING.md
-  - Interaction design: interaction-design.md
-  - Evaluation: evaluation.md
+  - Get started:
+      - Overview: index.md
+      - Install: install.md
+      - Quick start: quickstart.md
+  - Use:
+      - Your own data: your-data.md
+      - Reading a result page: results.md
+      - Finding an analysis: analyses.md
+      - Running as a service: serve.md
+      - Coming back and replaying: reproduce.md
+      - Defaults and the library: customize.md
+  - Reference:
+      - Commands: commands.md
+      - FAQ and troubleshooting: faq.md
+      - Configuration: config.md
+      - Dataset registration fields: fields.md
+  - About:
+      - Evaluation and citation: evaluation.md
+      - Changelog: changelog.md
+  - Development:
+      - Contributing: contributing.md
+      - Testing: TESTING.md
+      - Interaction design: interaction-design.md
+      - Writing an analysis: authoring.md
+      - How analyses are designed: measure-design.md
+  - Project home: https://hicagent.japaneast.cloudapp.azure.com/
+
+theme:
+  name: material
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Dark theme
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Light theme
+  features:
+    - navigation.sections
+    - navigation.footer
+    - navigation.top
+    - content.code.copy
+    - content.code.annotate
+    - search.highlight
+
+extra_css:
+  - stylesheets/extra.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: false
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.blocks.admonition
+  - pymdownx.blocks.tab:
+      alternate_style: true
+
+copyright: HiCAgent is licensed under Apache-2.0.
+
+extra:
+  generator: false

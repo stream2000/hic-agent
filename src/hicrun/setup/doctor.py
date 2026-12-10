@@ -317,7 +317,7 @@ def main(argv=None):
     blocking = [r[1] for r in rows if r[0] == 'fail']
     no_data = any(r[1] == 'Registry' and r[3] for r in rows)
     print(f'\n{len(blocking)} blocking: {", ".join(blocking)}' if blocking else
-          '\nReady: nothing blocks a run.' + (' Start with: hic demo' if no_data else ''))
+          '\nReady: nothing blocks a run.' + (' Start with: hic register <name> <your maps>, or hic demo with no maps at hand' if no_data else ''))
     return 1 if blocking else 0
 
 

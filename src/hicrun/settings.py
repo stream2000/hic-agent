@@ -1,6 +1,6 @@
 """Settings a laboratory changes without editing code, kept in a SQLite file beside the config file (`settings.db` in
 the folder of HICRUN_CONFIG, else ~/.hicagent/), with who changed each one, when, from what, to what and why.
-`hic settings`, the Settings page of `hic ui`, `hic doctor` and `hic mcp` read them through this module; `hic settings`
+`hic settings`, the Settings page of `hic ui`, `hic doctor` and the MCP tools of `hic serve` read them through this module; `hic settings`
 and the page write them through `change()`, which refuses a change without a one-line reason.
 
 Two kinds of setting:

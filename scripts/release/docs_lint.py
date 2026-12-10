@@ -92,8 +92,10 @@ def inspect(repo: Path, rev: str, private: dict | None = None) -> Report:
     }
     every = subprocess.check_output([*git, "ls-tree", "-r", "-z", "--name-only", commit]).decode(
         "utf-8", "surrogateescape").split("\0")
-    every += asset_files(repo, commit)
+    library = asset_files(repo, commit)
+    every += library
     files = set(every)
+    linkable = files | {"assets/" + f for f in library if f}
     folders = {posixpath.dirname(f) for f in every}
     folders |= {f.rsplit("/", n)[0] for f in every for n in range(1, f.count("/") + 1)}
     rules = patterns(private)
@@ -129,9 +131,11 @@ def inspect(repo: Path, rev: str, private: dict | None = None) -> Report:
                 name = match[1].rstrip(".,;/")
                 if name not in files and name not in folders:
                     report.problems.append((path, f"no such repository path {match[1]} at line {number}"))
+        # a link resolves when it names any file of this commit, the library's included: GitHub opens it as is and
+        # the documentation site's hooks rewrite it to the page made from that file
         for number, target in relative_links(lines):
             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
-            if resolved not in tracked:
+            if resolved not in linkable:
                 report.problems.append((path, f"unresolved Markdown link at line {number}"))
     return report
 

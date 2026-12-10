@@ -119,9 +119,22 @@ def _find(key, work):
 
 def wait(key=None, most=WAIT_MAX, every=WAIT_EVERY, work=None, out=None, sleep=time.sleep, clock=time.monotonic):
     """Wait for the call(s), printing heartbeat() every `every` seconds and end_line() when each ends; returns 0 when
-    all ended with a result, 1 when one failed or stopped, 3 when one still runs after `most` seconds."""
+    all ended with a result, 1 when one failed or stopped, 3 when one still runs after `most` seconds. `key` is one
+    call (id or run log number), several (a list: each is waited for), or None (the calls running now)."""
     out = out or (lambda line: print(line, flush=True))
-    recs, line = _find(key, work)
+    keys = list(key) if isinstance(key, (list, tuple)) else [] if key is None else [key]
+    if len(keys) > 1:
+        recs, line = [], None
+        for one in keys:
+            found, said = _find(one, work)
+            if said:
+                out(f'hic wait: run log line {said["number"]}, {said["kind"]} {said["name"]}: {said["status"]} — '
+                    f'{said["result"]}')
+            recs += [r for r in found if r['id'] not in {x['id'] for x in recs}]
+        if not recs:
+            return 0
+    else:
+        recs, line = _find(keys[0] if keys else None, work)
     if line:
         out(f'hic wait: run log line {line["number"]}, {line["kind"]} {line["name"]}: {line["status"]} — '
             f'{line["result"]}')
@@ -254,7 +267,7 @@ def main(argv):
     p = argparse.ArgumentParser(prog=f'hic {cmd}', description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     if cmd == 'wait':
-        p.add_argument('call', nargs='?', help='call id (from the call\'s start line) or run log number; default: '
+        p.add_argument('call', nargs='*', help='call ids (from each call\'s start line) or run log numbers; default: '
                                                'every call running now')
         from hicrun import settings
         most, every = settings.get('wait_max'), settings.get('wait_every')
@@ -263,7 +276,7 @@ def main(argv):
         p.add_argument('--every', default=every, help=f'a line this often (default {every}: wait_every)')
         args = p.parse_args(rest)
         try:
-            return wait(args.call, seconds(args.max), seconds(args.every))
+            return wait(args.call or None, seconds(args.max), seconds(args.every))
         except ValueError as exc:
             print(f'hic wait: {exc}', file=sys.stderr)
             return 2

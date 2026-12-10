@@ -128,6 +128,7 @@ def main():
         parser.error('the selected session must be complete and contain recorded calls')
     if args.registry.stem not in session.get('data', []):
         parser.error('the registry entry must be named in the selected session')
+    session['spec'] = {k: v for k, v in (session.get('spec') or {}).items() if k != 'submitted_by'}   # no user name
     target = args.output.resolve()
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
         parser.error('output must be a new or empty directory')

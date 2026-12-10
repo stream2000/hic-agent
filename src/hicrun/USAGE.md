@@ -41,8 +41,8 @@ hic samples <dataset> [--depth]         # conditions, units, cohorts, pairs, res
 hic query <name> <dataset> reference='<cond>' condition='<cond>' [key=value ...]
 hic measure <name> <dataset> --samples a,b [key=value ...]
 hic compare <table.tsv> <dataset> --value <col> --reference '<cond>' [--units registry|pooled|samples|<field>]
-hic register <name> <file> ... [--condition <file>=<label>] [--url <file>=<url>]   # the user's own maps as a dataset
-hic wait [<call id>|<number>] [--max 9m]   # a call running in the background: a line a minute, then its RESULT.md
+hic register <name> <file|URL> ... [--condition <sample>=<label>] [--replicate <sample>=<N>]   # the user's own maps as a dataset
+hic wait [<call id>|<number> ...] [--max 9m]   # calls running in the background: a line a minute, then its RESULT.md
 hic history                             # the sessions and calls of this work folder, in local time
 hic session start "<question>" | ask "<follow-up>" | answer [--file F]   # in your own chat: record the question, the calls and your answer as a session
 hic ledger [kind] [--json]              # everything computed in this work folder (JSON lines when piped)
@@ -52,7 +52,7 @@ hic doctor                              # what is ready; anything missing with t
 hic clean [--dry-run]                   # free disk: only what hic fetched and can fetch again
 ```
 
-- Files the user names that are not registered (`.mcool`, `.cool`, `.hic`, one sample each): `hic register` makes them one dataset (assembly read from the files; `--url` records where a file can be downloaded, so an export can fetch it), then use its name.
+- Files the user names that are not registered (`.mcool`, `.cool`, `.hic`, one sample each, on this machine or at a public URL): `hic register` makes them one dataset (assembly read from the files; a URL is downloaded once and recorded, as `--url` records where a local file can be downloaded, so an export can fetch it), then use its name. Give the files where they are: files that share a name (one folder a sample) are named by those folders, names that read `<condition>_rep<N>` give the condition and the replicate; `--replicates biological` (or `technical`), given only when the user or the data's record says which, registers what the replicates are, so a comparison counts its units from it. It prints what it read.
 - Coming back later: a bare `hic` names the last session, `hic history` lists them, `hic ui` shows every call and result in a browser, and `hic export <session> <folder>` writes a bundle that reruns the run's jobs from the ledger without an agent and checks the outputs. `hic methods` is a draft: check it against the result pages.
 
 - `hic query` accepts only parameters listed on its page (`label=`, `units=`, `cores_per_job=` belong to `hic measure`; `depth_draws=` only where the query lists it).

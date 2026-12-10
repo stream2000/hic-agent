@@ -1,0 +1,111 @@
+---
+title: Reading a result page
+status: current
+source: "src/hicrun/result.py; src/hicrun/page.py; src/hicrun/design.py; src/hicrun/ledger.py; a run of hic measure"
+---
+
+# Read a result page
+
+Every call (`hic measure`, `hic query`, `hic compare`) writes its **result page**, `RESULT.md` in the call's folder,
+prints it whole when it ends and adds one line to the run log. Read the whole page before you use a number: the
+problems and choices that qualify a reading are not in its row. The examples are from the demo.
+
+## The four blocks
+
+**Problems** lists only what stops a reading from being read as it is, or asks you to act: failed jobs, data left
+out, balancing, resolution, depth, validity, design. Each gives what this call found with its numbers, what it means,
+and `->` what can be done (a parameter value, a column, another call). Act on it, or carry it into the answer with its
+numbers.
+
+**Choices** is one line with every choice that can change the conclusion, each marked by who made it:
+
+| Marker | Meaning |
+|---|---|
+| `(yours)` | a value given on the call |
+| `(default, a decision)` | a default that is a decision; `hic describe <name> --detail` says why this value, what the other does and when to change it |
+| `(default, the data decide)` | a default this call's data put in question, with the fact and the call to run in brackets: run it before resting a claim on the reading |
+| `(laboratory default, …)` | a value set with `hic settings`, with who set it, when and why ([Defaults and the library](customize.md)) |
+
+**Result** has one table per question: `reading | value | basis or range`. The third column holds what the value
+rests on (an interval and what it is over, a test and its p, the counts behind a share). The library prints the
+numbers the analysis computed and judges no direction: the conclusion is the reader's. Besides plain rows, a table
+can show:
+
+- two rows **side by side** that answer different questions about one thing; read both, or the one the question asks;
+- `opposite sign to <reading>`: this row has the other sign than another way to read the same thing;
+- `settled: …`: this call's data chose one of two ways to read a thing, with the reason and its numbers;
+- `F1 open: …` and `choose by: …`: two declared ways to read one thing reach different conclusions here; give the one
+  the question asks for, with the reason, or both.
+
+**More** names the files behind the page.
+
+## The four forms of a decision tree
+
+Every data-dependent choice in an analysis is settled by a decision tree in its definition, in one of four forms.
+Each form has one place where you see it. All four occur in the demo's composite analysis:
+
+<div class="grid cards" markdown>
+
+-   **A default with its source**
+
+    Where the published analyses, the standard pipelines and the tools agree. Not printed on the call; the definition
+    page gives the source (`hic describe compartment_eigenvector --detail`):
+
+    ```text
+    resolution = 100000
+        source: 100 kb as in HiC-bench, the cooltools tutorial and Johnstone et al. 2020. CustardPy and ENCODE
+        provide 25, 50 and 100 kb layers. …
+    ```
+
+-   **A default that says why**
+
+    Where another value can change the conclusion. Marked on the Choices line; the reason is on the definition page:
+
+    ```text
+    class_set=both (default, a decision)
+    ```
+
+    *"The class set is set by the question, not by the data: each map's own E1 answers how strongly each map
+    segregates on its own layout … the reference classes answer how much of the reference layout is left …"*
+
+-   **A check on the data**
+
+    Where the data decide. The analysis computes the criterion, prints the state where it acts and says so where the
+    data cannot tell:
+
+    ```text
+    depth_draws=0 [maps differ in depth: 3.8× (median cis contacts of UT and IAA); rerun with depth_draws=1 to read at equal depth] (default, the data decide)
+    ```
+
+-   **Both answers, side by side**
+
+    Where two established practices answer different questions. Both rows are on the page, each named by its
+    question:
+
+    ```text
+    | saddle strength, own E1 classes (log2 change) | +1.06 (A +0.547, B +0.516) | no test |
+    | saddle strength, fixed UT classes (log2 change) | +0.805 | no test |
+    ```
+
+</div>
+
+## The files of a call
+
+| File | What it holds |
+|---|---|
+| `RESULT.md` | the result page, as printed |
+| `REPORT.md` | every line in full: each problem's whole meaning and the steps it came from, each row's note, a composite analysis's steps and every table |
+| `values.tsv` | one row per sample (in Python: `result.values()`) |
+| `steps.tsv` | a composite analysis's steps, each with its own result page |
+| `comparison.tsv` | a comparison's tests over the registered design: `n`, the effect, `p`, its floor, which row is primary |
+| `CARD.md` | an analysis's full record: parameters with their sources, image, inputs, outputs |
+
+The columns of every table are on `hic describe <name> --detail`. In the work folder, beside the calls:
+
+| File | What it holds |
+|---|---|
+| `RUNLOG.md` | the **run log**: one line per call, with its status and the problems it raised; scan it before you answer |
+| `PROBLEMS.md` | every problem of the run's calls once, the decisions the readings rest on and the open forks (`hic problems`) |
+| `ledger.jsonl` | the **call log**: every job with its script and image digests, inputs, parameters and output digests (`hic ledger`); a run is replayed from it ([Coming back and replaying](reproduce.md)) |
+
+**Next:** [Finding an analysis](analyses.md).

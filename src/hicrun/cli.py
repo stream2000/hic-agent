@@ -16,7 +16,7 @@
   hic ledger [kind] [--json]                  what was computed in this work folder (a table on a terminal; JSON lines
                                               of the raw rows when piped or with --json)
   hic problems                                every problem of this run's calls, once (<work>/PROBLEMS.md)
-  hic wait [<call id>|<number>] [--max 9m]    wait for a call running elsewhere: a line a minute, then its RESULT.md
+  hic wait [<call id>|<number> ...] [--max 9m]   wait for calls running elsewhere: a line a minute, then its RESULT.md
   hic history [-n 20]                         one line per session and call, in local time, newest last
   hic python <script> [args]                  run your script with the Python and `import hicrun` hic uses
   hic methods [<session>|<number>] [--bib]    a methods section from the ledger of that run (commits, images, sources)
@@ -41,7 +41,6 @@ Settings and agents (each takes --help):
                                               runtime settings (prefer_light_images: the light or full edition) and
                                               laboratory defaults of convention parameters, with
                                               where each value comes from and who changed it (also on hic ui)
-  hic mcp [--print-config]                    a read-only MCP server over stdio (catalog, data, history, settings)
   hic serve [--bind ADDR] [--auth USER:PASSWORD]   HiCAgent as a service: a Submit page, a queue of headless agents,
                                               an MCP endpoint, the history pages (for the machine with the data)
   hic report <session> [--public]             the report of a finished session as one page (hic serve and hic ask
@@ -50,6 +49,7 @@ Settings and agents (each takes --help):
 import argparse
 import json
 import sys
+import threading
 
 import yaml
 
@@ -114,11 +114,12 @@ def registration_text(ds):
 
 
 START = """HiCAgent: Hi-C analyses for AI agents. Start here:
-  hic demo                                  a first real result on a small public dataset
-  hic ask "<question>" --data a.mcool b.mcool   your coding agent answers it with hic (or ask in its own chat)
-  hic list [keyword] -> hic describe <name> -> hic describe <name> --detail   find an analysis, read it, run it
-  hic register <name> <files> --condition <file>=<label>   register your own maps
-  hic ui; hic export <session> <folder>     everything in the browser; a bundle that reruns without the agent
+  hic register <name> <files or URLs>       your maps as a dataset, from where they are (it prints what it read)
+  then open your coding agent (Claude Code, Codex) in your project folder and ask; it calls hic, and the results go
+  to ./hic there (or from the terminal: hic ask "<question>" --data <name>)
+  hic ui; hic history; hic export <session> <folder>   the results in the browser, one line each, a bundle to rerun
+  hic list [keyword] -> hic describe <name> -> hic describe <name> --detail   what the library can answer
+  hic demo                                  no maps at hand: a public example end to end (also checks the install)
   hic doctor                                what is ready; hic --help lists every command"""
 
 SETUP = {'doctor': 'doctor', 'ask': 'ask', 'demo': 'demo', 'session': 'session', 'setup config': 'defaults',
@@ -184,14 +185,14 @@ def _main(argv):
     if argv[0] == 'methods':
         from hicrun import methods
         return methods.main(argv[1:])
-    if argv[0] in ('settings', 'mcp', 'report', 'serve'):    # their own arguments
+    if argv[0] in ('settings', 'report', 'serve'):    # their own arguments
         import importlib
         return importlib.import_module(f'hicrun.{argv[0]}').main(argv[1:])
     if argv[0] == 'figure':
         from hicrun import figures
         return figures.main(argv[1:])
-    if argv[0] in ('history', 'ledger'):
-        import signal      # a listing read through `| head` ends quietly
+    if argv[0] in ('history', 'ledger') and threading.current_thread() is threading.main_thread():
+        import signal      # a listing read through `| head` ends quietly (not in hic serve's request threads)
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     if argv[0] in ('wait', 'history'):
         from hicrun import calls
@@ -241,12 +242,21 @@ def _main(argv):
     p.add_argument('--dry-run', action='store_true', help='show how much space would be freed')
     p = sub.add_parser('register', help='register contact maps or check a dataset')
     p.add_argument('name', help='the dataset name to give (letters, digits, _ . -)')
-    p.add_argument('files', nargs='*', help='.mcool, .cool or .hic files, one sample each (named by the file stem)')
+    p.add_argument('files', nargs='*', help='.mcool, .cool or .hic files, or public http(s) URLs of them (downloaded once '
+                   'into the hicagent folder, data/<name>/, and the URL recorded), one sample each, named by the file '
+                   'stem; files that share a name (one folder a sample) are named by the folders that tell them apart. '
+                   'Names that read <condition>_rep<N> give the condition and the replicate')
     p.add_argument('--assembly', help='hg38, mm10, ... (default: read from the files)')
     p.add_argument('--condition', action='append', default=[], metavar='FILE=LABEL',
-                   help='the condition of a file, once per file (default: its stem)')
+                   help='the condition of a file (its path or sample name), once per file (default: read from a '
+                   '<condition>_rep<N> name, else the sample name)')
     p.add_argument('--replicate', action='append', default=[], metavar='FILE=NUMBER',
-                   help='the replicate number of a file, once per file')
+                   help='the replicate number of a file (its path or sample name), once per file (default: read from a '
+                   '<condition>_rep<N> name)')
+    p.add_argument('--replicates', choices=('biological', 'technical'),
+                   help='what the numbered replicates are: biological (independent: each is one unit a comparison '
+                   'counts) or technical (repeats of one source: a condition\'s replicates are one unit). Not given: a '
+                   'comparison counts each library and says the units are unknown')
     p.add_argument('--url', action='append', default=[], metavar='FILE=URL',
                    help='the public download URL of a file, recorded so an export can fetch it again')
     p.add_argument('--check', action='store_true', help='check the registered dataset NAME and its files')

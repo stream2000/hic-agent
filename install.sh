@@ -362,8 +362,8 @@ final_screen() {
         case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "  (open a new shell first, or: export PATH=\"$BIN_DIR:\$PATH\")" ;; esac
         return
     fi
-    say "  Next:     hic demo      ${plan#hic demo: }"
-    say "            then: hic ask \"...\" --data a.mcool b.mcool, hic ui   (hic with no arguments lists the rest)"
+    say "  Next:     hic register <name> <your .mcool/.cool/.hic files>, then ask your coding agent in your project folder"
+    say "            no maps at hand: hic demo   ${plan#hic demo: }   (hic with no arguments lists the rest)"
     case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "  (open a new shell first, or: export PATH=\"$BIN_DIR:\$PATH\")" ;; esac
     if [ "$YES" = 0 ] && { : </dev/tty; } 2>/dev/null && ask_yes "Run hic demo now?" n; then
         "$BIN_DIR/hic" demo

@@ -1,61 +1,100 @@
 ---
-title: HiCAgent
+title: Overview
 status: current
-source: "README.md; src/hicrun/USAGE.md; src/hicrun/__init__.py"
+source: "README.md; src/hicrun/cli.py; src/hicrun/serve/"
 ---
 
 # HiCAgent
 
-HiCAgent is a command-line tool, `hic`, and a library of Hi-C analyses that AI coding agents call. The tool
-(`hicrun`, plain Python) reads the library (analysis definitions, the scripts that run them and the container images
-they run in) and runs each analysis in its registered image. Nothing is compiled and there is no plan step.
+HiCAgent is a command-line tool, `hic`, and a library of Hi-C analyses that AI coding agents call. You ask a question
+about your contact maps in plain words; your coding agent (Claude Code, Codex or another agent with a shell) finds the
+analyses that answer it, runs them with `hic`, reads the result pages and writes the answer. It works on `.mcool`,
+`.cool` and Juicer `.hic` maps, on a laptop, a workstation or a shared server.
 
-- An **analysis** (run with `hic measure`) computes one defined quantity. Its script calls the standard tool in a
-  registered image; every parameter has a default, a level and a source; its `CARD.md` is the full record of the call.
-- A **composite analysis** (run with `hic query`) answers one kind of question end to end by combining analyses. Its
-  result page gives the reading of each part, with the checks and the data-dependent choices it declares; its
-  `REPORT.md` holds every line in full and every table.
-- A **comparison** (run with `hic compare`) tests one value between conditions using the dataset's registered design:
-  independent biological replicates, strata and pairs.
+## What it solves
 
-Every call the agent makes writes its result page, `RESULT.md` in the call's folder, and prints it whole when it
-ends: its status, the problems to handle, the key choices, where the answer is and which file holds what. The run
-log, `<work>/RUNLOG.md`, lists the calls, one line each.
+An agent that writes its own Hi-C scripts makes many small choices on the fly: which eigenvector is the compartment
+track on each map, whether to re-call boundaries on every map or read them at fixed positions, whether to read a loop
+on the same counts that selected it. Each choice looks reasonable on its own; together they can reverse a conclusion,
+and nothing warns.
 
-Every job is recorded in the ledger (`src/hicrun/ledger.py`): the analysis script and image digests, inputs,
-parameters and output digests. What an agent reads first is `src/hicrun/USAGE.md`.
+In HiCAgent each such choice is made inside an analysis, by a **decision tree** stored with its definition: a
+default with its source, a default with its reason, a check computed on your data, or two answers side by side. Each analysis runs a standard tool (cooltools, cooler, Juicer, TADCompare, diffHic,
+CustardPy and others) in a fixed container image and is checked against a direct run of that tool. The **result
+page** of every call prints the problems found and the choices made above the numbers, so you review the few choices
+that decide the conclusion instead of reading scripts.
 
-## Install
+## How it fits with your agent
 
-One line, requirements, the light and full editions, uninstall and building from a clone: [install](install.md).
+<figure class="flow">
+<svg viewBox="0 0 360 500" role="img" aria-labelledby="flow-title" xmlns="http://www.w3.org/2000/svg">
+  <title id="flow-title">From a question to a result page</title>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker></defs>
+  <g fill="none" stroke="currentColor" stroke-width="1">
+    <rect x="40" y="8" width="280" height="38" rx="3"/>
+    <rect x="40" y="80" width="280" height="52" rx="3"/>
+    <rect x="40" y="166" width="280" height="52" rx="3"/>
+    <rect x="40" y="252" width="280" height="52" rx="3"/>
+    <rect x="40" y="338" width="280" height="52" rx="3"/>
+    <rect x="40" y="430" width="132" height="62" rx="3"/>
+    <rect x="188" y="430" width="132" height="62" rx="3"/>
+    <path d="M180 46 V78" marker-end="url(#arrow)"/>
+    <path d="M180 132 V164" marker-end="url(#arrow)"/>
+    <path d="M180 218 V250" marker-end="url(#arrow)"/>
+    <path d="M180 304 V336" marker-end="url(#arrow)"/>
+    <path d="M120 390 V428" marker-end="url(#arrow)"/>
+    <path d="M240 390 V428" marker-end="url(#arrow)"/>
+    <path d="M40 461 H18 V106 H38" stroke-dasharray="3 3" marker-end="url(#arrow)"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle" font-size="13">
+    <text x="180" y="32">Your question, in plain words</text>
+    <text x="180" y="102">Coding agent</text>
+    <text x="180" y="188">hic</text>
+    <text x="180" y="274">Analysis in the library</text>
+    <text x="180" y="360">Standard tool in a fixed image</text>
+    <text x="106" y="453">Result page</text>
+    <text x="254" y="453">Call log</text>
+  </g>
+  <g fill="currentColor" text-anchor="middle" font-size="11" opacity="0.72">
+    <text x="180" y="121">plans, composes, interprets</text>
+    <text x="180" y="207">find · read the definition · call</text>
+    <text x="180" y="293">parameters with sources · decision trees</text>
+    <text x="180" y="379">cooltools, Juicer, TADCompare, …</text>
+    <text x="106" y="471">problems · choices</text>
+    <text x="106" y="485">· numbers</text>
+    <text x="254" y="471">every job recorded,</text>
+    <text x="254" y="485">replays need no agent</text>
+  </g>
+</svg>
+<figcaption>Your question goes to your coding agent. The agent uses <code>hic</code> to find an analysis, read its definition and call it. The analysis settles its data-dependent choices by its decision trees and runs a standard tool in a fixed container image. The call returns a result page, which the agent reads before using the numbers, and adds every job to the call log, from which the run can be replayed without the agent.</figcaption>
+</figure>
 
-## Analyses
+There are three kinds of call. Each prints its result page when it ends and adds one line to the run log.
 
-How the library designs its analyses (one meaning per name, settings owned by the analysis, parameters with sources,
-references computed by the standard tool, robustness readings beside the main one, method notes, analysis keywords),
-with the goal each rule serves and the evidence for it, is in the library's `MEASURE-DESIGN.md`; how to write one is
-its `AUTHORING.md`.
+| Call | Command | What it does |
+|---|---|---|
+| analysis | `hic measure` | computes one defined quantity with a standard tool; every parameter has a default and a source |
+| composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and choices it declares |
+| comparison | `hic compare` | tests one value between conditions over the dataset's registered design (replicates, strata, pairs) |
 
-## Interaction
+You can reach the same calls three ways: in your coding agent's chat (the installer gives the agent a skill that
+points it at `hic`), from the terminal with the agent headless (`hic ask "<question>" --data <maps>`), or on a shared
+machine through `hic serve`, which offers a web page and an MCP endpoint for agents on other machines. Without any
+agent, the same commands run by hand, and `import hicrun` gives them in Python.
 
-What the agent is shown at each step, what it decides there and why, with the name of each output (task prompt,
-definition page, result page, decision page, …), is in [interaction design](interaction-design.md).
+## Where to go
 
-## Evaluation
+| I want to… | Read |
+|---|---|
+| install it and see a first result | [Install](install.md), then [Quick start](quickstart.md) |
+| analyse my own maps | [Your own data](your-data.md) |
+| understand what a call printed | [Reading a result page](results.md) |
+| see which analyses exist | [Finding an analysis](analyses.md) |
+| run it on a shared server, or from an agent on another machine | [Running as a service](serve.md) |
+| find an old run, write its methods, hand it to a colleague | [Coming back and replaying](reproduce.md) |
+| change a default or a decision tree | [Defaults and the library](customize.md) |
+| look up a command | [Commands](commands.md) |
+| fix a problem | [FAQ and troubleshooting](faq.md) |
+| cite it, or see how it is evaluated | [Evaluation and citation](evaluation.md) |
 
-How HiCAgent is evaluated, with and without HiCAgent on the same coding agent, and where the questions, rubrics and
-run trajectories are published: [evaluation](evaluation.md).
-
-## Chinese mirrors
-
-Chinese versions of the main documents are in [zh/](zh/index.md). The English is canonical; each mirror names the
-source blob it follows, and `scripts/docs/zh_status.py` lists the stale ones.
-
-## Running as a service
-
-`hic serve` on the machine that holds the data, the MCP endpoint and its tools, handing a question over or running the
-analysis from your own agent: [running as a service](serve.md).
-
-## Changing the library
-
-A definition that does not fit your data, a decision tree to change, a new analysis: [changing the library](assets.md).
+**Next:** [Install](install.md).
