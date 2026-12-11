@@ -1,10 +1,10 @@
 ---
 title: "安装"
 status: current
-source: "docs/install.md (git blob 46d003918925)"
+source: "docs/install.md (git blob 9171a25bbe3c)"
 ---
 
-> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 46d003918925，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 9171a25bbe3c，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 安装
 
@@ -49,7 +49,7 @@ agent 就地登记这些图，告诉你它读到了什么，然后运行分析�
 | 你的情况 | 装在哪里 | 怎么用 | 你的 agent 能做什么 |
 |---|---|---|---|
 | 接触图在一台你能连上的服务器上（常见情况；推荐） | 那台服务器 | 任何让 agent 在那台机器上运行的方式：ssh 进去的终端、VS Code 或 Cursor 的 Remote-SSH，或者工作区放在服务器上的 agent app。`cd` 到项目里运行 `claude` 或 `codex`：安装程序已经把技能链接进去。不需要 `hic serve`；`hic ui` 显示结果页（转发它的端口） | 什么都能做。它用你的权限在自己的 shell 里调用 hic，读每一个结果文件，在库旁边写自己的代码并运行，也用你的其他工具。这就是评测测的那个 agent |
-| 想留在笔记本上的 app 里用（Claude Code、Codex、Claude 桌面 app） | 那台服务器，再在上面运行 `hic serve` | 照 `hic serve --print-mcp-config` 打印的几行建 SSH 隧道、登记端点，然后在你的 app 里问（[从笔记本上的 app 用](serve.zh.md#from-your-laptops-app)） | 通过 MCP 工具用库里的分析。整个问题可以交给服务器上的 agent，它在那里作为管理者自己的 agent 运行，也跑自己的代码。笔记本上的 agent 读不到服务器上的文件；它把一个 session 下载下来在本地处理 |
+| 想留在笔记本上的 app 里用（Claude Code、Codex、Claude 桌面 app） | 那台服务器，再在上面运行 `hic serve` | 照 `hic serve --print-mcp-config` 打印的几行建 SSH 隧道、登记端点，然后在你的 app 里问（[从笔记本上的 app 用](serve.zh.md#from-your-laptops-app)） | 通过 MCP 工具用库里的分析。整个问题可以交给服务器上的 agent，它在那里以完全访问运行，就是管理者自己的 agent。笔记本上的 agent 读不到服务器上的文件；它把一个 session 下载下来在本地处理 |
 | 不用终端 | 不用装：实验室的服务器运行 `hic serve` | 在浏览器里用它的 Submit 页和 session 页 | 提一个问题；读答案、答案靠什么成立、图 |
 | 想在 Mac 上试一试 | Mac 本机，用 Colima（镜像在它的虚拟机里约 20 GB） | 用来在[示例图](../your-data.md#example-data)上试用；真实数据装在存放数据的服务器上 | 和第一行一样，用在小数据上 |
 
@@ -134,17 +134,21 @@ colima start --vm-type vz --vz-rosetta
 
 ////
 
-/// details | Codex 在它的沙箱里
+/// details | Codex：以完全访问启动
 
-第一条路上，Claude Code 和 Codex 都不经询问就运行 hic 的分析命令（`hic list`、`describe`、`samples`、`query`、`measure`、`compare`、`register`、`wait` 等读和跑的命令），别的什么都不限制。Claude Code 由技能说明这一点；对 Codex，`hic setup agents`（安装程序会运行它）写一个 Codex 自己的规则文件 `~/.codex/rules/hicagent.rules`，列的是同一组命令：Codex 在沙箱外运行这些命令，因为它们要在项目文件夹里写工作文件夹 `./hic`、要启动容器，沙箱不允许。你的 Codex 沙箱模式和批准设置不变：`hic python`、`hic ask`、`hic clean`、`hic setup`、`hic export` 以及其他所有命令照旧经过它们。`hic setup agents --remove` 会删掉这个文件。
-
-不在终端里用 Codex（`codex exec`，写在脚本里）时，在不是 git 仓库的文件夹里要多加一个选项：
+Codex 在它自己的沙箱里运行每条命令，`hic` 在那里写不了工作文件夹 `./hic`，也启动不了容器。以完全访问启动它，它就像你的 shell 一样用你自己的权限运行命令：
 
 ```sh
-codex exec --skip-git-repo-check "Register my maps in /data/project/maps as project and check their quality"
+codex --sandbox danger-full-access
 ```
 
-在 Codex 的沙箱根本起不来的机器上（不允许用户命名空间，比如 Ubuntu 24.04），hic 的命令照样能跑，但其他所有命令都会失败（`bwrap: Creating new namespace failed`），包括读结果文件：在那里用 `--sandbox danger-full-access` 启动 Codex（安装程序的最后一行和 `hic doctor` 会在那种机器上这么说）。这只关系到你自己的 Codex：`hic ask` 和 `hic serve` 让 Codex 以完全访问运行。
+不在终端里用（`codex exec`，写在脚本里），在不是 git 仓库的文件夹里要多加一个参数：
+
+```sh
+codex exec --sandbox danger-full-access --skip-git-repo-check "Register my maps in /data/project/maps as project and check their quality"
+```
+
+`hic ask` 和 `hic serve` 已经这样启动 Codex。Claude Code 不用做什么：技能让它不经询问就运行 hic 的分析命令。
 
 ///
 

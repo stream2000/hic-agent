@@ -247,9 +247,13 @@ def _check_choice(name, key, entry, value):
                                    + [f'{v!r}: {t}' for v, t in told['alternatives'] if t]))
 
 
-def check_params(name, spec, given):
-    """Refuse a parameter the measure or query does not have, and a value outside a parameter's choices."""
+def check_params(name, spec, given, retired=None):
+    """Refuse a parameter the measure or query does not have, and a value outside a parameter's choices. A name the
+    definition lists under `retired:` is refused with its one line (what replaced it)."""
     unknown = sorted(set(given) - set(spec))
+    gone = [k for k in unknown if k in (retired or {})]
+    if gone:
+        raise MeasureError(f'{name}: ' + '; '.join(f'{k} is retired: {retired[k]}' for k in gone))
     if unknown:
         kept = [f'{k}={v!r}' for k, v in given.items() if k in spec]
         raise MeasureError(f'{name}: unknown parameter(s) {unknown}; parameters are: '
@@ -280,7 +284,7 @@ def resolve_params(record, given):
     have, or a value outside its choices, is refused (MeasureError)."""
     from hicrun import settings
     spec = record.get('parameters') or {}
-    check_params(record['name'], spec, given)
+    check_params(record['name'], spec, given, record.get('retired'))
     lab = settings.lab_defaults(record)
     resolved, changed = {}, {}
     for key, entry in spec.items():

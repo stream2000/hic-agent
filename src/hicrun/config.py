@@ -221,7 +221,7 @@ def call_cores(value):
 def cores_text(limit=None, hint=True):
     """'<n> cores' and how to change it (`hint`; a call's step lines say it once, runlog.once)."""
     return f'{cores() if limit is None else limit} cores' + (
-        ' (cores=<n> on a hic query or measure for that call; cores: in the hicrun config or HICRUN_CORES for every '
+        ' (cores=<n> on a hic query, measure or compare for that call; the cores setting, hic settings, for every '
         'call)' if hint else '')
 
 

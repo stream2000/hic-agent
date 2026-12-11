@@ -601,11 +601,8 @@ These are for the user coming back to a run and handing it on; the agent meets t
   (`log/transcript.jsonl`; the folder's layout is `hicrun.session_folder`'s, with a `README.md` hic writes at the
   end), `runlog_from` and `runlog_to` (the lines of `RUNLOG.md` the session added), `calls` (their
   folders: the calls that carry the session's id, which `hic ask` passes in the agent's environment, so sessions
-  that run at the same time keep their own calls), `command`, `access` and `own_code` (how the agent runs code of its own: `host`, as the person's own agent on the machine,
-  Claude Code with permission prompts skipped and Codex with full access; `off`, Claude Code keeps to hic's analysis
-  and reading commands and Codex to its own workspace sandbox, with hic's analysis commands outside it (the allow rules
-  of `hic setup agents`); a `hic serve`
-  profile or the person who submits can choose the mode; the agent runs on the host either way), and usage and cost where the agent reports
+  that run at the same time keep their own calls), `command`, `access` (how the agent ran: with full access, as the person's own agent on the machine, Claude Code with
+  permission prompts skipped and Codex with full access and no approvals), and usage and cost where the agent reports
   them. The record also holds `pid` and `host`; `failed` means an exception ended the session
   (its `error` holds the message) or, read later, that the process of a `running` session is gone; `stopped` means
   Ctrl-C, or a chat question superseded before its answer.

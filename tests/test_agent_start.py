@@ -79,11 +79,11 @@ def test_the_start_check_names_the_failing_step_and_is_kept_for_a_while(tmp_path
         'nothing)' in found[0].reason
     assert start.check('claude', max_age=300) == found and len(started) == 1                  # kept for a while
     assert start.check('claude', max_age=0) == found and len(started) == 2
-    from hicrun.setup import doctor               # hic doctor's Own code: not 'ok' when the agent does not start
+    from hicrun.setup import doctor               # hic doctor's Headless row: not 'ok' when the agent does not start
     monkeypatch.setattr(doctor, 'engine_info', lambda: {'name': 'apptainer'})
     monkeypatch.setattr(start, '_CACHE', {})
-    rows = doctor.check_own_code()
-    assert ('warn', 'Own code') == rows[-1][:2] and rows[-1][2].startswith('headless Claude Code: Claude Code does not '
+    rows = doctor.check_headless()
+    assert ('warn', 'Headless') == rows[-1][:2] and rows[-1][2].startswith('Claude Code: Claude Code does not '
                                                                             'start on this server')
     assert rows[-1][3].endswith('then run hic doctor again')
     said['version'] = '2.1 (Claude Code)'

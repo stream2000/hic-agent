@@ -10,7 +10,7 @@ record is all the state there is: the queue keeps none of its own, so a restarte
   listing()    -> [dict]    newest first, one small dict each
   waiting(id)  -> dict|None  a queued job's place: the questions before it, those running, how many run at a time
 
-A trial, with the serve_resume_on_wait setting on: an agent whose `hic wait` handed a long call over ends its turn, and
+With the serve_resume_on_wait setting (on by default): an agent whose `hic wait` handed a long call over ends its turn, and
 its session is `paused` with the calls it waits on (`waiting_on`); the queue starts `hic ask --run-session` again when
 they have all ended, and that run resumes the agent's conversation (hicrun.setup.ask).
 
@@ -83,31 +83,12 @@ def _unreadable_maps(name):
     return ''
 
 
-def as_chosen(profile, model=None, own_code=None):
-    """The profile a submission runs: its harness and env, with the model and the own-code mode the person chose
-    (empty: the profile's). A profile whose own_code profiles.yaml sets is fixed: another value is refused."""
-    if own_code and own_code not in ask_setup.OWN_CODE:
-        raise ValueError(f'own_code is one of {", ".join(ask_setup.OWN_CODE)}, not {own_code!r}')
-    if own_code and profile.get('own_code') and own_code != profile['own_code']:
-        raise ValueError(f'{profile["name"]}: own_code is fixed to {profile["own_code"]} by the server\'s administrator '
-                         '(profiles.yaml)')
-    return {**profile, 'model': (model or '').strip() or profile['model'],
-            **({'own_code': own_code} if own_code else {})}
+def as_chosen(profile, model=None):
+    """The profile a submission runs: its harness and env, with the model the person chose (empty: the profile's)."""
+    return {**profile, 'model': (model or '').strip() or profile['model']}
 
 
-def own_code_choices(profile):
-    """[(mode, the sentence decide() gives for it)] of the own-code modes `profile` can run here: a fixed profile has
-    its one; a mode decide() refuses here is not offered."""
-    eng = ask_setup.engine_name()
-    out = []
-    for mode in ([profile['own_code']] if profile.get('own_code') else ask_setup.OWN_CODE):
-        access = ask_setup.decide(profile['harness'], eng, {**profile, 'own_code': mode})
-        if not access.refusal and access.mode == mode:
-            out.append((mode, access.note))
-    return out
-
-
-def validate(question, data_items, profile_name, model=None, own_code=None):
+def validate(question, data_items, profile_name, model=None):
     """(profile as chosen, data items) of a submission, or ValueError saying what to change."""
     question = (question or '').strip()
     if not question:
@@ -123,13 +104,10 @@ def validate(question, data_items, profile_name, model=None, own_code=None):
         if item in registered and (gone := _unreadable_maps(item)):
             raise ValueError(f'{item}: the registered map {gone} is not on this server (is its disk mounted, is the registry '
                              'path right?), so every analysis of it would fail')
-    profile = as_chosen(profiles.get(profile_name), model, own_code)
+    profile = as_chosen(profiles.get(profile_name), model)
     found = {a['name']: a for a in agent_setup.detect()}
     if profile['harness'] not in found:
         raise ValueError(f'{profile["name"]}: {profile["harness"]} is not on PATH of this server')
-    access = ask_setup.decide(profile['harness'], ask_setup.engine_name(), profile)
-    if own_code and not access.blocker and access.mode != own_code:      # asked for a mode this agent does not run
-        raise ValueError(f'own_code {own_code} cannot run here: {access.note}')
     found = blockers(profile)
     if found:
         raise Refused(found)
@@ -148,6 +126,8 @@ class Refused(ValueError):
 def blockers(profile, max_age=300):
     """What keeps `profile` from starting here ([] when it starts): hicrun.setup.start.check, kept for some minutes."""
     from hicrun.setup import start
+    if profile.get('own_code'):          # retired 12-11 (hicrun.setup.ask.decide)
+        return [start.own_code_gone(profile)]
     if profile['harness'] not in ('claude', 'codex'):
         return []
     return start.check(profile['harness'], profile, max_age=max_age)
@@ -194,9 +174,9 @@ def parse_cores(value):
 
 
 def submit(question, data_items=(), profile_name=None, via='web', user=None, assets=None, parameters=(), model=None,
-           own_code=None, cores=None, session=None, run=None):
+           cores=None, session=None, run=None):
     """Record a question as a queued session and return its id. `assets` is an offered ref name (or None: the version
-    the server runs with); `parameters` the lines (or dicts) of parse_parameters; `model` and `own_code` replace the
+    the server runs with); `parameters` the lines (or dicts) of parse_parameters; `model` replaces the
     profile's (as_chosen); `cores` the cores the run may use (parse_cores: its calls and the agent's own code).
     `session`: a finished job this question follows up (follow_up; the rest is that job's). `run`: 'interactive' (the
     default: the person comes back, the agent may ask) or 'headless' (it runs to the end; hicrun.setup.ask.RUNS)."""
@@ -206,7 +186,7 @@ def submit(question, data_items=(), profile_name=None, via='web', user=None, ass
         return follow_up(session, question, via, user)
     cores = parse_cores(cores)
     run = ask_setup.check_run(run)
-    profile, items = validate(question, data_items, profile_name, model, own_code)
+    profile, items = validate(question, data_items, profile_name, model)
     version = asset_versions.resolve(assets if isinstance(assets, str) or assets is None else assets.get('ref'))
     fixed = parse_parameters(parameters)
     sid = ask_setup.new_id()
@@ -214,7 +194,7 @@ def submit(question, data_items=(), profile_name=None, via='web', user=None, ass
     folder.mkdir(parents=True)
     spec = {'question': question.strip(), 'data': items,
             'profile': {'name': profile['name'], 'harness': profile['harness'], 'model': profile['model']},
-            'own_code': own_code or None, 'assets': version, 'parameters': fixed, 'cores': cores, 'run': run,
+            'assets': version, 'parameters': fixed, 'cores': cores, 'run': run,
             'submitted_by': user or getpass.getuser(), 'via': via}
     record = {'id': sid, 'question': spec['question'], 'agent': profile['harness'], 'model': profile['model'],
               'status': 'queued', 'queued_at': now(), 'queued_seq': time.time_ns(), 'started': None, 'ended': None,
@@ -290,7 +270,7 @@ def run_queued(sid):
         raise SystemExit(f'hic ask: no queued session {sid}')
     spec = record['spec']
     try:
-        profile = as_chosen(profiles.get(spec['profile']['name']), spec['profile'].get('model'), spec.get('own_code'))
+        profile = as_chosen(profiles.get(spec['profile']['name']), spec['profile'].get('model'))
         env = profiles.resolved_env(profile)
     except ValueError as exc:            # the profile changed since the submission
         return _fail(folder, record, str(exc))
@@ -363,7 +343,10 @@ def first_reading(result):
     if len(rows) < 3 or not set(rows[1]) <= set('|-: '):
         return ''
     cells = [c.strip() for c in rows[2].strip('|').split('|')]
-    return f'{cells[0].split(" (")[0]}: {cells[-1]}'[:160] if len(cells) > 1 else ''
+    if len(cells) < 2:
+        return ''
+    said = f'{cells[0].split(" (")[0]}: {cells[1]}'          # the value column (a third column is its basis)
+    return said if len(said) <= 160 else said[:160].rsplit(' ', 1)[0] + ' …'      # cut at a word, not in a number
 
 
 def finished(sid, work=None):
@@ -382,14 +365,30 @@ def paused_text(record):
         rec = calls.record(i)
         jobs_ = f', jobs {rec.get("jobs_done", 0)}/{rec["jobs_total"]}' if rec and rec.get('jobs_total') else ''
         on.append(f'call {i}' + (f' ({rec.get("name")}{jobs_})' if rec else ''))
-    return (f'Paused until {" and ".join(on) or "its calls"} end{"s" if len(on) == 1 else ""}: the agent handed its '
-            'wait to this server, which resumes it with the result.')
+    return (f'Paused until {"the first of " if len(on) > 1 else ""}{", ".join(on) or "its calls"} ends: the agent '
+            'handed its wait to this server, which resumes it with the result.')
 
 
-def _woken(record):
-    """True when every call a paused session waits on has ended (or is gone)."""
-    from hicrun import calls
-    return all(not (rec := calls.record(i)) or calls.state(rec) != 'running' for i in record.get('waiting_on') or [])
+SETTLE = 30          # seconds: calls that end this close together wake the agent once
+
+
+def _woken(record, now=None):
+    """True when a paused session's agent is to be resumed: every call it waits on has ended, or the first of them
+    ended SETTLE seconds ago (12-11, Q40: waiting for a whole batch held a quick follow-up 25 minutes; calls ending
+    within SETTLE of each other give one resume)."""
+    from hicrun import calls, runlog
+    ended = []
+    for i in record.get('waiting_on') or []:
+        rec = calls.record(i)
+        if rec and calls.state(rec) == 'running':
+            continue
+        try:        # when it ended: its record's last write (gone: at once)
+            ended.append((runlog.calls_dir() / f'{i}.json').stat().st_mtime if rec else 0)
+        except OSError:
+            ended.append(0)
+    if not ended:
+        return False
+    return len(ended) == len(record.get('waiting_on') or []) or (now or time.time()) - min(ended) >= SETTLE
 
 
 def status(sid):

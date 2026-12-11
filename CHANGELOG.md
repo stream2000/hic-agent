@@ -119,6 +119,26 @@ a colleague.
 
 ### For people who use the engine
 
+- **Agents run with full access; no allow rules, no restricted mode (12-11).** `hic ask` and `hic serve` run Claude
+  Code and Codex as the person's own agent with full access. A person's own Codex is started the same way
+  (`codex --sandbox danger-full-access`); `hic doctor` and the FAQ say so. The Codex rules file
+  (`~/.codex/rules/hicagent.rules`) is no longer written; `hic setup agents` (the installer runs it) removes the one an
+  earlier version wrote. A `hic serve` profile that still sets `own_code` is refused with a line that says to remove it.
+
+- **From a trial with CustardPy users.** An agent whose own sandbox stops `hic` says what access it needs instead of
+  redoing the analysis. `hic serve` runs as many questions at a time as the machine has 16-core shares (at
+- **One place for a session's figures and tables; the answer shown as written.** When a call of a session ends, its
+  figures and the tables its page names are placed in the session's `figures/` and `tables/` (hard links, named
+  `call-<n>-…`); the agent's own are written there, and pictures or tables its answer names from elsewhere join them
+  when it is recorded. The session page, the report, the Figures tab, `hic_job`'s figure list and `figure=N`, and the
+  zip all read that folder, so a figure appears once (the report draws no figures of its own and links the folder's
+  where they are). The answer is shown as the agent wrote it: its calls as markers linking to one line per call (what
+  it read and how, its state, its problems, its result page), its pictures numbered; the "In short" box, the per-question
+  layout, the headless layout, record panels and folds are gone. A question is called stopped only when the record
+  says so. The Data of a session is its dataset names; the files it was given are listed in its README only. The
+  Download zip is the session folder and the result pages of the calls the answer cites (`hic export` makes the replay
+  bundle). A numbered list keeps its numbers across a table, an answer's table headings wrap, the agent's question
+  card renders its `code`, and `library_qc` keeps each legend inside its panel.
 - **From a trial with CustardPy users.** Codex runs hic's analysis commands without asking and outside its sandbox:
   `hic setup agents` writes `~/.codex/rules/hicagent.rules` from the same list the Claude Code skill allows (the
   sandbox mode and approval setting are not changed); an agent whose own sandbox stops `hic` says what access it needs

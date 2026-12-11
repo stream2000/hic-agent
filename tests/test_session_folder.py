@@ -120,52 +120,37 @@ def test_a_session_export_unpacks_to_the_same_layout_with_its_readme_on_top(work
     assert str(work) not in zipfile.ZipFile(archive).read('README.md').decode()
 
 
-def test_a_job_counts_the_sessions_own_figures_with_the_reports(queue_env, monkeypatch):
+def test_a_job_lists_the_figures_of_the_session_folder(queue_env, monkeypatch):
     folder = _two_calls(queue_env, monkeypatch)
     _own_files(folder)
     session_folder.finish(queue_env, SID, tidy_up=True)
-    shown = folder / 'report' / 'figures'
-    shown.mkdir(parents=True)
-    (shown / '01-decay.png').write_bytes(PNG)
-    (shown / 'figures.json').write_text(json.dumps([{'name': 'decay', 'title': 'Decay curves', 'file': '01-decay.png'}]))
+    (folder / 'figures' / 'call-1-decay_curve.png').write_bytes(PNG)        # a call's figure, placed as it ended
     text = mcp_http.job_text(SID)
-    assert 'Decay curves' in text and 'figures/ma-1.png' in text and str(folder) in text
-    content, error = mcp_http.call('hic_job', {'id': SID, 'figure': 3})
+    assert 'figures/call-1-decay_curve.png' in text and 'figures/ma-1.png' in text and str(folder) in text
+    content, error = mcp_http.call('hic_job', {'id': SID, 'figure': 2})
     assert not error and content[0]['type'] == 'image'
 
 
-def test_the_model_and_own_code_chosen_at_submit_are_recorded_and_a_mode_that_cannot_run_is_refused(queue_env, monkeypatch):
+def test_the_model_chosen_at_submit_is_recorded_and_run_again_takes_it(queue_env, monkeypatch):
     monkeypatch.setattr(jobs.profiles, 'get', lambda name: {'name': 'Claude Code', 'harness': 'claude', 'model': 'opus',
                                                             'env': {}, 'note': ''})
-    sid = jobs.submit('q', [], None, model='claude-sonnet-5-5', own_code='off')
+    sid = jobs.submit('q', [], None, model='claude-sonnet-5-5')
     spec = json.loads((queue_env / 'sessions' / sid / 'session.json').read_text())['spec']
-    assert spec['profile']['model'] == 'claude-sonnet-5-5' and spec['own_code'] == 'off'
+    assert spec['profile']['model'] == 'claude-sonnet-5-5' and 'own_code' not in spec
     plain = json.loads((queue_env / 'sessions' / jobs.submit('q', [], None) / 'session.json').read_text())['spec']
-    assert plain['profile']['model'] == 'opus' and plain['own_code'] is None
-    assert json.loads((queue_env / 'sessions' / jobs.submit('q', [], None, own_code='host') / 'session.json')
-                      .read_text())['spec']['own_code'] == 'host'
-    with pytest.raises(ValueError, match='own_code is one of host, off'):
-        jobs.submit('q', [], None, own_code='sandbox')         # retired 12-11: the agent is the person's own
-    assert [m for m, _ in jobs.own_code_choices(jobs.profiles.get(None))] == ['host', 'off']
-    monkeypatch.setattr(jobs.profiles, 'get', lambda name: {'name': 'Fixed', 'harness': 'claude', 'model': '', 'env': {},
-                                                            'note': '', 'own_code': 'off'})
-    with pytest.raises(ValueError, match="fixed"):
-        jobs.submit('q', [], None, own_code='host')
-    assert jobs.own_code_choices(jobs.profiles.get(None)) == [('off', jobs.ask_setup.decide('claude', 'docker', {
-        'own_code': 'off'}).note)]
+    assert plain['profile']['model'] == 'opus'
     from hicrun.serve import web
-    again = web.form_from(sid)
-    assert again['model'] == 'claude-sonnet-5-5' and again['own_code'] == 'off'
+    assert web.form_from(sid)['model'] == 'claude-sonnet-5-5'
 
 
-def test_hic_submit_passes_the_choices_and_refuses_one_that_cannot_run(queue_env):
+def test_hic_submit_passes_the_model_and_refuses_the_retired_own_code(queue_env):
     def call(name, **args):
         reply = mcp_http.handle_body(json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
                                                  'params': {'name': name, 'arguments': args}}))
         return reply['result']['content'][0]['text'], reply['result']['isError']
-    text, failed = call('hic_submit', question='q', model='other-model', own_code='host')
+    text, failed = call('hic_submit', question='q', model='other-model')
     sid = text.split()[1]
     spec = json.loads((queue_env / 'sessions' / sid / 'session.json').read_text())['spec']
-    assert not failed and spec['profile']['model'] == 'other-model' and spec['own_code'] == 'host'
-    text, failed = call('hic_submit', question='q', own_code='sandbox')
-    assert failed and 'own_code is one of host, off' in text
+    assert not failed and spec['profile']['model'] == 'other-model'
+    text, failed = call('hic_submit', question='q', own_code='host')
+    assert failed and 'unknown parameter own_code' in text

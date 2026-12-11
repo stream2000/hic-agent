@@ -18,28 +18,24 @@ data, the number of calls and of problems (coloured only when there are some), t
 session's folder on the server, to copy into a shell. The list on the **left** holds the page's sections in the order
 you read them, then each call with a dot for its state and its time:
 
-- **Overview**: the answer the agent wrote, laid out by question and joined to the run's records.
-    - **In short** (when there are several questions): the conclusion of each, as the agent wrote it, with a link.
-    - **One section per question**: the conclusion first (its values marked), the figure it rests on with *What was
-      done* and *What it depends on* beside it, then the agent's tables. Each number the agent cites carries a small
-      marker, the number of the call it comes from: click it and that call's **record** opens in place. Under each
-      figure and table, *Computed on* says, from the records, on which maps, chromosomes, resolution and depth its
-      calls computed, and which settings the agent changed.
-    - **Records behind this answer**, at the foot of each section: one chip per call the section cites. A record gives
-      what the call computed on, the choices set by the agent or by a library rule (the rest counted as defaults),
-      what to keep in mind, its main reading and a link to its page. A call that failed and was run again is the
-      *Earlier try* of the call that ran it again, and neither is counted as failed; a caveat of the design several
-      calls share (one unit a condition) is said once.
-    - **Calls no answer uses, and the run as a whole**, folded at the end: the other calls' records, questions stopped
-      before an answer, the figures the answer does not show, the run in a few lines, how to take it home.
-- **Figures**: every figure of the session: those drawn from the calls' tables, the agent's own, the calls' own.
+- **Overview**: the answer the agent wrote, as it wrote it, then what the run recorded.
+    - **The answer**, in the agent's order (`hic session answer --help` asks for the conclusion first). Each call it
+      cites, "(call 9)", is a small marker linking to that call's line below; each picture it shows carries its number
+      among the session's figures.
+    - **More figures of this session** (folded): the session's figures the answer does not show. A session of calls
+      with no answer (calls made with `hic_run`) shows them open.
+    - **Calls**: one line per call, from its record: what it read and how (maps, region, chromosomes, resolution,
+      depth; a value the agent set says so), its state, its problems, its result page. A question is said to be
+      stopped only when the session's record says so.
+- **Figures**: the session's figures, numbered as `hic_job` numbers them: the files of its `figures/` folder, where each
+  call's figures are placed when it ends and the agent's own are written.
 - **Calls**: each call with its analysis, data, result and time.
 - **Files**: the session's folder ([below](#looking-at-the-files-of-a-session)); on the pages of `hic ui` and `hic serve`,
   not in a copy.
 - **Log**: the agent's steps, a list on the left and the step you choose on the right: a command with what it printed,
   or a message as the agent wrote it. A command that ran a hic call shows the call's dot and links to it.
 
-![A session page: the title with its state, the summary card, the list of sections and calls on the left, and the answer by question with the records behind it](images/session-page.png)
+![A session page: the title with its state, the summary card, the list of sections and calls on the left, the answer as the agent wrote it and one line per call below](images/session-page.png)
 
 Each call opens on its own page, with the session's list still on the left: its result page (below), its tables and
 figures, its files.

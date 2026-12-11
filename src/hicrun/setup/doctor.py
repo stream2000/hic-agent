@@ -45,11 +45,16 @@ def _free(path):
         return None
 
 
+CODEX_FULL = 'codex --sandbox danger-full-access'      # a person's own Codex: hic writes ./hic and starts containers
+
+
 def version():
     """'hicrun <version> (<commit>)' of this checkout."""
     text = (repo() / 'pyproject.toml').read_text() if (repo() / 'pyproject.toml').is_file() else ''
     m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
     commit = run_text(['git', '-C', str(repo()), 'rev-parse', '--short', 'HEAD']) if (repo() / '.git').exists() else ''
+    if not commit and (repo() / 'COMMIT').is_file():        # a tarball install: the receipt the installer packs
+        commit = (repo() / 'COMMIT').read_text().strip()[:10]
     return f'hicrun {m.group(1) if m else "?"}' + (f' ({commit})' if re.fullmatch(r'[0-9a-f]{6,40}', commit) else '')
 
 
@@ -83,9 +88,9 @@ def check_assets():
     root = config.assets()
     if not (root / 'images.yaml').is_file():
         return 'fail', 'Library', f'no analysis library at {root}', 'rerun the installer (it fetches the library)'
-    n = {kind: len(list((root / kind).glob('*.yaml'))) for kind in ('measures', 'queries')}
-    return 'ok', 'Library', f'{root}: {n["measures"]} analyses (hic measure), {n["queries"]} composite analyses ' \
-        '(hic query)', ''
+    from hicrun import catalog
+    return 'ok', 'Library', f'{root}: {len(catalog.measures())} measures (hic measure), {len(catalog.queries())} queries ' \
+        f'(hic query), {len(catalog.methods())} method notes', ''
 
 
 def engine_info():
@@ -239,13 +244,8 @@ def check_agents():
         text = f'{a["version"] or a["path"]}; {login}; skill {skill}'
         skill_fix = '' if skill == 'installed' else 'hic setup agents' if skill in ('missing', 'outdated') else \
             f'{agents.link_path(a["name"])} is not hic\'s: move it away, then hic setup agents'
-        if a['name'] == 'codex':          # the rules file that lets Codex run hic outside its sandbox (agents.py)
-            rules = agents.codex_rules_state()
-            text += ('; hic\'s analysis commands run without approval, outside its sandbox (rules)' if rules == 'installed'
-                     else f'; rules {rules}: hic\'s commands stay in its sandbox, where they cannot write ./hic')
-            if rules != 'installed' and not skill_fix:
-                skill_fix = 'hic setup agents' if rules != 'other' else \
-                    f'{agents.codex_rules_path()} is not hic\'s: move it away, then hic setup agents'
+        if a['name'] == 'codex':          # hic writes ./hic and starts containers, which Codex's sandbox does not allow
+            text += f'; start it with full access so hic can run: {CODEX_FULL}'
         if not a['logged_in']:            # the agent says so itself (agents.detect asks it): its run cannot start
             from hicrun.setup import start
             blocker = start.logged_out(a['name']) if a['name'] in ('claude', 'codex') else None
@@ -290,26 +290,24 @@ def check_disk():
     return rows + [check_engine_disk()]
 
 
-def check_own_code():
-    """How headless Claude Code and Codex (hic ask, hic serve) run code of their own here (hicrun.setup.ask.decide, the
-    rule each run follows), each started once as a run would start it (hicrun.setup.start.check: `--version`). Rows: the agents that start, then one warn row a blocker with its fix (a
-    login is said on the agent's own line)."""
+def check_headless():
+    """How headless Claude Code and Codex (hic ask, hic serve) run here: with full access, as the person's own agent
+    (hicrun.setup.ask.decide), each started once as a run would start it (hicrun.setup.start.check: `--version`). Rows:
+    the agents that start, then one warn row a blocker with its fix (a login is said on the agent's own line)."""
     from hicrun.setup import agents, ask, start
     eng = engine_info().get('name')
     installed = {a['name'] for a in agents.detect()}
-    said, rows = {}, []
+    said, rows = [], []
     for agent, label in (('claude', 'Claude Code'), ('codex', 'Codex')):
         access = ask.decide(agent, eng, cli=True)
         found = [b for b in start.check(agent, max_age=600, cli=True) if b.kind not in ('login', 'installed')] \
             if agent in installed else [b for b in [access.blocker] if b]
         if found:
-            rows += [('warn', 'Own code', f'headless {label}: {b.reason}', f'{b.fix}; then {start.THEN_DOCTOR}')
-                     for b in found]
+            rows += [('warn', 'Headless', f'{label}: {b.reason}', f'{b.fix}; then {start.THEN_DOCTOR}') for b in found]
         else:
-            said.setdefault(access.note + ('' if agent in installed else ' (not installed)'), []).append(label)
+            said.append(label + ('' if agent in installed else ' (not installed)'))
     if said:
-        rows.insert(0, ('ok', 'Own code', '; '.join(f'headless {" and ".join(who)}: {note}'
-                                                    for note, who in said.items()), ''))
+        rows.insert(0, ('ok', 'Headless', f'{" and ".join(said)}: full access, as your own agent on this machine', ''))
     return rows
 
 
@@ -323,24 +321,10 @@ def checks(disk=False):
     if disk:
         rows += check_disk()
     rows.append(('ok', 'CPU budget', config.cores_text(), ''))
-    rows += check_own_code()
+    rows += check_headless()
     from hicrun import settings
     rows.append(settings.doctor_row())
     return [r for r in rows + check_agents() if r]
-
-
-def codex_sandbox_starts():
-    """Whether Codex's own sandbox can start on this machine (None when it cannot be told): Codex runs each command in
-    bubblewrap, which needs unprivileged user namespaces, and some hosts do not allow them (Ubuntu 24.04's AppArmor
-    rule, a sysctl). Tested as bubblewrap uses them: a user namespace with the caller mapped to root."""
-    unshare = shutil.which('unshare')
-    if not sys.platform.startswith('linux') or not unshare:
-        return None
-    try:
-        return subprocess.run([unshare, '--user', '--map-root-user', 'true'], capture_output=True,
-                              timeout=10).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return None
 
 
 def start_lines(registered=None):
@@ -358,9 +342,7 @@ def start_lines(registered=None):
     if found:
         linked = [n for n in found if agents.status().get(n) == 'installed']
         run = found[0] + (f' (or {", ".join(found[1:])})' if len(found) > 1 else '')
-        codex = ('. Codex\'s own sandbox cannot start on this machine (it needs user namespaces): hic\'s commands run, '
-                 'its other commands fail, so start it with codex --sandbox danger-full-access'
-                 if 'codex' in found and codex_sandbox_starts() is False else '')
+        codex = f'. Start Codex with full access so hic can run: {CODEX_FULL}' if 'codex' in found else ''
         return [('' if linked else 'Link the HiCAgent skill into your agents (hic setup agents); then ') +
                 f'cd to your project folder, run {run} and say what you want, e.g. "{say}"{codex}']
     if os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_CLIENT'):
@@ -410,7 +392,7 @@ def main(argv=None):
         print(f'\n{len(blocking)} blocking: {", ".join(blocking)}')
         return 1
     from hicrun.setup import agents
-    act = list(dict.fromkeys(r[1] for r in rows if r[0] == 'warn' and (r[1] in agents.AGENTS or r[1] == 'Own code')))
+    act = list(dict.fromkeys(r[1] for r in rows if r[0] == 'warn' and (r[1] in agents.AGENTS or r[1] == 'Headless')))
     if act:          # the library runs; an agent's run (hic ask, hic serve) waits for these
         print(f'\nReady for analyses. Before an agent runs here (hic ask, hic serve), act on: {", ".join(act)} (above).')
     else:

@@ -204,14 +204,14 @@ def stop(sid, number=None):
 
 
 def links(sid):
-    """Where the remote agent and its user see a session and take it home: its page, its bundle as a zip (the session
-    folder's layout with the calls' results and recorded inputs; the same download as a handed-over job's) and, last,
+    """Where the remote agent and its user see a session and take it home: its page, its zip (the session folder with
+    the result pages of the calls its answer cites; the same download as a handed-over job's) and, last,
     its folder on the server, for the user who works there over ssh (the paths the tools take stay relative)."""
     from hicrun.serve import base_url
     return (f'Result page (give it to the user; it opens in their browser through the same tunnel): '
             f'{base_url()}/session-{sid}.html\n'
-            f'The session as a zip (its folder: answer, scripts, figures, tables; its calls\' results and recorded '
-            f'inputs), for your own code: '
+            f'The session as a zip (its folder: answer, figures, tables, scripts; the result pages of the calls the answer '
+            f'cites), for your own code: '
             f'{base_url()}/export-{sid}.zip\n'
             f'{FOLDER}{_folder(sid)}')
 

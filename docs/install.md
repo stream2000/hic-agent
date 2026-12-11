@@ -56,7 +56,7 @@ Install where the maps and the compute are, and run the agent there. Where you s
 | Your situation | Install on | How you use it | What your agent can do |
 |---|---|---|---|
 | Your maps are on a server you reach (the usual case; recommended) | that server | any way that runs the agent on that machine: a terminal over ssh, VS Code or Cursor Remote-SSH, or an agent app whose workspace is on the server. `cd` to your project and run `claude` or `codex`: the installer linked the skill into it. `hic serve` is not needed; `hic ui` shows the result pages (forward its port) | Everything. It calls hic in its own shell with your permissions, reads every result file, writes and runs its own code next to the library, and uses your other tools. This is the agent the evaluation measures |
-| You want to stay in the app on your laptop (Claude Code, Codex, the Claude desktop app) | that server, then `hic serve` there | open the SSH tunnel and register the endpoint with the lines `hic serve --print-mcp-config` prints, then ask in your app ([From your laptop's app](serve.md#from-your-laptops-app)) | The library's analyses through the MCP tools. A whole question can be handed to the agent on the server, which runs there as the operator's own agent, with code of its own. Your laptop agent cannot read the server's files; it downloads a session to work on it locally |
+| You want to stay in the app on your laptop (Claude Code, Codex, the Claude desktop app) | that server, then `hic serve` there | open the SSH tunnel and register the endpoint with the lines `hic serve --print-mcp-config` prints, then ask in your app ([From your laptop's app](serve.md#from-your-laptops-app)) | The library's analyses through the MCP tools. A whole question can be handed to the agent on the server, which runs there with full access, as the operator's own agent. Your laptop agent cannot read the server's files; it downloads a session to work on it locally |
 | You do not use a terminal | nothing: the lab's server runs `hic serve` | its Submit page and session pages in a browser | Ask a question; read the answer, what it rests on, the figures |
 | You want to try it on a Mac | the Mac, with Colima (about 20 GB of images in its virtual machine) | for trying it, on the [example maps](your-data.md#example-data); for real data, install on the server that holds it | As the first row, on small data |
 
@@ -157,27 +157,23 @@ question pulls two more images, and with the light image the three came to about
 
 ////
 
-/// details | Codex in its sandbox
+/// details | Codex: start it with full access
 
-On the first route Claude Code and Codex both run hic's analysis commands without asking (`hic list`, `describe`,
-`samples`, `query`, `measure`, `compare`, `register`, `wait` and the other read and run commands) and restrict nothing
-else. For Claude Code the skill says so; for Codex, `hic setup agents` (the installer runs it) writes a rules file of
-Codex's own, `~/.codex/rules/hicagent.rules`, with the same list: Codex runs those commands outside its sandbox,
-because they write the work folder `./hic` in your project folder and start containers, which the sandbox does not
-allow. Your Codex sandbox mode and approval setting are not changed: `hic python`, `hic ask`, `hic clean`,
-`hic setup`, `hic export` and every other command go through them as before. `hic setup agents --remove` removes the
-file.
-
-Codex without a terminal (`codex exec`, in a script) needs one more word in a folder that is not a git repository:
+Codex runs every command in a sandbox of its own, where `hic` cannot write its work folder `./hic` or start containers.
+Start it with full access, so it runs commands with your own permissions as your shell does:
 
 ```sh
-codex exec --skip-git-repo-check "Register my maps in /data/project/maps as project and check their quality"
+codex --sandbox danger-full-access
 ```
 
-On a machine where Codex's sandbox cannot start at all (no user namespaces, as on Ubuntu 24.04), hic's commands still
-run, but every other command fails (`bwrap: Creating new namespace failed`), reading a result file included: start
-Codex there with `--sandbox danger-full-access` (the installer's last line and `hic doctor` say so on such a machine).
-This is about your own Codex: `hic ask` and `hic serve` run Codex with full access.
+Without a terminal (`codex exec`, in a script), in a folder that is not a git repository, add one more word:
+
+```sh
+codex exec --sandbox danger-full-access --skip-git-repo-check "Register my maps in /data/project/maps as project and check their quality"
+```
+
+`hic ask` and `hic serve` start Codex this way already. Claude Code needs nothing: the skill lets it run hic's analysis
+commands without asking.
 
 ///
 

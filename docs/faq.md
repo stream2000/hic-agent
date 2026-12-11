@@ -15,11 +15,11 @@ into Claude Code, Codex, Gemini CLI and Antigravity; `hic ask` starts Claude Cod
 only from MCP uses the MCP endpoint of `hic serve`. The paper's runs used Codex with GPT-6.2 Sol and with a local
 Qwen4-35B.
 
-**Which commands does the agent run without asking?** In Claude Code and Codex: `hic list`, `describe`,
-`datasets`, `samples`, `query`, `measure`, `compare`, `ledger`, `problems`, `wait`, `history`, `methods`, `guide`,
-`doctor`, `register` and `session` (Claude Code reads the list from the skill, Codex from the rules file
-`hic setup agents` writes, and runs them outside its sandbox). Anything else (`hic python`, `export`, `clean`,
-`setup`, a script of its own) asks you first, as your permission settings say.
+**Which commands does the agent run without asking?** Claude Code, while the skill is in use: `hic list`,
+`describe`, `datasets`, `samples`, `query`, `measure`, `compare`, `figure`, `ledger`, `problems`, `wait`, `history`,
+`methods`, `guide`, `doctor`, `register` and `session`; anything else (`hic python`, `export`, `clean`, `setup`, a script
+of its own) asks you first, as your permission settings say. Codex: start it with full access
+(`codex --sandbox danger-full-access`) so `hic` can run ([Codex cannot run hic](#codex-cannot-run-hic)).
 
 **Can I use it without an agent?** Yes. `hic list` and `hic describe <name>` show the analyses; `hic measure`,
 `hic query` and `hic compare` run them and print the same result pages ([Commands](commands.md) has a line for each); `import hicrun` gives the same calls in
@@ -135,33 +135,19 @@ hic setup agents
 Codex runs every command inside a closed-off area of its own (its sandbox), where `hic` cannot save its results (the
 `./hic` folder in your project folder) or start its analyses. You see `[Errno 30] Read-only file system: '.../hic'`,
 or Codex asks for approval before every `hic` call, or, run from a script (`codex exec`) where nobody can approve, it
-writes analysis code of its own instead. `hic setup agents` gives Codex a rules file that lets hic's analysis
-commands run outside the sandbox; nothing else changes. `hic doctor`'s line for Codex says whether the file is there.
-
-Close Codex. **You type:**
+writes analysis code of its own instead. On a server that does not allow its sandbox at all (Ubuntu 24.04), every
+command fails with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. Start Codex with full access: it
+then runs commands with your own permissions, as you do in your shell, and `hic` runs. Close Codex. **You type:**
 
 ```sh
-hic setup agents
+codex --sandbox danger-full-access
 ```
 
-Then start Codex again in your project folder. Run from a script in a folder that is not a git repository, Codex
+`hic ask` and `hic serve` start Codex this way already. Run from a script in a folder that is not a git repository, Codex
 refuses to start ("Not inside a trusted directory"); add `--skip-git-repo-check`:
 
 ```sh
 codex exec --skip-git-repo-check "Check the quality of my maps"
-```
-
-///
-
-/// details | Codex: every command but `hic` fails ("bwrap: Creating new namespace failed")
-
-Codex's sandbox needs a Linux feature (user namespaces) that some servers do not allow, Ubuntu 24.04 among them.
-There `hic` still runs, but every other command fails, reading a result file included; `hic doctor` says so on such a
-server. Start Codex without its sandbox there: it then runs commands with your own permissions, as you do in your
-shell. This changes only your own Codex; no administrator is needed. **You type:**
-
-```sh
-codex --sandbox danger-full-access
 ```
 
 ///

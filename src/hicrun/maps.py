@@ -89,6 +89,86 @@ def prefer_normalization(name, record, params, samples, input_names):
 # ---------------------------------------------------------------------------------------- conversion, draws and weights
 
 WEIGHT_STEPS = ('hic_to_cool', 'map_draw', 'map_weights', 'map_depth')
+# `balancing` (a measure's parameter): how the compared maps are balanced. stored: each map's own vector (a .hic's
+# SCALE, else KR, carried by hic_to_cool; a cooler's weight column; per-chromosome ICE where a map has none);
+# cis_ice: every map fitted per chromosome; genome_ice: every map fitted genome-wide (a .hic converted with ICE).
+BALANCINGS = ('stored', 'cis_ice', 'genome_ice')
+MAP_WEIGHTS_SCOPE = {'stored': 'stored', 'cis_ice': 'cis-only', 'genome_ice': 'genome-wide'}
+STORED_VECTORS = (('SCALE', 'juicer_scale_mult'), ('KR', 'juicer_kr_mult'))     # read in this order
+
+
+def _resolved(params, line):
+    params['_resolved'] = params.get('_resolved', []) + [line]
+
+
+def resolve_balancing(name, record, params, given, samples, draw=None):
+    """Settle a measure's `balancing` once for the whole call, before its maps are converted: the weight column every
+    job reads (params weight) and the balancing in force (params balancing), with a 'Defaults resolved' line when they
+    differ from what was asked. A measure without the parameter is untouched.
+
+    stored: a .hic is read with the first of SCALE, KR that every compared .hic stores (the registry's list), as the
+    weight column hic_to_cool carries (juicer_scale_mult, juicer_kr_mult); a cooler with its weight column. It becomes
+    cis_ice when the call mixes .hic and cooler maps or a .hic stores neither vector (one balancing for every compared
+    map), and genome_ice when the call reads balanced trans contacts (a per-chromosome vector does not balance them).
+    A weight the caller names (a column, NONE) is read as named. On the drawn maps of an equal-depth branch only their
+    per-chromosome `weight` exists, and it is read."""
+    spec = (record.get('parameters') or {}).get('balancing')
+    if spec is None:
+        return
+    asked = params.get('balancing') or spec.get('default')
+    weight = str(params.get('weight') or 'weight')
+    if draw is not None:
+        if weight.startswith('juicer_'):
+            params['weight'] = 'weight'
+        return
+    if 'weight' in given and weight != 'weight':
+        if weight.startswith('juicer_') and asked != 'stored':
+            raise MeasureError(f'{name}: weight={weight!r} reads a .hic\'s stored vector, which is balancing=stored; '
+                               f'balancing={asked!r} fits ICE into the weight column: give one of the two')
+        return
+    if not samples:
+        return
+    hic = [s for s in samples if s.map_kind() == 'hic']
+    cool = [s for s in samples if s.map_kind() != 'hic']
+    effective, why = asked, ''
+    if asked == 'stored' and rs.reads_balanced_trans(record, params):
+        effective, why = 'genome_ice', 'this call reads balanced trans contacts, which a per-chromosome vector does not balance'
+    elif asked == 'stored' and hic and cool:
+        effective, why = 'cis_ice', ('the call compares .hic and cooler maps, which store different vectors: every map '
+                                     'is fitted per-chromosome ICE, one balancing for all')
+    elif asked == 'stored' and hic:
+        def stored(s):
+            rec = (s.record.get('files') or {}).get('hic') or s.map_record()[1]
+            return None if not rec or 'normalizations' not in rec else set(rec.get('normalizations') or [])
+        held = [stored(s) for s in hic]
+        if any(h is None for h in held):
+            effective, why = 'cis_ice', ('the registry does not list the vectors stored in '
+                                         + ', '.join(s.name for s, h in zip(hic, held) if h is None)
+                                         + ' (register the maps again to read them): every map is fitted per-chromosome ICE')
+        else:
+            common = set.intersection(*held)
+            pick = next(((v, col) for v, col in STORED_VECTORS if v in common), None)
+            if pick is None:
+                effective, why = 'cis_ice', ('not every compared .hic stores SCALE or KR (' + '; '.join(
+                    f'{s.name}: {", ".join(sorted(h)) or "none"}' for s, h in zip(hic, held))
+                    + '): every map is fitted per-chromosome ICE')
+            else:
+                params['weight'] = pick[1]
+                _resolved(params, f'balancing stored -> the .hic\'s own {pick[0]} vector ({pick[1]}), the first of '
+                                  f'{", ".join(v for v, _ in STORED_VECTORS)} every compared .hic stores; a decision: '
+                                  f'hic describe {name} --detail')
+    params['balancing'] = effective
+    if effective != asked:
+        _resolved(params, f'balancing {asked} -> {effective}: {why}; a decision: hic describe {name} --detail')
+
+
+def stored_vector_missing(params, conv):
+    """The converted maps (conv: the hic_to_cool result) that lack the stored vector params weight names: a .hic
+    the registry lists with SCALE may not hold it at this resolution."""
+    weight = str(params.get('weight') or '')
+    if not weight.startswith('juicer_'):
+        return []
+    return [n for n, j in conv.jobs.items() if not j.error and weight not in ((j.facts or {}).get('carried') or {}).values()]
 
 
 def _weight_param(name, record, params):
@@ -103,6 +183,15 @@ def _carried_weight(name, record, params):
     """True when the measure reads its maps with a Juicer vector carried by hic_to_cool (weight juicer_*_mult), so a
     .hic map needs no ICE for it."""
     return (_weight_param(name, record, params) or '').startswith('juicer_')
+
+
+def _converts_with_ice(name, record, params):
+    """Whether a .hic this measure reads is converted with genome-wide ICE: a measure with a `balancing` parameter only
+    under genome_ice (stored reads a carried vector, cis_ice fits per chromosome afterwards); any other measure unless
+    it reads a carried Juicer vector."""
+    if 'balancing' in (record.get('parameters') or {}):
+        return params.get('balancing') == 'genome_ice' and _ice_weight(name, record, params) is not None
+    return not _carried_weight(name, record, params)
 
 
 def _ice_weight(name, record, params):
@@ -133,8 +222,21 @@ def prepare(ds, name, record, params, given, samples, map_norm, job_extra, draw,
     of its own with its card, reused when done. Genome-wide ICE that did
     not converge changes no reading of a call that does not read balanced trans contacts (rs.reads_balanced_trans): for
     it a Choices line, not a problem."""
-    uris, notes, problems = _map_uris(ds, samples, params['resolution'], convert, draw=draw,
-                                      carried=_carried_weight(name, record, params))
+    def converted(hic, resolution, mode):
+        """convert, then a stored vector the converted maps do not all carry at this resolution turns the call to
+        cis_ice (resolve_balancing): every map then gets per-chromosome ICE from map_weights."""
+        conv = convert(hic, resolution, mode)
+        lacking = stored_vector_missing(params, conv)
+        if lacking:
+            asked = params['weight']
+            params.update(weight='weight', balancing='cis_ice')
+            _resolved(params, f'balancing stored -> cis_ice: {", ".join(lacking)} do not hold {asked} at '
+                              f'{rs.size(resolution)} (the registry lists the vector at another resolution): every '
+                              'map is fitted per-chromosome ICE')
+        return conv
+
+    uris, notes, problems = _map_uris(ds, samples, params['resolution'], converted, draw=draw,
+                                      carried=not _converts_with_ice(name, record, params))
     choices = []
     if not rs.reads_balanced_trans(record, params):
         for p in [p for p in problems if p['object'] == 'genome-wide balancing']:
@@ -148,7 +250,8 @@ def prepare(ds, name, record, params, given, samples, map_norm, job_extra, draw,
     if draw is None:
         ready['uris'], w = _map_weights(ds, name, record, params, given, samples, uris, map_norm, job_extra)
         ready.update(weights=w['line'], weight_scopes=w.get('scopes', {}), forced=w['forced'],
-                     why_forced=w.get('why_forced'))
+                     why_forced=w.get('why_forced'), forced_param=w.get('forced_param'),
+                     forced_value=w.get('forced_value'))
         ready['problems'] += w['problems']
         ready['choices'] += w['choices']
     return ready
@@ -200,7 +303,7 @@ def _map_uris(ds, samples, resolution, convert, draw=None, carried=False):
             stored = [s.name for s in hic if s.name in done and conv.jobs[s.name].extra.get('heavy_store')]
             notes.append(f'{len(done)} samples read from their .hic converted at {resolution} bp (hictk convert, '
                          + ('ICE balanced into weight; ' if mode == 'ICE' else
-                            'no ICE: this measure reads a carried Juicer vector; ')
+                            'no ICE (balancing stored reads the stored vector, cis_ice fits per chromosome after); ')
                          + f'Juicer vectors as juicer_*_mult columns): card {conv.folder}/CARD.md'
                          + (f'; {len(stored)} of them reused from the shared heavy-job store {config.heavy_store()} '
                             '(the same .hic file, parameters, image and conversion version; nothing recomputed)'
@@ -267,9 +370,11 @@ def _map_uris(ds, samples, resolution, convert, draw=None, carried=False):
 def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra=None):
     """(uris, {line, forced, problems, choices}): every map the measure reads with an ICE weight is checked once by map_weights
     (reused when done): a map whose weights are unusable or unconverged in the chosen chromosomes is recovered once
-    (prepare_weights retries) and every job reads the recovered copy. When the maps then differ in scope (one has only
-    cis-only weights) and the measure has a balance_scope parameter the caller did not set, every map is asked for
-    cis-only weights, so the compared maps share one balancing (forced True; params balance_scope becomes cis-only)."""
+    (prepare_weights retries; a map with no weight column is fitted per chromosome, or genome-wide for a reading of
+    balanced trans contacts) and every job reads the recovered copy. balancing cis_ice asks every map for
+    per-chromosome weights, genome_ice for genome-wide ones. When the maps then differ in scope (one has only cis-only
+    weights) and the measure has a balancing (or balance_scope) parameter the caller did not set, every map is asked
+    for cis-only weights, so the compared maps share one balancing (forced True; the parameter becomes cis_ice)."""
     weight = _ice_weight(name, record, params)
     none = {'line': '', 'forced': False, 'problems': [], 'choices': []}
     if weight is None or not samples:
@@ -289,17 +394,20 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
         return dict(zip(names, run.run_many(jobs, cores_per_job=int((step.get('cost') or {}).get('cores', 1)))))
 
     names = [s.name for s in samples]
-    checked = check(names, 'stored')
+    spec = record.get('parameters') or {}
+    key = 'balancing' if 'balancing' in spec else 'balance_scope' if 'balance_scope' in spec else None
+    cis_value = 'cis_ice' if key == 'balancing' else 'cis-only'
+    genome = params.get('balancing') == 'genome_ice' if key == 'balancing' else rs.reads_balanced_trans(record, params)
+    checked = check(names, 'genome-wide' if genome else 'stored')
     scopes = {n: (j.facts or {}).get('weight_scope') for n, j in checked.items() if not j.error}
     cis = sorted(n for n, sc in scopes.items() if sc == 'cis-only')
     forced = False
-    has_scope = 'balance_scope' in (record.get('parameters') or {})
-    if cis and len(cis) < len(scopes) and has_scope and 'balance_scope' not in given \
-            and params.get('balance_scope') != 'cis-only':
-        params['balance_scope'] = 'cis-only'
+    if cis and len(cis) < len(scopes) and key and key not in given and not genome \
+            and params.get(key) != cis_value:
+        params[key] = cis_value
         forced = True
         checked.update(check([n for n in names if n not in cis], 'cis-only'))
-    elif has_scope and params.get('balance_scope') == 'cis-only':
+    elif key and params.get(key) == cis_value:
         checked.update(check([n for n in names if scopes.get(n) != 'cis-only'], 'cis-only'))
     out, parts = dict(uris), []
     failed, loose, recovered = {}, {}, {}
@@ -322,7 +430,7 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
     if parts:
         line = (f'Weights recovered once per map (map_weights, {weight!r} at {params["resolution"]} bp; every job reads '
                 'the recovered copy): ' + '; '.join(parts) + '.')
-    info = {'forced': forced, 'problems': [], 'choices': [],
+    info = {'forced': forced, 'forced_param': key, 'forced_value': cis_value, 'problems': [], 'choices': [],
             'scopes': {n: (j.facts or {}).get('weight_scope') for n, j in checked.items() if not j.error}}
     if recovered:
         info['choices'].append({'param': 'weights', 'value': None, 'how': 'hicrun', 'default': None,
@@ -343,15 +451,16 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
             unit='maps', items=list(failed)))
     if forced:
         line += (f' {", ".join(cis)}: only per-chromosome (cis-only) ICE gave usable converged weights, so every one of '
-                 f'the {len(names)} maps is read with cis-only ICE weights (balance_scope=\'cis-only\'); give '
-                 "balance_scope='stored' to read each map with its own weights.")
+                 f'the {len(names)} maps is read with cis-only ICE weights ({key}={cis_value!r}); give '
+                 f"{key}='stored' to read each map with its own weights.")
         info['why_forced'] = f'{", ".join(cis)} has only cis-only weights; one balancing for every compared map'
     elif cis and len(cis) < len(scopes):
-        line += (f' {", ".join(cis)} carry only cis-only weights and the other maps genome-wide weights (this measure '
-                 'has no balance_scope).')
+        line += (f' {", ".join(cis)} carry only cis-only weights and the other maps genome-wide weights'
+                 + (' (genome-wide ICE did not converge on them).' if genome else ' (this measure has no balancing).'))
         info['problems'].append(rs.problem(
             'balance', 'balancing scope', f'{", ".join(cis)} carry only per-chromosome (cis-only) weights and the other '
-            'maps genome-wide weights.', 'the compared maps are balanced differently (this measure has no balance_scope)',
+            'maps genome-wide weights.', 'the compared maps are balanced differently'
+            + (' (genome-wide ICE did not converge on them)' if genome else ' (this measure has no balancing)'),
             'compare readings of maps balanced the same way, or say so', n=len(cis), of=len(scopes), unit='maps',
             items=cis))
     info['line'] = line.strip()

@@ -1,10 +1,10 @@
-"""A `hic query` or `hic measure` typed in a shell owns its work: the computation runs in a process of its own (its own
+"""A `hic query`, `hic measure` or `hic compare` typed in a shell owns its work: the computation runs in a process of its own (its own
 session and process group, its parent gone), and the command the shell started only follows it, printing what it
 prints and ending with its exit code. A closed terminal, a dropped ssh connection, a shell tool's time limit or a
 stopped agent ends the following, not the computing; `hic wait <call id>` picks the call up from its record
 (<work>/.calls/<id>.json, runlog.Running), and a rerun of the same command reuses its finished jobs either way.
 
-  run(argv)           what cli.py does for query and measure: start the worker, follow it, return its exit code
+  run(argv)           what cli.py does for query, measure and compare: start the worker, follow it, return its exit code
   stop(session_id)    stop the running calls of a session (hic ask stopped, hic serve's hic_cancel), as Ctrl-C does
 
 The worker is `python -m hicrun.detach run <id> <argv>` with HICRUN_CALL_ID=<id>: it runs the command in-process,
@@ -116,7 +116,7 @@ def follow(call_id, pid, folder, out=None, err=None, sleep=time.sleep):
 
 
 def run(argv):
-    """`hic <argv>` (query or measure) as a call of its own, followed here; the exit code."""
+    """`hic <argv>` (query, measure or compare) as a call of its own, followed here; the exit code."""
     call_id = ledger.new_id()[:6]
     folder = runlog.calls_dir()
     pid = spawn(call_id, argv, folder)

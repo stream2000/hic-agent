@@ -72,7 +72,8 @@ if [ -n "$tarball" ]; then
     git -C "$repo" archive "$commit" | tar -x -C "$work/hic-agent"
     git -C "$assets_repo" archive "$assets_commit" | tar -x -C "$work/hic-agent/assets"
     rm -rf "$work/hic-agent/eval"
-    printf 'hic-agent %s (%s), assets %s\n' "$ref" "${commit:0:10}" "${assets_commit:0:10}" >"$work/hic-agent/VERSION"
+    name="$ref "; case $commit in "$ref"*) name= ;; esac     # a commit given as the ref is named once
+    printf 'hic-agent %s(%s), assets %s\n' "$name" "${commit:0:10}" "${assets_commit:0:10}" >"$work/hic-agent/VERSION"
     # receipts the ledger reads where there is no .git (hicrun/provenance.py): without them every export of a
     # tarball install says the code and asset commits are unknown
     echo "$commit" >"$work/hic-agent/COMMIT"

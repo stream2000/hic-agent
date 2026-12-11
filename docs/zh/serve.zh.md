@@ -1,10 +1,10 @@
 ---
 title: "从笔记本上用，或当服务运行"
 status: current
-source: "docs/serve.md (git blob 44ec1036b457)"
+source: "docs/serve.md (git blob 0292c5ad970b)"
 ---
 
-> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob 44ec1036b457，2026-12-11 翻译）。原文改了，这里在同一个提交里跟着改。
+> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob 0292c5ad970b，2026-12-11 翻译）。原文改了，这里在同一个提交里跟着改。
 
 # 从笔记本上用，或当服务运行
 
@@ -68,7 +68,7 @@ From your laptop: one tunnel serves both the pages, in your browser, and /mcp, f
 
 ///
 
-直接在服务器上运行的 agent 比笔记本 app 里的能做得更多（[安装](install.zh.md)里比较了各条路）。笔记本上不用再装别的，也不在那里读任何东西。你的 agent 读不到服务器上的文件，也不能在那里跑代码。它用 `hic_run` 登记你的图（路径是服务器上的），然后要么自己用 `hic_run` 跑单个分析，要么用 `hic_submit` 把整个问题交给服务器上的 agent。每次跑完都给出结果页的链接，带图，经同一条隧道在你的浏览器里打开。一个 session 也可以打成 zip 下载，让你的 agent 用自己的代码处理那些表。
+直接在服务器上运行的 agent 比笔记本 app 里的能做得更多（[安装](install.zh.md)里比较了各条路）。笔记本上不用再装别的，也不在那里读任何东西。你的 agent 读不到服务器上的文件，也不能在那里跑代码。它用 `hic_run` 登记你的图（路径是服务器上的），然后要么自己用 `hic_run` 跑单个分析，要么用 `hic_submit` 把整个问题交给服务器上的 agent。每次跑完都给出结果页的链接，带图，经同一条隧道在你的浏览器里打开。一个 session 也可以打成 zip 下载（它的文件夹：回答、图、表、脚本，以及回答引用的调用的结果页），让你的 agent 用自己的代码处理那些表；重跑用的导出包是 `hic export`。
 
 /// details | 交出去的问题由哪个 agent 和模型回答（profile）
 
@@ -102,7 +102,7 @@ agent 在服务器上以运行 `hic serve` 的那个用户登录。`hic_profiles
 
 做完整的分析用这种方式：无头 agent 就是你在服务器上的那个 agent，用 hic，也跑自己的代码（画图、做表），它的对话也有记录。
 
-**模型和自己的代码。** 提交页上 Agent 旁边有一个 Model 列表：所选 profile 的 agent 在这里能用的模型，profile 的默认模型排第一，另有 other… 可以填任何完整的模型 id（`hic_submit model=`；`hic_profiles` 列出同样的模型）。hic 不维护模型名单：这些名字从 agent 和它的配置里读（profile 自己的网关，它响应 `/v1/models` 时；Codex 的模型目录，`codex debug models`；Claude Code 的 `--help` 里写的别名）。agent 不认的模型名会让作业马上失败，agent 自己的报错显示在页面上和 `hic_job` 里。agent 在这里起不来的 profile（没有登录，或起不来）显示为不可用，并写出原因和解决办法，`hic_submit` 也同样拒绝；没能开始的作业显示 Needs action 和解决办法，做完后按 Run again。Advanced 里的 How it runs 二选一：**interactive**（默认：你会回来看，agent 拿不准时可以停下来问你，按你的回复接着做，并画帮人读懂结果的图）和 **headless**（跑到底、不提问：拿不准就取合理的默认，写进「What it depends on」；页面先给结论，再按步骤给分析过程，然后是依赖什么，图折叠）。库的行为两边一样；`hic_submit run=interactive|headless`，`hic ask --headless`。Cores 给这个问题一个核数（`hic_submit cores=`；留空就用服务器的默认值）：它的调用用这么多核，agent 也被告知让自己的脚本用同样的数。Own code 只列出这台机器上能运行的方式（`hic_submit own_code=`；留空就用 profile 的设置）；每种方式是什么意思、谁能选，见[无头 agent 自己的代码](#the-headless-agents-own-code)。作业实际用的 agent、模型和自己代码的运行方式都会记录下来，显示在它页面的摘要卡和卡下那一行里，Run again 从它们开始填。通过工具工作的 agent 除非你要求，不会填这两项。
+**模型。** 提交页上 Agent 旁边有一个 Model 列表：所选 profile 的 agent 在这里能用的模型，profile 的默认模型排第一，另有 other… 可以填任何完整的模型 id（`hic_submit model=`；`hic_profiles` 列出同样的模型）。hic 不维护模型名单：这些名字从 agent 和它的配置里读（profile 自己的网关，它响应 `/v1/models` 时；Codex 的模型目录，`codex debug models`；Claude Code 的 `--help` 里写的别名）。agent 不认的模型名会让作业马上失败，agent 自己的报错显示在页面上和 `hic_job` 里。agent 在这里起不来的 profile（没有登录，或起不来）显示为不可用，并写出原因和解决办法，`hic_submit` 也同样拒绝；没能开始的作业显示 Needs action 和解决办法，做完后按 Run again。Advanced 里的 How it runs 二选一：**interactive**（默认：你会回来看，agent 拿不准时可以停下来问你，按你的回复接着做，并画帮人读懂结果的图）和 **headless**（跑到底、不提问：拿不准就取合理的默认，写进「What it depends on」；页面先给结论，再按步骤给分析过程，然后是依赖什么，图折叠）。库的行为两边一样；`hic_submit run=interactive|headless`，`hic ask --headless`。Cores 给这个问题一个核数（`hic_submit cores=`；留空就用服务器的默认值）：它的调用用这么多核，agent 也被告知让自己的脚本用同样的数。作业实际用的 agent 和模型都会记录下来，显示在它页面的摘要卡和卡下那一行里，Run again 从它们开始填。通过工具工作的 agent 除非你要求，不会填模型。
 
 **追问。** 作业结束后，在它的页面上按 Follow-up，或者用 `hic_submit session=<id>` 加上新问题，让同一个 agent 接着做。它接上那个作业的对话，数据和 profile 不变，所以记得它读过和跑过的东西。答案接在同一个 session 页面上第一个答案的后面，和对话式 session 一样。
 
@@ -156,7 +156,7 @@ hic_run  session="20261210-100710-1923"  answer="The loop-scale slope of P(s) is
 | 读一个表或文本文件 | `hic_result` 加 `file=<name>`：一次一页，每页都带表头，用 `from_row` 往下翻 |
 | 拿一张图 | `hic_result` 加 `file=<一个 .png>`（调用自己的图：`file=figures/<figure>.png`，结果页上写着），或对已完成的作业用 `hic_job` 加 `figure=N` |
 | 看结果页和它的图 | `hic_job` 和跑完的 `hic_run` 给的结果页链接，经隧道在浏览器里打开 |
-| 下载整次运行 | `hic_job`、跑完的 `hic_run` 和 session 页（Download）给的链接 `/export-<session>.zip`：即 `hic export --zip` 做的那个独立包（导出包）。解开后是 session 文件夹的布局，README 在最上面，旁边是结果页、记录的输入和重跑配方 |
+| 下载这个 session | `hic_job`、跑完的 `hic_run` 和 session 页（Download）给的链接 `/export-<session>.zip`：session 文件夹原样（README、回答、图、表、脚本、报告、日志），加上回答引用的调用的结果页（`calls/`）。重跑用的导出包（记录的输入、重跑配方）是 `hic export <session> <folder> --zip` |
 | 在服务器上动手 | 每个回复最后那行给的文件夹（"Folder on the server"），和 session 页摘要卡里的 "On the server" 是同一个 |
 
 接触图留在服务器上。
@@ -173,7 +173,7 @@ session 页左边列表里的 Files 按 README 的样子列出它的文件夹（
 
 | 文件夹里 | 放什么 |
 |---|---|
-| `README.md` | 什么在哪里：问题、agent、模型、自己代码的运行方式和时间；答案，每次 hic 调用和它在 `./hic` 里的位置及结果，每个脚本和它读写的文件，每张图和每个表；重跑的两种办法。session 结束时由 hic 从记录生成，不是模型写的 |
+| `README.md` | 什么在哪里：问题、agent、模型和时间；答案，每次 hic 调用和它在 `./hic` 里的位置及结果，每个脚本和它读写的文件，每张图和每个表；重跑的两种办法。session 结束时由 hic 从记录生成，不是模型写的 |
 | `answer.md` | 答案 |
 | `scripts/`、`figures/`、`tables/` | 无头 agent 自己的代码和它做出的东西（提示词告诉它这个布局；留在最上层的文件在结束时被挪到位，README 会写明） |
 | `report/` | session 的报告（`hic report`） |
@@ -197,13 +197,13 @@ hic 自己的结果留在 `./hic` 里，README 指向它们。这个布局之前
 
 回答交出去的问题的 agent 就是你自己的 agent，按 profile 是 Claude Code 或 Codex，由运行 `hic serve` 的那个账号在服务器上启动：你在那台机器的 shell 里用它能看到、能做的，它都能，文件、PATH、工具、Python 和网络都一样。Claude Code 跳过权限确认，Codex 以完全访问、不经批准运行。它的提示词要求它只在自己的会话目录和工作目录里写文件，不改输入文件。
 
-/// details | 登录凭据和它需要的信任、按 profile 设定的方式
+/// details | 登录凭据和它需要的信任
 
 agent 用那个账号的登录和权限运行，profile 的 `env`（比如 API key）在它的环境变量里（从不放在命令行上），所以能提交问题的人可以让 agent 读或改那个账号能读能改的东西。在没有账号的实验室服务器上，这和给人一个 shell 是同样的信任；只有对你愿意给这个账号的人，才把 `hic serve` 绑到网络上，和别人共用的机器上要用 `--auth` 启动（[启动](#start-it)）。
 
 运行结束时，不管怎么结束，agent 留下还在跑的 hic 调用都会被停掉（会话记下停了哪些），因为已经没人读它了；重跑会复用已完成的作业。
 
-管理者可以在 `profiles.yaml`（配置文件旁边）里给某个 profile 设 `own_code: off`：这时无头 Claude Code 只能跑 hic 的分析命令和读文件的命令，Codex 在它自己的工作区沙箱里运行命令（网络开着，hic 的文件夹可写），hic 的分析命令则经 `hic setup agents` 写在 profile 的 Codex 目录里的放行规则在沙箱外运行，所以作业照常启动；在 Codex 的沙箱起不来的机器上（没有用户命名空间），hic 拒绝这种方式。`hic doctor`（Own code）和每次运行的 `access:` 那一行会写用的是哪种方式。没写 `own_code` 的 profile 采用提交时选的方式（[把问题交出去](#two-ways-to-use-it)）；写了 `own_code` 的 profile 固定用它，提交别的值会被拒绝。
+没有受限的运行方式：`profiles.yaml` 里还写着 `own_code` 的 profile 会被拒绝，并给一行提示让你删掉它。
 
 ///
 
@@ -216,8 +216,8 @@ agent 用那个账号的登录和权限运行，profile 的 `env`（比如 API k
 | `serve_max_jobs` | 同时运行的问题数（默认不限：提交即开始；每个问题用它自己给的核数，不给就用全部）；设了它，其余的排队，排队中的问题，回复和页面会说它前面还有几个问题 |
 | `serve_asset_refs` | 提交页和 `hic_submit` 在当前运行的版本之外提供的库版本（[默认值和库](../customize.md#change-the-library)） |
 | `serve_public_url` | 放进工具返回的链接里的地址（默认：agent 的请求所到的地址） |
-| `serve_resume_on_wait` | 试行，默认关：无头 agent 把长时间的等待交给服务器（见下） |
+| `serve_resume_on_wait` | 默认开：agent 把长时间的等待交给服务器（见下）；关掉时它在 `hic wait` 里等 |
 
-**`serve_resume_on_wait`（试行）。** agent 先把所有互不依赖结果的调用都启动起来，再用一个 `hic wait` 等它们全部。一分钟后它们还在跑，`hic wait` 就把它们交给服务器：agent 的这一步就此完成，它结束这一轮，等这些调用都结束后服务器带着它们的结果接上它的对话（如果某个调用是 agent 启动的唯一一个，会先得到一行提示，请它把其他的也启动）。等待期间没有在跑的 agent，所以 shell 的时间限制和服务器重启都影响不到它。这时页面和 `hic_job` 显示 "Paused until call X ends"，Cancel 会停掉那个调用。答案和报告与一次没有暂停的运行相同。
+**`serve_resume_on_wait`（默认开）。** agent 先把所有互不依赖结果的调用都启动起来，再用一个 `hic wait` 等它们全部。一分钟后它们还在跑，`hic wait` 就把它们交给服务器：agent 的这一步就此完成，它结束这一轮，只要其中一个调用结束，服务器就接上它的对话（半分钟内相继结束的调用一起带回）。agent 读这些结果、启动由它们引出的下一步，再用一个 `hic wait` 把其余的交出去，所以短调用的下一步不必等长调用（如果某个调用是 agent 启动的唯一一个，会先得到一行提示，请它把其他的也启动）。等待期间没有在跑的 agent，所以 shell 的时间限制和服务器重启都影响不到它。这时页面和 `hic_job` 显示 "Paused until call X ends"（几个调用时是 "the first of"），Cancel 会停掉这些调用。答案和报告与一次没有暂停的运行相同。
 
 **下一步：**[回头再看和重放](../reproduce.md)。

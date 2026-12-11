@@ -157,11 +157,14 @@ def render(text, resolve=None, *, autolink=None, prepare_table=None):
         elif item:
             flush()
             tag = 'ol' if item[1][0].isdigit() else 'ul'
+            # a numbered list that goes on after a table or a paragraph keeps its numbers (2. after 1.)
+            first = int(re.match(r'\d+', item[1])[0]) if tag == 'ol' else 1
             items = [item[2]]
             while i < len(lines) and (item := LIST.match(lines[i])) and item[1][0].isdigit() == (tag == 'ol'):
                 items.append(item[2])
                 i += 1
-            blocks.append(f'<{tag}>' + ''.join(f'<li>{inline_text(value)}</li>' for value in items) + f'</{tag}>')
+            start = f' start="{first}"' if first != 1 else ''
+            blocks.append(f'<{tag}{start}>' + ''.join(f'<li>{inline_text(value)}</li>' for value in items) + f'</{tag}>')
         elif '|' in line and i < len(lines) and '|' in lines[i] and all(map(DIVIDER.fullmatch, cells(lines[i]))):
             flush()
             i += 1

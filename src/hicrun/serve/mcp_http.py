@@ -36,8 +36,8 @@ TOOLS = [
      'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'hic_submit', 'title': 'submit a question',
      'description': 'Hand a whole question over, in the user\'s words: an agent on the server answers it with '
-                    'HiCAgent (hic_profiles says whether it runs code of its own there). Leave model and own_code '
-                    'out unless the user asks for one. Returns a job id at once; follow it with hic_job wait=50.',
+                    'HiCAgent, with full access there, as the server account\'s own agent. Leave model out unless '
+                    'the user asks for one. Returns a job id at once; follow it with hic_job wait=50.',
      'inputSchema': {'type': 'object', 'properties': {
          'question': _STR, 'data': {'type': ['string', 'array'], 'items': _STR,
                                     'description': 'a registered dataset, or files on the server: contact maps, and '
@@ -53,8 +53,6 @@ TOOLS = [
                  'description': 'interactive (default): the agent may stop with a question for the user and draws '
                                 'figures for a reader; headless: it runs to the end with no questions, and its page puts '
                                 'the analysis process first'},
-         'own_code': {'type': 'string', 'enum': ['host', 'off'],
-                      'description': "default the profile's; off runs the library's analyses only"},
          'session': {**_STR, 'description': 'a finished job\'s id: the question is a follow-up to it, answered by the same '
                                             'agent conversation and shown on its page (its data and profile are kept)'}},
          'required': ['question']}},
@@ -74,13 +72,15 @@ TOOLS = [
                     'page link. wait=50 waits up to 50 s: call again until it ends. from= reads a long answer on; '
                     'figure=N returns one of its figures.',
      'inputSchema': {'type': 'object', 'properties': {
-         'id': _STR, 'wait': {'type': 'integer', 'default': 0}, 'from': {'type': 'integer'},
-         'figure': {'type': 'integer'}}, 'required': ['id']}},
+         'session': {**_STR, 'description': 'the job id hic_submit gave'}, 'id': {**_STR, 'description': 'the same, as '
+                                                                                   'the replies write it'},
+         'wait': {'type': 'integer', 'default': 0}, 'from': {'type': 'integer'}, 'figure': {'type': 'integer'}}}},
     {'name': 'hic_cancel', 'title': 'cancel a job or a call',
      'description': 'Cancel a queued job or stop a running one; with a hic_run session id, stop its running calls (run=N: '
                     'that run\'s call). A rerun reuses the finished jobs.',
-     'inputSchema': {'type': 'object', 'properties': {'id': {**_STR, 'description': 'a job id or a hic_run session id'},
-                                                      'run': {'type': 'integer'}}, 'required': ['id']}},
+     'inputSchema': {'type': 'object', 'properties': {'session': {**_STR, 'description': 'a job id or a hic_run session id'},
+                                                      'id': {**_STR, 'description': 'the same'},
+                                                      'run': {'type': 'integer'}}}},
 ]
 INSTRUCTIONS = (
     'HiCAgent: verified Hi-C and Micro-C analyses (A/B compartments, TADs and boundaries, loops, contact decay P(s), '
@@ -89,7 +89,6 @@ INSTRUCTIONS = (
     'once: hic_run argv=["guide"] (registering the user\'s maps, finding an analysis, waiting, reading a result page, '
     'handing a whole question to the agent on the server). Each finished run gives a link to its result page: give it '
     'to the user to open in their browser.')
-OWN_CODE = {True: 'runs its own code there when it needs to', False: 'runs the library\'s analyses only'}
 
 
 _SAID = {}         # job id -> (calls so far, the running call and its progress) of the last reply: hic wait's rule
@@ -121,7 +120,7 @@ def job_text(sid, wait=0, start=0):
         _SAID[sid] = moved
     facts = session_folder.about(record)
     lines = [f'Job {sid}: {record["status"]}', f'Question: {record.get("question")}',
-             '; '.join(f'{k}: {v}' for k, v in facts.items() if k in ('agent', 'profile', 'own code', 'data', 'cores', 'took'))]
+             '; '.join(f'{k}: {v}' for k, v in facts.items() if k in ('agent', 'profile', 'data', 'cores', 'took'))]
     if record['status'] == 'asking':        # the agent waits for the person's answer
         return '\n'.join(lines + (['Finished calls:'] + [f'  {line}' for line in jobs.finished(sid)] if calls_so_far
                                    else []) + jobs.asks_text(record))
@@ -187,8 +186,6 @@ def call(name, args):
     """(text, is_error) of one tool; a refusal is said to the agent, not raised."""
     try:
         if name == 'hic_profiles':
-            from hicrun.setup import ask
-            eng = ask.engine_name()
             from hicrun.setup import start
             lines = ['Profiles:']
             for p in profiles.load():
@@ -199,7 +196,7 @@ def call(name, args):
                     lines.append(f'{head}; unavailable: {" ".join(b.say() for b in found)}')
                     continue
                 listed = start.models(p['harness'], p, max_age=300)
-                lines.append(f'{head}; {OWN_CODE[ask.decide(p["harness"], eng, p).mode == "host"]}'
+                lines.append(f'{head}; full access, runs its own code there when it needs to'
                              + (f'; models: {", ".join(listed[:12])}' + (f' (and {len(listed) - 12} more)'
                                                                          if len(listed) > 12 else '') if listed else ''))
             from hicrun.serve import assets as asset_versions
@@ -214,7 +211,7 @@ def call(name, args):
             try:
                 sid = jobs.submit(args.get('question') or '', items, args.get('profile'), via='mcp', user='mcp',
                                   assets=args.get('assets') or None, parameters=args.get('parameters') or [],
-                                  model=args.get('model'), own_code=args.get('own_code'), cores=args.get('cores'),
+                                  model=args.get('model'), cores=args.get('cores'),
                                   session=args.get('session') or None, run=args.get('run') or None)
             except jobs.Refused as exc:          # the reason and the fix, for the user; the agent relays it
                 from hicrun.setup import start
@@ -225,12 +222,14 @@ def call(name, args):
                     f'{base_url()}/session-{sid}.html'), False
         if name == 'hic_run':
             return remote.run(args), False
+        if name in ('hic_job', 'hic_cancel') and not (args.get('session') or args.get('id')):
+            return f'{name}: give session=<the job id hic_submit gave, or a hic_run session id>', True
+        sid = str(args.get('session') or args.get('id') or '')
         if name == 'hic_job' and args.get('figure'):
-            return figure_image(str(args.get('id') or ''), args['figure']), False
+            return figure_image(sid, args['figure']), False
         if name == 'hic_job':
-            return job_text(str(args.get('id') or ''), args.get('wait') or 0, args.get('from') or 0), False
+            return job_text(sid, args.get('wait') or 0, args.get('from') or 0), False
         if name == 'hic_cancel':
-            sid = str(args.get('id') or '')
             record = jobs._read(jobs.sessions_dir() / sid)
             if record and (record.get('spec') or {}).get('via') == 'mcp-run':      # a session of hic_run calls
                 return remote.stop(sid, args.get('run')), False

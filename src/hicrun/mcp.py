@@ -67,10 +67,10 @@ TOOLS = [
                     'keeps to that session.',
      'inputSchema': {'type': 'object', 'properties': {'session': _SESSION, 'all': {'type': 'boolean', 'default': False}}}},
     {'name': 'hic_methods', 'title': 'hic methods',
-     'description': 'A methods section drafted from a run\'s ledger: commits, images, parameters and sources (hic '
-                    'methods [<session>|<number>] [--bib]).',
-     'inputSchema': {'type': 'object', 'properties': {'run': {**_STRING, 'description': 'a session id or call '
-                                                              'number; default the last'},
+     'description': 'A methods section drafted from a session\'s ledger: commits, images, parameters and sources (hic '
+                    'methods [<session>|<number>] [--bib]). session= (or call=, one call) picks it; default the last.',
+     'inputSchema': {'type': 'object', 'properties': {'session': _SESSION,
+                                                      'call': {'type': 'integer', 'description': 'one call\'s number'},
                                                       'bib': {'type': 'boolean', 'default': False}}}},
 ]
 
@@ -110,7 +110,8 @@ def _argv(name, args):
         return (['history'] + (['-n', str(int(args['n']))] if args.get('n') is not None else []) + scope
                 if name == 'hic_history' else ['problems'] + scope)
     if name == 'hic_methods':
-        return ['methods'] + ([str(args['run'])] if args.get('run') else []) + (['--bib'] if args.get('bib') else [])
+        which = _session(args.get('session')) if args.get('session') else args.get('call')
+        return ['methods'] + ([str(which)] if which else []) + (['--bib'] if args.get('bib') else [])
     raise ToolError(f'no tool {name!r}; tools: {", ".join(t["name"] for t in TOOLS)}')
 
 
@@ -400,7 +401,14 @@ def handle(message, tools, call, instructions):
         own = {t['name'] for t in tools}
         if name not in own | {t['name'] for t in TOOLS}:
             return _error(mid, -32602, f'unknown tool {name!r}')
-        text, failed = (call if name in own else call_tool)(name, params.get('arguments') or {})
+        args = params.get('arguments') or {}
+        known = next(t for t in TOOLS + list(tools) if t['name'] == name)['inputSchema'].get('properties') or {}
+        unknown = sorted(set(args) - set(known)) if isinstance(args, dict) else []
+        if unknown:             # never ignored: a wrong name would answer about something else (12-11 re-check)
+            text = (f'{name}: unknown parameter{"s" if len(unknown) > 1 else ""} {", ".join(unknown)}; it takes '
+                    + (', '.join(known) or 'none'))
+            return _ok(mid, {'content': [{'type': 'text', 'text': text}], 'isError': True})
+        text, failed = (call if name in own else call_tool)(name, args)
         content = text if isinstance(text, list) else [{'type': 'text', 'text': relative(text)}]
         return _ok(mid, {'content': content, 'isError': failed})
     return _error(mid, -32601, f'method not found: {method}')

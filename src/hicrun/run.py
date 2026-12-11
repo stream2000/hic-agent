@@ -370,6 +370,11 @@ def _job_folder(measure, label, recipe_name, inputs, params, references, image_n
         # size and mtime can collide with its earlier job; those two conversions need separate folders.
         key = hashlib.sha256(f'{key}:{cached.name}'.encode()).hexdigest()[:16]
         folder = folder.with_name(f'{label}-{key}')
+    if not (folder / 'result.json').exists():
+        # the label is the job's name in a call (a query's role for it: reference, condition, pooled); the key is the
+        # job. A job finished under another label in this work folder is this job, as the shared store reads it.
+        done = sorted(p.parent for p in folder.parent.glob(f'*-{key}/result.json'))
+        folder = done[0] if done else folder
     return recipe, device, key, identity, folder, image_name, stands_for
 
 

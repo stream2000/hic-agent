@@ -8,7 +8,7 @@ so a static copy works without script. Contents that are not already in cards ar
 page with the top bar's links left out (`bare`).
 
 One stylesheet (console.css) and one small script (console.js: the Copy buttons, the filter of the Sessions table,
-the Submit form's model and own-code fields) are inlined in each page; the policy allows that script by its hash and
+the Submit form's model field) are inlined in each page; the policy allows that script by its hash and
 nothing else, and the pages work without it."""
 import base64
 import hashlib

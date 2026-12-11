@@ -27,7 +27,7 @@ The analysis (what an agent runs):
 
 hic query, hic measure and hic compare print their result page (RESULT.md in the call's folder) when they end and add
 one line to the run log, <work>/RUNLOG.md, and rewrite <work>/PROBLEMS.md. Values are read as YAML: resolution=100000,
-chroms=[chr1,chr6], qrange=[0,1]. A query or measure runs in a process of its own: a closed terminal or a stopped agent
+chroms=[chr1,chr6], qrange=[0,1]. A query, measure or compare runs in a process of its own: a closed terminal or a stopped agent
 ends the waiting, not the call (`hic wait <call id>` picks it up); Ctrl-C stops it. cores=<n> caps the cores its jobs use.
 
 Looking at the results:
@@ -461,6 +461,12 @@ def _main(argv):
                 name, dataset, samples, _ = _measure_words(argv[1:])
                 hic.measure(name, dataset, samples=samples, **given)
         elif args.cmd == 'compare':
+            from hicrun import runlog
+            if not os.environ.get(runlog.CALL_ENV):      # as query and measure: the call runs on its own (12-11: a
+                from hicrun import detach                # compare in the agent's process kept hic serve from taking
+                if _debug:                               # the wait over)
+                    os.environ[DEBUG_ENV] = '1'
+                return detach.run(argv)
             strata = None if args.strata == 'none' else args.strata
             hic.compare(_compared(args.table), args.dataset, value=args.value, reference=args.reference,
                         conditions=args.conditions.split(',') if args.conditions else None, strata=strata,

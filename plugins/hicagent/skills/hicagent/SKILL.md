@@ -1,7 +1,7 @@
 ---
 name: hicagent
 description: "Verified Hi-C and Micro-C analyses through the `hic` command, on .mcool, .cool and .hic contact maps: A/B compartments and their change, TADs and boundaries (insulation), loops (dots, HiCCUPS), contact decay P(s), differential contacts, replicate reproducibility (SCC), comparing two samples or conditions. Each call runs a standard tool in a registered container image and prints a page with its problems and decisions. Use it for any question about Hi-C contact maps, before writing your own analysis code."
-allowed-tools: Bash(hic), Bash(hic list), Bash(hic list *), Bash(hic describe), Bash(hic describe *), Bash(hic datasets), Bash(hic datasets *), Bash(hic samples), Bash(hic samples *), Bash(hic query), Bash(hic query *), Bash(hic measure), Bash(hic measure *), Bash(hic compare), Bash(hic compare *), Bash(hic ledger), Bash(hic ledger *), Bash(hic problems), Bash(hic problems *), Bash(hic wait), Bash(hic wait *), Bash(hic history), Bash(hic history *), Bash(hic methods), Bash(hic methods *), Bash(hic guide), Bash(hic guide *), Bash(hic doctor), Bash(hic doctor *), Bash(hic register), Bash(hic register *), Bash(hic session), Bash(hic session *)
+allowed-tools: Bash(hic), Bash(hic list), Bash(hic list *), Bash(hic describe), Bash(hic describe *), Bash(hic datasets), Bash(hic datasets *), Bash(hic samples), Bash(hic samples *), Bash(hic query), Bash(hic query *), Bash(hic measure), Bash(hic measure *), Bash(hic compare), Bash(hic compare *), Bash(hic figure), Bash(hic figure *), Bash(hic ledger), Bash(hic ledger *), Bash(hic problems), Bash(hic problems *), Bash(hic wait), Bash(hic wait *), Bash(hic history), Bash(hic history *), Bash(hic methods), Bash(hic methods *), Bash(hic guide), Bash(hic guide *), Bash(hic doctor), Bash(hic doctor *), Bash(hic register), Bash(hic register *), Bash(hic session), Bash(hic session *)
 ---
 
 # Verified Hi-C analyses: `hic` and `import hicrun`
@@ -54,9 +54,8 @@ and calls; `hic ui` shows them all.
 
 ## Your own code
 
-Keep to `hic` calls where one exists. While this skill is active, Claude Code runs only these hic commands without a
-permission prompt (Codex too, through the rules file `hic setup agents` writes, outside its sandbox):
-`hic list`, `hic describe`, `hic datasets`, `hic samples`, `hic query`, `hic measure`, `hic compare`, `hic ledger`, `hic problems`, `hic wait`, `hic history`, `hic methods`, `hic guide`, `hic doctor`, `hic register`, `hic session`. The others (`hic python`, `hic export`, `hic clean`,
+Keep to `hic` calls where one exists. While this skill is active, Claude Code runs these hic commands without a
+permission prompt: `hic list`, `hic describe`, `hic datasets`, `hic samples`, `hic query`, `hic measure`, `hic compare`, `hic figure`, `hic ledger`, `hic problems`, `hic wait`, `hic history`, `hic methods`, `hic guide`, `hic doctor`, `hic register`, `hic session`. The others (`hic python`, `hic export`, `hic clean`,
 `hic setup`, `hic ask`) ask the user first, as any other command does.
 When you need code of your own (a figure, a table hic does not make), write the script in the user's project folder,
 not in /tmp, so the user keeps it, and run it with the user's own Python environment. A script that does

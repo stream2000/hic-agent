@@ -937,6 +937,13 @@ def _logged(kind, name, label, run, plan_call, logged_name=None):
                                      label=label, problems=out.gates, choices=out.choices, **more)
             from hicrun import figures
             figures.add_to_call(out, out.entry)         # the library's figures of the call, named on its page
+            if sid := runlog.session_id():             # and its figures and tables in the session's folder
+                try:
+                    from hicrun import session_folder
+                    session_folder.collect(config.work().expanduser().resolve(), sid,
+                                           {'number': out.entry, 'path': Path(out.result_path)})
+                except OSError:                     # never costs the call its result
+                    pass
             runlog.show(out.text)
         return out
 
@@ -1096,6 +1103,7 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
     if reads_maps and params.get('resolution') is None and 'resolution' in (record.get('parameters') or {}):
         raise MeasureError(f'{name}: give resolution= (the map layer it reads)')
     if reads_maps:
+        maps.resolve_balancing(name, record, params, call['given'], sample_objs, _draw)
         convert = lambda hic, res, mode: measure('hic_to_cool', ds, samples=hic, resolution=int(res), normalization=mode)
         ready = maps.prepare(ds, name, record, params, call['given'], sample_objs, map_norm, job_extra, _draw, convert)
         uris, sample_objs = ready['uris'], ready['samples']
@@ -1107,9 +1115,9 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
             card['weights'] = ready['weights']
         if ready['forced']:
             # hicrun, not the default, chose it: the card and the ledger say so like any changed parameter
-            changed['balance_scope'] = {'default': record['parameters']['balance_scope'].get('default'),
-                                        'value': 'cis-only'}
-            why['balance_scope'] = ready['why_forced']
+            key = ready['forced_param']
+            changed[key] = {'default': record['parameters'][key].get('default'), 'value': ready['forced_value']}
+            why[key] = ready['why_forced']
     # a measure that pools its samples per condition (`pooled_by: <param>` not none; loop_calls) runs one job per
     # condition and draws no equal-depth branch (pool equal_depth draws the conditions before pooling)
     pooled = per == 'sample' and params.get(record.get('pooled_by')) not in (None, 'none')
@@ -3287,7 +3295,7 @@ def _query(name, ds, **params):
     if isinstance(ds, str):
         ds = load_dataset(ds)
     spec = record.get('parameters') or {}
-    catalog.check_params(name, spec, params)
+    catalog.check_params(name, spec, params, record.get('retired'))
     from hicrun import settings
     lab = settings.lab_defaults(record)     # a laboratory default of a query parameter the call does not give
     resolved = {k: params[k] if k in params else lab[k]['value'] if k in lab else v.get('default')

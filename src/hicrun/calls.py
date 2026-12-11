@@ -398,7 +398,7 @@ def ledger_rows(kind=None, work=None):
     return rows
 
 
-# ---- the trial of serve_resume_on_wait: a headless agent under hic serve hands its wait over to the server
+# ---- serve_resume_on_wait (on by default): an agent under hic serve hands its wait over to the server
 
 HAND_OVER_ENV = 'HICRUN_HAND_OVER_WAIT'      # set by hic ask for a question hic serve runs with the setting on
 HAND_OVER_AFTER = 60                          # hic wait waits this long itself first: a short call costs no resume
@@ -432,6 +432,14 @@ def hand_over(key=None, every=WAIT_EVERY, work=None, out=None, most=HAND_OVER_AF
     # line is left out, as it told the agent the opposite of the hand-over line that follows (12-11 replays)
     held = []
     keys = list(key) if isinstance(key, (list, tuple)) else [] if key is None else [key]
+    # calls the resume message said still run that have ended since: their pages first (a wait on the running calls
+    # alone would not print them)
+    late = [i for i in sorted(nudged) if (rec := record(i, work)) and state(rec) != 'running' and i not in keys]
+    for i in late:
+        rec = record(i, work)
+        out(end_line(rec))
+        if state(rec) == 'ended' and rec.get('status') != 'failed' and str(rec.get('result', '')).endswith('.md'):
+            out(f'Read it whole: {rec["result"]}')
     try:
         before = [r['id'] for k in keys or [None] for r in _find(k, work)[0] if state(r) == 'running']
     except ValueError:
@@ -457,6 +465,7 @@ def hand_over(key=None, every=WAIT_EVERY, work=None, out=None, most=HAND_OVER_AF
             out(line)
     said = ' '.join(ids)
     ended = [i for i in before if (rec := record(i, work)) and state(rec) != 'running']
+    ended += late
     if ended:                   # results came in: the agent acts on them first, then hands the rest over
         path.write_text(json.dumps({'nudged': ids, 'at': time.time()}) + '\n')
         out(f'hic wait: call {" ".join(ended)} ended while {said} run on. Read the pages above and start now any calls '
@@ -471,8 +480,9 @@ def hand_over(key=None, every=WAIT_EVERY, work=None, out=None, most=HAND_OVER_AF
         return 3
     path.write_text(json.dumps({'calls': ids, 'at': time.time()}) + '\n')
     out(f'hic wait: {HANDED_OVER} (call {said}). That completes this step: end your turn now with one line saying you '
-        'wait on these calls, and run nothing else. The task goes on in this conversation: hic serve resumes it when '
-        'they have ended, with the status and the RESULT.md of each; go on from there, without starting them again.')
+        'wait on these calls, and run nothing else. The task goes on in this conversation: hic serve resumes it as soon '
+        'as one of them ends, with the status and the RESULT.md of those that ended; go on from there, without starting '
+        'them again.')
     return 3
 
 
@@ -496,8 +506,10 @@ def woken_text(ids, work=None, session=None, since=None):
         later = [r['id'] for r in records(work) if r.get('session_id') == session and r['id'] not in ids
                  and str(r.get('started') or '') >= since]
         ids = list(ids) + later
-    lines = ['hic serve: the calls you handed over have ended.']
-    for i in ids:
+    running = [i for i in ids if (rec := record(i, work)) and state(rec) == 'running']
+    ended = [i for i in ids if i not in running]
+    lines = [f'hic serve: call {" ".join(ended)} ended' + (f'; {" ".join(running)} still run.' if running else '.')]
+    for i in ended:
         rec = record(i, work)
         if rec is None:
             lines.append(f'[{i}]: no record of it is left; `hic history` lists the calls')
@@ -505,7 +517,10 @@ def woken_text(ids, work=None, session=None, since=None):
         lines.append(end_line(rec)[len('hic wait: '):])
         if state(rec) == 'ended' and rec.get('status') != 'failed' and str(rec.get('result', '')).endswith('.md'):
             lines.append(f'Read it whole: {rec["result"]}')
-    return '\n'.join(lines + ['Go on with the question from here.'])
+    lines.append('Go on with the question from here: start what follows from these results'
+                 + (', then run one `hic wait` for the calls still running and those you start: it hands the wait over '
+                    'again at once.' if running else '.'))
+    return '\n'.join(lines)
 
 
 def main(argv):

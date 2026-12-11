@@ -19,9 +19,8 @@ The profiles are listed in `profiles.yaml` beside the config file (the folder of
         ANTHROPIC_BASE_URL: http://127.0.0.1:8001
         ANTHROPIC_AUTH_TOKEN: file:~/.hicagent/secrets/qwen
 
-How a Claude Code or Codex profile runs code of its own, `own_code:` (hicrun.setup.ask.decide): `host`, the default,
-as the account's own agent with permissions skipped (Codex: full access); `off`, Claude Code with hic's analysis and
-reading commands only, Codex in its own workspace sandbox (Docker or Podman). agy keeps its own sandbox.
+Claude Code and Codex run with full access, as the account's own agent (hicrun.setup.ask.decide); agy keeps its own
+sandbox. A profile that still sets the retired `own_code:` is refused when a question would run under it.
 
 With no such file, each of Claude Code and Codex that is on PATH and logged in is a profile of its default model. agy is
 a profile only when the file names it (its headless mode is experimental)."""
@@ -31,7 +30,6 @@ import yaml
 
 from hicrun import settings
 from hicrun.setup import agents as agent_setup
-from hicrun.setup.ask import OWN_CODE
 
 HARNESSES = ('claude', 'codex', 'agy')
 LABEL = {'claude': 'Claude Code', 'codex': 'Codex', 'agy': 'Agy'}
@@ -44,12 +42,9 @@ def path():
 def _clean(entry):
     if not isinstance(entry, dict) or not entry.get('name') or entry.get('harness') not in HARNESSES:
         raise ValueError(f'a profile needs a name and a harness of {", ".join(HARNESSES)}: {entry!r}')
-    own = entry.get('own_code')
-    if own is not None and own not in OWN_CODE:
-        raise ValueError(f'{entry["name"]}: own_code is one of {", ".join(OWN_CODE)}, not {own!r}')
     return {'name': str(entry['name']), 'harness': entry['harness'], 'model': str(entry.get('model') or ''),
             'env': {str(k): str(v) for k, v in (entry.get('env') or {}).items()}, 'note': str(entry.get('note') or ''),
-            **({'own_code': own} if own else {})}
+            **({'own_code': entry['own_code']} if entry.get('own_code') else {})}      # retired: decide refuses it
 
 
 def load():

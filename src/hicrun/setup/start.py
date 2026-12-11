@@ -71,21 +71,17 @@ def no_engine():
                    'is missing')
 
 
-def codex_without_sandbox(cli=False):
-    """Codex cannot run here with own code off: it then runs in its own sandbox, which cannot start on a machine without
-    user namespaces. (hic's analysis commands run outside that sandbox through the allow rules hic setup agents writes,
-    so its jobs start under any engine, Apptainer included: checked 12-11.)"""
-    reason = 'Codex cannot run its own sandbox on this machine (it needs user namespaces, which this machine does not allow).'
-    fix = ('Use hic ask --agent claude' if cli else
-           'Choose own code on (the default) or Claude Code; or ask the server\'s administrator to remove own_code: off '
-           'from this profile')
-    return Blocker('sandbox', reason, fix)
+def own_code_gone(profile):
+    """A profile that still sets `own_code` (retired 12-11: every agent runs with full access, as the person's own)."""
+    return Blocker('profile', f'{(profile or {}).get("name") or "This profile"}: own_code is gone; the agent runs with '
+                   'full access, as your own agent on this server.',
+                   'Remove own_code from this profile in profiles.yaml (beside the config file)')
 
 
 def does_not_start(agent, where, said):
     words = (said or '').strip().splitlines()
     return Blocker('start', f'{LABEL[agent]} does not start {where} ({words[-1][:200] if words else "no output"}).',
-                   f'{ON_SERVER}, run hic doctor and give its Own code line to the server\'s administrator; meanwhile '
+                   f'{ON_SERVER}, run hic doctor and give its Headless line to the server\'s administrator; meanwhile '
                    'choose another agent')
 
 
@@ -113,7 +109,7 @@ _CACHE = {}
 
 def check(agent, profile=None, *, max_age=0, cli=False):
     """The blockers of a headless run of `agent` (claude, codex) under `profile` here, [] when it starts."""
-    key = (agent, (profile or {}).get('own_code') or '', tuple(sorted((profile or {}).get('env') or {})), cli)
+    key = (agent, tuple(sorted((profile or {}).get('env') or {})), cli)
     hit = _CACHE.get(key)
     if hit and time.time() - hit[0] <= max_age:
         return hit[1]

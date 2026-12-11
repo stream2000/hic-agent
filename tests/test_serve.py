@@ -392,30 +392,6 @@ def _job_tables(work, label, measure, files):
                   context={'condition': 'c-' + label})
 
 
-def test_the_report_draws_the_figures_the_session_has_tables_for(work, monkeypatch):
-    pytest.importorskip('matplotlib')
-    sid = '20261209-111111-cccc'
-    folder = _session(work, sid)
-    monkeypatch.setenv(runlog.SESSION_ENV, sid)
-    with runlog.call('query', 'curves'):
-        folder_q = work / 'queries' / 'curves-1'
-        folder_q.mkdir(parents=True)
-        entry = ledger.append(kind='query', query='curves', folder=str(folder_q))
-        for label, scale in (('s1', 1.0), ('s2', 0.8)):
-            xs = [1e4 * 10 ** (i / 5) for i in range(15)]
-            with ledger.inside_query('curves', entry['id']):
-                _job_tables(work, label, 'decay_curve', {
-                    'curve.tsv': 'distance_bp\tps\n' + ''.join(f'{x}\t{scale * (x / 1e4) ** -1}\n' for x in xs),
-                    'derivative.tsv': 'distance_bp\tslope\n' + ''.join(f'{x}\t{-1 + 0.1 * (i % 3)}\n' for i, x in enumerate(xs)),
-                    'summary.tsv': 'deriv_max_below_1mb_bp\n250000\n'})
-        (folder_q / 'RESULT.md').write_text('# query curves\n\n## Result\nrows\n')
-        runlog.write('query', 'curves', 'ok', folder_q / 'RESULT.md', problems=[], choices=[])
-    monkeypatch.delenv(runlog.SESSION_ENV)
-    page = report.build(work, sid).read_text()
-    assert (folder / 'report' / 'figures' / '01-decay_curve.png').stat().st_size > 1000
-    assert 'figures/01-decay_curve.png' in page
-
-
 def test_a_figure_takes_only_the_parameters_it_declares(work):
     from hicrun import figures
     figure = figures.catalog()['decay_curve']
@@ -469,19 +445,6 @@ def test_a_figure_of_several_measures_gets_its_tracks_from_the_session_and_rende
     with pytest.raises(SystemExit, match='not these: other'):
         figures.main(['render', 'both', str(tmp_path / 'work' / 'jobs' / 'm2' / 'g-0'),
                       str(tmp_path / 'work' / 'jobs' / 'x9' / 'other-0'), '--out', str(tmp_path)])
-
-
-def test_the_report_takes_one_of_each_figure_before_a_second_of_any(tmp_path, monkeypatch):
-    from hicrun import figures
-    planned = [({'name': n, 'title': n}, [figures.Job(k, f'/j/{k}')], None)
-               for k, n in enumerate(['map', 'map', 'map', 'map', 'loops', 'scc'])]
-    monkeypatch.setattr(figures, 'plan', lambda *a: planned)
-    monkeypatch.setattr(figures, 'layout', lambda assets=None: {'figures': {'max': 4}})
-    monkeypatch.setattr(figures, 'render', lambda figure, jobs, path, tracks=None: {'name': figure['name'], 'job': jobs[0].label,
-                                                                                     'file': path.name})
-    entries = figures.render_session(None, [], None, tmp_path)
-    assert [(e['name'], e['job']) for e in entries] == [('map', 0), ('map', 1), ('loops', 4), ('scc', 5)]
-    assert [e['file'] for e in entries] == ['01-map.png', '02-map.png', '03-loops.png', '04-scc.png']
 
 
 def test_run_again_fills_the_submit_form_from_the_earlier_session(queue_env):
@@ -665,19 +628,16 @@ def test_hic_result_returns_a_figure_as_an_image_and_reads_nothing_outside_the_w
 
 def test_a_job_lists_its_figures_and_returns_one_as_an_image_and_links_the_download(queue_env, monkeypatch):
     folder = _two_calls(queue_env, monkeypatch)
-    figures = folder / 'report' / 'figures'
-    figures.mkdir(parents=True)
-    (figures / '01-decay.png').write_bytes(b'\x89PNG\r\n\x1a\n')
-    (figures / 'figures.json').write_text(json.dumps([{'name': 'decay', 'title': 'Decay curves', 'file': '01-decay.png'},
-                                                     {'name': 'bad', 'title': 'x', 'error': 'no'}]))
+    (folder / 'figures').mkdir()
+    (folder / 'figures' / 'call-1-decay_curve.png').write_bytes(b'\x89PNG\r\n\x1a\n')
     text = mcp_http.job_text('20261209-000000-abcd')
-    assert '/export-20261209-000000-abcd.zip' in text and 'Decay curves' in text
+    assert '/export-20261209-000000-abcd.zip' in text and 'figures/call-1-decay_curve.png' in text
     content, error = mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 1})
     assert not error and content[0]['type'] == 'image'
     assert mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 2})[1]       # no second figure: an error
 
 
-def test_the_server_gives_the_run_bundle_of_a_session_as_a_zip(queue_env, monkeypatch):
+def test_the_server_gives_a_session_as_a_zip_of_its_folder(queue_env, monkeypatch):
     import zipfile, io
     _two_calls(queue_env, monkeypatch)
     monkeypatch.setattr(ui, 'build', lambda *a, **k: None)
@@ -694,9 +654,10 @@ def test_the_server_gives_the_run_bundle_of_a_session_as_a_zip(queue_env, monkey
         pass
     port = server['it'].server_port
     reply = urllib.request.urlopen(f'http://127.0.0.1:{port}/export-20261209-000000-abcd.zip')
-    assert reply.headers['Content-Type'] == 'application/zip' and 'hic-run-20261209-000000-abcd.zip' in reply.headers['Content-Disposition']
-    names = zipfile.ZipFile(io.BytesIO(reply.read())).namelist()
-    assert 'README.md' in names and 'replay.json' in names
+    assert reply.headers['Content-Type'] == 'application/zip' and 'hic-session-20261209-000000-abcd.zip' in reply.headers['Content-Disposition']
+    names = zipfile.ZipFile(io.BytesIO(reply.read())).namelist()     # the session folder and its calls' result pages
+    sid = '20261209-000000-abcd'
+    assert {f'{sid}/session.json', f'{sid}/answer.md', f'{sid}/calls/call-1-RESULT.md', f'{sid}/calls/call-2-RESULT.md'} <= set(names)
     with pytest.raises(urllib.error.HTTPError) as stop:
         urllib.request.urlopen(f'http://127.0.0.1:{port}/export-nosuch.zip')
     assert stop.value.code == 404
@@ -752,8 +713,8 @@ def test_the_remote_agent_gets_the_skills_guide_and_each_profiles_own_code_rule(
                                                     'note': '', 'own_code': 'off'}])
     monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
     monkeypatch.setattr(serve.assets, 'refs', lambda: [], raising=False)
-    text, _ = mcp_http.call('hic_profiles', {})            # the own-code clause is said per profile, where one is chosen
-    assert f'- Boxed (claude); {mcp_http.OWN_CODE[True]}' in text and f'- Kept (claude); {mcp_http.OWN_CODE[False]}' in text
+    text, _ = mcp_http.call('hic_profiles', {})            # full access; a profile with the retired own_code: unavailable
+    assert '- Boxed (claude); full access' in text and '- Kept (claude); unavailable: Kept: own_code is gone' in text
     assert not (config.work() / 'sessions').exists() or not any((config.work() / 'sessions').iterdir())
 
 

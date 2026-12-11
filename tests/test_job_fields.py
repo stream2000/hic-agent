@@ -145,8 +145,10 @@ def test_sources_reach_the_job_not_its_key(lab):
     source = {'track': {'measure': 'compartment_eigenvector', 'label': 's1'}}
     key, identity = run.job_key(config.assets() / 'recipes' / 'plain.py', 'py', inputs, params, {})
     assert plain.folder.name == f's1-{key}' and 'sources' not in identity
-    run.run_job('m', 's2', 'plain.py', inputs, params, {}, image_name='py', sources=source)
-    folder = config.work() / 'jobs' / 'm' / f's2-{key}'
+    # another job (n=2): the same job under another label would be reused, not written again
+    other, _ = run.job_key(config.assets() / 'recipes' / 'plain.py', 'py', inputs, {'n': 2}, {})
+    run.run_job('m', 's2', 'plain.py', inputs, {'n': 2}, {}, image_name='py', sources=source)
+    folder = config.work() / 'jobs' / 'm' / f's2-{other}'
     assert json.loads((folder / 'job.json').read_text())['sources'] == source
 
 

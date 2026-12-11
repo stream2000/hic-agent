@@ -17,15 +17,13 @@ if (text) text.addEventListener('input', filter);
 var profile = document.getElementById('profile');
 if (profile) profile.addEventListener('change', function () {
   var chosen = profile.options[profile.selectedIndex];
-  ['own-code', 'model'].forEach(function (id) {       // each profile's own options; the first of them chosen
-    var select = document.getElementById(id), first = null;
-    for (var i = 0; i < select.options.length; i++) {
-      var option = select.options[i];
-      if (option.dataset.profile) option.hidden = option.dataset.profile !== chosen.value;
-      if (option.dataset.profile === chosen.value && first === null) first = option;
-    }
-    if (id === 'own-code') select.value = ''; else if (first) first.selected = true;
-  });
+  var select = document.getElementById('model'), first = null;    // the profile's own models; the first chosen
+  for (var i = 0; i < select.options.length; i++) {
+    var option = select.options[i];
+    if (option.dataset.profile) option.hidden = option.dataset.profile !== chosen.value;
+    if (option.dataset.profile === chosen.value && first === null) first = option;
+  }
+  if (first) first.selected = true;
   showOther();
 });
 var model = document.getElementById('model'), other = document.getElementById('model-other-label');

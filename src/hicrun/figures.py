@@ -17,9 +17,9 @@ value}}: paired_control). The drawing itself is hicrun.figure_draw, in this Pyth
 analysis image.
 
 When a call ends, the figures its jobs give are drawn into its folder (figures/NAME.png) and its RESULT.md names
-them (draw_call); a query draws those of its steps, a comparison those of the measure it compared. The report of a
-session (hicrun.report) shows every figure whose measure ran in the session, taking the one a call drew when it is the
-same figure of the same jobs, and draws the rest. The report layout is <assets>/reports/default.yaml.
+them (draw_call); a query draws those of its steps, a comparison those of the measure it compared. In a session, they
+are placed in the session's figures/ too (hicrun.session_folder.collect), the one folder its pages, hic_job and its zip
+read.
 """
 import argparse
 import json
@@ -323,52 +323,6 @@ def design(figure, jobs):
 
 def _key(jobs):
     return sorted(str(job.out) for job in jobs)
-
-
-def _drawn_by_calls(calls):
-    """{(figure name, its jobs): (path, entry)} of the figures the session's calls drew when they ended (draw_call)."""
-    found = {}
-    for call in calls:
-        folder = call['path'].parent / 'figures' if call.get('path') else None
-        for entry in read_entries(folder) if folder else []:
-            if not entry.get('error') and (folder / entry['file']).is_file():
-                found[entry['name'], tuple(entry.get('jobs') or ())] = (folder / entry['file'], entry)
-    return found
-
-
-def render_session(history, calls, work, folder, assets=None):
-    """Draw the figures the session has tables for into `folder`, at most the layout's max: one of each figure before a
-    second of any (a session of five region maps and one loop call shows a region map and the loops before the other
-    four maps), in report order; writes figures.json there and returns the entries. A figure a call drew when it
-    ended (draw_call: the same figure of the same jobs) is taken as it is, not drawn again. A figure that cannot be
-    drawn is recorded with its reason instead of stopping the report."""
-    import shutil
-    folder = Path(folder)
-    entries = []
-    limit = (layout(assets).get('figures') or {}).get('max', 6)
-    planned, seen = plan(history, calls, work, assets), {}
-    drawn = _drawn_by_calls(calls)
-    rank = []
-    for figure, _, _ in planned:
-        seen[figure['name']] = seen.get(figure['name'], -1) + 1
-        rank.append(seen[figure['name']])
-    kept = sorted(sorted(range(len(planned)), key=lambda k: (rank[k], k))[:limit])
-    for index, (figure, jobs, tracks) in enumerate((planned[k] for k in kept), 1):
-        path = folder / f'{index:02d}-{figure["name"]}.png'
-        try:
-            made = drawn.get((figure['name'], tuple(_key(jobs))))
-            if made:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(made[0], path)
-                entries.append({**made[1], 'file': path.name, 'source': str(made[0])})
-            else:
-                entries.append(render(figure, jobs, path, tracks=tracks))
-        except Exception as error:     # a figure is an extra; the report is made without it
-            entries.append({'name': figure['name'], 'title': figure['title'], 'error': _said(error)})
-    if entries:
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / 'figures.json').write_text(json.dumps(entries, indent=1))
-    return entries
 
 
 def read_entries(folder):

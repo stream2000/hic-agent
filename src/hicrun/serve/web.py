@@ -5,11 +5,7 @@ Everything is on 127.0.0.1 unless `hic serve --bind` says otherwise, reached fro
 account system (an optional `--auth user:password` asks for HTTP basic authentication)."""
 import json
 import re
-import shutil
-import tempfile
-import threading
 from html import escape
-from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from hicrun import data
@@ -47,7 +43,7 @@ def form_from(session_id):
     items = [str(i) for i in spec.get('data') or []]
     return {'question': spec.get('question', ''), 'data': next((i for i in items if i in names), ''),
             'files': ' '.join(i for i in items if i not in names), 'profile': (spec.get('profile') or {}).get('name', ''),
-            'model': (spec.get('profile') or {}).get('model') or '', 'own_code': spec.get('own_code') or '',
+            'model': (spec.get('profile') or {}).get('model') or '',
             'assets': '' if (spec.get('assets') or {}).get('ref') in (None, 'default') else spec['assets']['ref'],
             'parameters': '\n'.join(f'{x["target"]}.{x["param"]}={x["value"]}' for x in spec.get('parameters') or []),
             'cores': str(spec.get('cores') or ''), 'run': spec.get('run') or 'interactive'}
@@ -94,11 +90,6 @@ def submit_page(pages, notice='', form=None):
                   for m in listed.get(p['name'], []) if m != p['model'])
         for p in found if p['name'] in listed)
     models += f'<option value="other"{" selected" if other else ""}>other…</option>'
-    # the own-code modes each profile can run here, with decide()'s sentence; the page shows the chosen profile's
-    modes = ''.join(f'<option value="{m}" data-profile="{escape(p["name"])}"'
-                    + (' selected' if form.get('own_code') == m and p is chosen else '')
-                    + (' hidden' if p is not chosen else '') + f'>{m}: {escape(note)}</option>'
-                    for p in found for m, note in jobs.own_code_choices(p))
     offered = asset_versions.refs()
     versions = '<option value="">the version this server runs</option>' + ''.join(
         f'<option value="{escape(v["ref"])}"' + (' selected' if form.get('assets') == v['ref'] else '') +
@@ -106,9 +97,9 @@ def submit_page(pages, notice='', form=None):
     # Advanced is folded and empty by default: nothing is fixed unless a person writes it here
     from hicrun import config
     headless = form.get('run') == 'headless'
-    advanced = ('<details' + (' open' if form.get('parameters') or form.get('assets') or form.get('own_code')
-                              or form.get('cores') or headless else '')
-                + '><summary>Advanced: how it runs, cores, own code, asset version, fixed parameters</summary>'
+    advanced = ('<details' + (' open' if form.get('parameters') or form.get('assets') or form.get('cores') or headless
+                              else '')
+                + '><summary>Advanced: how it runs, cores, asset version, fixed parameters</summary>'
                 + '<label>How it runs<select name="run"><option value="interactive">interactive: you come back to it; the '
                 'agent may stop to ask you, and draws figures for a reader</option><option value="headless"'
                 + (' selected' if headless else '') + '>headless: it runs to the end with no questions, writes down what '
@@ -117,8 +108,6 @@ def submit_page(pages, notice='', form=None):
                 f'placeholder="empty: the server\'s default ({config.cores()})"></label>'
                 '<p class="meta">What the agent\'s analyses and its own scripts may use on this server (1 to '
                 f'{config.cores()}).</p>'
-                + '<label>Own code<select name="own_code" id="own-code"><option value="">the profile\'s setting</option>'
-                + modes + '</select></label>'
                 + (f'<label>Asset version<select name="assets">{versions}</select></label>' if offered else '')
                 + '<label>Parameters to fix for this run<textarea name="parameters" rows="3" placeholder="boundary_comparison.window=200000">'
                 + escape(form.get('parameters', '')) + '</textarea></label>'
@@ -156,7 +145,6 @@ the same agent goes on from where it ended, with the same data, and the answer j
 
 
 EXPORT_PATH = re.compile(r'^/export-([A-Za-z0-9][A-Za-z0-9_.-]*)\.zip$')
-EXPORT_LOCK = threading.Lock()
 
 
 class App:
@@ -193,22 +181,20 @@ class App:
         return False
 
     def download(self, handler, sid):
-        """The run bundle of a session (`hic export <session> <folder> --zip`: results, scripts, recorded inputs, replay
-        recipe): what to take home to look at with one's own tools. One is built at a time; the zip is made fresh."""
-        from hicrun import export
-        with EXPORT_LOCK, tempfile.TemporaryDirectory(prefix='hic-download-') as scratch:
-            try:
-                archive = export.create(sid, str(Path(scratch) / 'bundle'), zipped=True, quiet=True)
-            except ValueError as exc:
-                self._send(handler, 404, str(exc), 'text/plain; charset=utf-8')
-                return
-            handler.send_response(200)
-            handler.send_header('Content-Type', 'application/zip')
-            handler.send_header('Content-Length', str(archive.stat().st_size))
-            handler.send_header('Content-Disposition', f'attachment; filename="hic-run-{sid}.zip"')
-            handler.end_headers()
-            with archive.open('rb') as body:
-                shutil.copyfileobj(body, handler.wfile)
+        """The session as a zip (session_folder.zip_bytes): its folder (answer, figures, tables, scripts, report, log)
+        and the result pages of the calls its answer cites. The replay bundle is `hic export`."""
+        from hicrun import config, session_folder
+        work = config.work().expanduser().resolve()
+        if not (work / 'sessions' / sid / 'session.json').is_file():
+            self._send(handler, 404, f'no session {sid!r}', 'text/plain; charset=utf-8')
+            return
+        body = session_folder.zip_bytes(work, sid)
+        handler.send_response(200)
+        handler.send_header('Content-Type', 'application/zip')
+        handler.send_header('Content-Length', str(len(body)))
+        handler.send_header('Content-Disposition', f'attachment; filename="hic-session-{sid}.zip"')
+        handler.end_headers()
+        handler.wfile.write(body)
 
     def post(self, handler):
         path = urlsplit(handler.path).path
@@ -250,7 +236,7 @@ class App:
             sid = jobs.submit(form.get('question', ''), items, form.get('profile') or None, via='web',
                               assets=form.get('assets') or None, parameters=form.get('parameters', ''),
                               model=(form.get('model_other') if form.get('model') == 'other' else form.get('model'))
-                              or None, own_code=form.get('own_code') or None, cores=form.get('cores') or None,
+                              or None, cores=form.get('cores') or None,
                               run=form.get('run') or None)
         except ValueError as exc:
             self._send(handler, 400, submit_page(self.pages(), str(exc), form))

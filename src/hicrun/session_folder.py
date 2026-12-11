@@ -27,7 +27,6 @@ LOG = 'log'
 LOG_FILES = ('prompt.md', 'transcript.jsonl', 'hic-ask.log', 'agent.stderr', 'runs')
 AGENTS = {'claude': 'Claude Code', 'codex': 'Codex', 'agy': 'Antigravity'}
 ORDER = ('README.md', 'answer.md', 'scripts', 'figures', 'tables', 'report', LOG)
-OWN_CODE = {'sandbox': 'in a sandbox', 'host': 'on the host (no sandbox)', 'off': "off (hic's analyses only)"}
 
 
 def kind(path):
@@ -86,55 +85,120 @@ def files(folder):
     return {name: path for _, name, path in sorted(listed)}
 
 
-FIGURE = re.compile(r'(!?)\[([^\]\n]*)\]\(([^)\s]+)\)|(?<![\w(])((?:/|\.{0,2}/)?[\w@+.-]+(?:/[\w@+.-]+)*\.(?:png|jpe?g|svg))\b')
+CITED = re.compile(r'\[[^\]\n]*\]\(([^)\s]+)\)|(?<![\w(])((?:/|\.{0,2}/)?[\w@+.-]+(?:/[\w@+.-]+)*'
+                   r'\.(?:png|jpe?g|svg|tsv|csv))\b')
 
 
-def answer_figures(folder):
-    """[(title, path)] of the pictures the session's answer names, in the order it names them: an image or a link
-    (title its text), or a bare path (title its name); looked for as given, under the session folder, the work folder
-    and the project folder that holds ./hic (where the agent draws). Pictures that are not there are left out."""
+def answer_files(folder, text=None):
+    """[path] of the pictures and tables the session's answer names, in the order it names them (a Markdown image or
+    link, or a bare path), looked for as given, under the session folder, the work folder and the project folder that
+    holds ./hic. Files that are not there are left out."""
     from hicrun.ui.history import local, read_text
     folder = Path(folder)
-    try:
-        record = json.loads((folder / 'session.json').read_text())
-    except (OSError, ValueError):
-        record = {}
-    text = read_text(folder / (record.get('answer') or 'answer.md'))
+    if text is None:
+        try:
+            record = json.loads((folder / 'session.json').read_text())
+        except (OSError, ValueError):
+            record = {}
+        text = read_text(folder / (record.get('answer') or 'answer.md'))
     work = folder.parent.parent
     roots = [folder, work] + ([work.parent] if work.name == 'hic' else [])
-    out = {}
-    for match in FIGURE.finditer(text):
-        target, title = (match[3], match[2]) if match[3] else (match[4], '')
-        raw = Path(target.split('#')[0])
-        if raw.suffix.lower() not in IMAGES:
+    out = []
+    for match in CITED.finditer(text):
+        raw = Path((match[1] or match[2]).split('#')[0])
+        if raw.suffix.lower() not in IMAGES | TABLES:
             continue
         for root in roots:
             path = local(root, raw if raw.is_absolute() else root / raw, moved=raw.is_absolute())
             if path and path.is_file():
-                out.setdefault(path.resolve(), (title.strip() or path.name, path))
+                out.append(path) if path not in out else None
                 break
-    return list(out.values())
+    return out
+
+
+def place(path, folder, name):
+    """Put the file `path` into the session's `folder` (figures/ or tables/) as `name`: a hard link, or a copy where
+    the two are on different disks. The same file already there is left; another file of that name gets -2, -3 ...
+    Returns the path in the folder. A file has one place in a session: everything that lists the session's figures and
+    tables (its pages, hic_job, the zip) reads these folders."""
+    import os
+    import shutil
+    folder.mkdir(parents=True, exist_ok=True)
+    same = next((f for f in folder.iterdir() if f.is_file() and os.path.samefile(f, path)), None)
+    if same:                     # the file is here already (a call's figure the answer names too): once
+        return same
+    stem, suffix = Path(name).stem, Path(name).suffix
+    target, n = folder / name, 1
+    while target.exists():
+        n += 1
+        target = folder / f'{stem}-{n}{suffix}'
+    try:
+        os.link(path, target)
+    except OSError:
+        shutil.copyfile(path, target)
+    return target
+
+
+def collect(work, sid, call):
+    """When a call of session `sid` ends: its figures (<call folder>/figures/) and the tables of its page (the call
+    folder's own and the job tables its RESULT.md names) go into the session's figures/ and tables/, named after the
+    call (call-<n>-<name>, the tables as the Tables tab names them)."""
+    from hicrun.ui import Pages
+    folder = Path(work) / 'sessions' / sid
+    result = Path(call['path'])
+    if not folder.is_dir() or not result.is_file():
+        return
+    for picture in sorted((result.parent / 'figures').glob('*')):
+        if picture.suffix.lower() in IMAGES:
+            place(picture, folder / 'figures', f'call-{call["number"]}-{picture.name}')
+    named = [Path(p) for p in re.findall(r'(/[^\s()`]+\.(?:tsv|csv))\b', result.read_text(errors='replace'))]
+    for table in [*sorted(result.parent.glob('*.tsv')), *(p for p in named if p.is_file())]:
+        place(table, folder / 'tables', Pages.table_name(None, call, table))
 
 
 def figures(folder):
     """[(title, path)] of the pictures of a session, numbered in this order wherever they are numbered (hic_job's list
-    and figure=N, the session page, the report): the pictures its answer names, in its order; then the figures its
-    report drew (their titles); then the other pictures in its folder outside report/ and log/ (figures/ first)."""
-    from hicrun import figures as drawn
-    listed = files(folder)
-    shown = Path(folder) / 'report' / 'figures'
-    named = answer_figures(folder)
-    out = named + [(e.get('title') or e['file'], shown / e['file']) for e in drawn.read_entries(shown)
-                   if not e.get('error') and f'report/figures/{e.get("file")}' in listed]
-    out += [(name, path) for name, path in listed.items()
-            if path.suffix.lower() in IMAGES and name.split('/')[0] != 'report' and not is_log(name)]
-    seen, unique = set(), []
-    for title, path in out:
-        key = Path(path).resolve()
-        if key not in seen:
-            seen.add(key)
-            unique.append((title, path))
-    return unique
+    and figure=N, the session page, the report): the session folder's pictures outside report/ and log/, those its
+    answer names first, in its order (a hard link in figures/ is the same file as the one the answer names)."""
+    import os
+    listed = [(name, path) for name, path in files(folder).items()
+              if path.suffix.lower() in IMAGES and name.split('/')[0] != 'report' and not is_log(name)]
+    first = []
+    for cited in answer_files(folder):
+        same = next((item for item in listed if os.path.samefile(item[1], cited)), None)
+        if same and same not in first:
+            first.append(same)
+    return first + [item for item in listed if item not in first]
+
+
+def zip_bytes(work, sid):
+    """The session as a zip: its folder as it is, and the RESULT.md of each call its answer cites (every call when it
+    cites none) as calls/call-<n>-RESULT.md. Nothing else: the replay bundle is `hic export`."""
+    import io
+    import zipfile
+    from hicrun.ui.history import History
+    from hicrun.ui.reading import cited
+    folder = Path(work) / 'sessions' / sid
+    session = next((s for s in History(Path(work)).sessions if s['id'] == sid), None)
+    numbers = set(cited(read_answer(folder))) if session else set()
+    calls = [c for c in (session['items'] if session else []) if c.get('path') and (not numbers or c['number'] in numbers)]
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name, path in files(folder).items():
+            archive.write(path, f'{sid}/{name}')
+        for call in calls:
+            if Path(call['path']).is_file():
+                archive.write(call['path'], f'{sid}/calls/call-{call["number"]}-RESULT.md')
+    return out.getvalue()
+
+
+def read_answer(folder):
+    from hicrun.ui.history import read_text
+    try:
+        record = json.loads((Path(folder) / 'session.json').read_text())
+    except (OSError, ValueError):
+        record = {}
+    return read_text(Path(folder) / (record.get('answer') or 'answer.md'))
 
 
 # ---- what a session is: the attribute line of its page, its report and its README ---------------------------------
@@ -161,25 +225,22 @@ def cost(session):
     return f'${value:.2f}' if isinstance(value, (int, float)) else ''
 
 
-def own_code(session):
-    """The own-code mode the session ran with (hic ask records it), or the one asked for while it waits; ''."""
-    mode = session.get('own_code') or (session.get('spec') or {}).get('own_code')
-    return OWN_CODE.get(mode, mode or '')
-
-
 def about(session, public=False):
-    """{agent (and model), profile, own code, data, cores (given at submit), when, took, cost} of a session, as run: the line under its title on
+    """{agent (and model), profile, data, cores (given at submit), when, took, cost} of a session, as run: the line under its title on
     the pages, the first lines of its README, hic_job's reply. Empty values are left out; `public` leaves out the cost."""
     spec = session.get('spec') or {}
     profile = str((spec.get('profile') or {}).get('name') or '')
     agent = str(session.get('agent') or '')
     model = session.get('model') or (spec.get('profile') or {}).get('model') or (
         'its default model' if agent in AGENTS else '')
-    data = [str(x) for x in (spec.get('data') or session.get('data') or []) if not (public and str(x).startswith('/'))]
+    # the data by name (the dataset files given were registered as); the paths are in the README only
+    names = [str(x) for x in [*(session.get('data') or []), *(spec.get('data') or [])] if not str(x).startswith('/')]
+    paths = [x for x in (spec.get('data') or session.get('data') or []) if str(x).startswith('/')]
+    data = list(dict.fromkeys(names)) or ([f'{len(paths)} file{"" if len(paths) == 1 else "s"} given'] if paths else [])
     return {k: v for k, v in {
         'agent': ', '.join(filter(None, [AGENTS.get(agent, agent), str(model)])),
         'profile': '' if profile in ('', agent, AGENTS.get(agent)) else profile,
-        'own code': own_code(session), 'data': ', '.join(data),
+        'data': ', '.join(data),
         'cores': str(spec.get('cores') or ''),
         'when': date(session.get('started') or session.get('queued_at')),
         'took': duration(session), 'cost': '' if public else cost(session)}.items() if v}
@@ -249,6 +310,9 @@ def readme(work, session, calls, call_place=None):
     out = [f'# {session.get("question") or "Session " + session["id"]}', '',
            f'Session {session["id"]}, {session.get("status") or "?"}. ' + '; '.join(f'{k}: {v}' for k, v in facts.items())
            + '.', '', '| What | Where |', '|---|---|']
+    given = [str(x) for x in ((session.get('spec') or {}).get('data') or session.get('data') or []) if str(x).startswith('/')]
+    if given:            # the files the data were given as: here only (the pages name the data by name)
+        out[2:2] = ['Data given as files: ' + ', '.join(f'`{p}`' for p in given) + '.', '']
     from hicrun.ui.history import trajectory
     commands = [value for what, value in trajectory(session, '') if what == 'command']
     rows = []
@@ -306,6 +370,9 @@ def finish(work, sid, *, tidy_up=False, report=False, out=None):
     record = json.loads((folder / 'session.json').read_text())
     if tidy_up:
         record['moved'] = [list(pair) for pair in tidy(folder)] + list(record.get('moved') or [])
+    for path in answer_files(folder):       # a picture or table the answer names from elsewhere: into the folder
+        if not path.resolve().is_relative_to(folder.resolve()):
+            place(path, folder / ('figures' if path.suffix.lower() in IMAGES else 'tables'), path.name)
     if report:
         from hicrun import report as reports
         ask.write_session(folder, record)

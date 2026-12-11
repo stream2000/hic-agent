@@ -48,8 +48,9 @@ def lab(tmp_path, monkeypatch):
 
 
 def job(lab, label='s1'):
+    # each label its own job (another resolution): a job under another label with the same key is reused
     return dict(measure='light', label=label, recipe_name='light.py', inputs={'map': str(lab.data)},
-                params={'resolution': 10000}, references={})
+                params={'resolution': {'s2': 20000}.get(label, 10000)}, references={})
 
 
 def test_off_by_default_and_not_turned_off_once_on(lab, tmp_path):

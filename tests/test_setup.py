@@ -106,17 +106,16 @@ def _allowed(rules, command):
     return False
 
 
-def test_the_skill_and_hic_ask_allow_only_the_analysis_commands():
+def test_the_skill_allows_only_the_analysis_commands():
     """hic python runs any code; hic ask starts an agent; clean, setup and export change or send files: they stay
-    under the agent's normal prompt. The skill, the plugin and hic ask use one list."""
-    for rules in (agents.CLAUDE_RULES, ask.CLAUDE_TOOLS):
+    under the agent's normal prompt. The skill and the plugin use one list."""
+    for rules in (agents.CLAUDE_RULES,):
         for command in ('hic', 'hic list', 'hic list compartment', 'hic describe x --detail', 'hic query q demo a=1',
                         'hic wait', 'hic history -n 5', 'hic guide', 'hic doctor', 'hic register d a.mcool'):
             assert _allowed(rules, command), command
         for command in ('hic python x.py', 'hic ask "Q?"', 'hic clean', 'hic setup agents --remove',
                         'hic export s1 out', 'hic pythonx', 'sort -o f x', 'sleep 60', 'cut -f1 x', 'column -t x'):
             assert not _allowed(rules, command), command
-    assert agents.CLAUDE_RULES == [r for r in ask.CLAUDE_TOOLS if r.startswith('Bash(hic')]
     head = yaml.safe_load(agents.skill_text().split('---')[1])
     assert [r.strip() for r in head['allowed-tools'].split(',')] == agents.CLAUDE_RULES
 
@@ -234,19 +233,20 @@ def test_doctor_reads_each_agent_and_its_skill(home, tmp_path, monkeypatch):
     assert rows['Engine'][0] == rows['Images'][0] == 'ok' and rows['codex'][0] == 'warn'     # no skill linked
     agents.install(out=lambda line: None)
     assert {r[1]: r for r in doctor.checks()}['codex'][0] == 'warn'                          # not logged in
+    (home / '.codex').mkdir(exist_ok=True)
     (home / '.codex' / 'auth.json').write_text('{}')
     row = {r[1]: r for r in doctor.checks()}['codex']
-    assert row[0] == 'ok' and 'run without approval, outside its sandbox (rules)' in row[2]
-    # the rules file renders ANALYSIS_COMMANDS, the one list: without it the row says so and how to get it back
+    assert row[0] == 'ok' and 'start it with full access so hic can run: codex --sandbox danger-full-access' in row[2]
+    # the rules file an earlier version wrote is removed once; a file of that name hic did not write is left alone
     rules = home / '.codex' / 'rules' / 'hicagent.rules'
-    assert all(f'"{c}"' in rules.read_text() for c in agents.ANALYSIS_COMMANDS)
-    assert '"python"' not in rules.read_text().split('not_match')[0]
-    agents.remove(out=lambda line: None)
-    assert not rules.exists()
-    rules.write_text('# mine\n')                              # a file hic did not write is left alone and named
+    rules.parent.mkdir(parents=True, exist_ok=True)
+    rules.write_text('# Written by `hic setup agents` (HiCAgent); old\n')
+    said = []
+    agents.install(out=said.append)
+    assert not rules.exists() and any('removed the Codex rules file' in line for line in said)
+    rules.write_text('# mine\n')
     agents.install(out=lambda line: None)
-    row = {r[1]: r for r in doctor.checks()}['codex']
-    assert rules.read_text() == '# mine\n' and row[0] == 'warn' and 'rules other' in row[2] and 'is not hic' in row[3]
+    assert rules.read_text() == '# mine\n'
 
 
 # ---- hic ask ----------------------------------------------------------------------------------------------------------
@@ -325,7 +325,7 @@ def test_ask_runs_claude_and_writes_the_session(home, tmp_path):
     assert prompt.startswith('Do the compartments differ?') and (folder / 'README.md').is_file()
     assert len((folder / 'log' / 'transcript.jsonl').read_text().splitlines()) == 7 and saved['transcript'] == 'log/transcript.jsonl'
     argv = json.loads((folder / 'argv.json').read_text())
-    assert '--dangerously-skip-permissions' in argv and saved['own_code'] == 'host'     # the person's own agent
+    assert '--dangerously-skip-permissions' in argv and saved['access'].startswith('full access')   # the person's own agent
 
 
 WRITES_ITS_OWN = CLAUDE_FAKE.replace('emit({"type": "result"', '''for name, text in (("ma_plot.py", "open('ma.tsv')\\n"), ("ma.png", "png"), ("ma.tsv", "a\\tb\\n"),
@@ -398,7 +398,7 @@ def test_ask_refuses_without_an_engine_and_runs_codex_as_the_users_own_agent(hom
         argv = json.loads((folder / 'argv.json').read_text())
         assert record['status'] == 'done' and (folder / 'answer.md').read_text() == 'codex says yes\n'
         assert argv[argv.index('--sandbox') + 1] == 'danger-full-access' and 'approval_policy="never"' in argv
-        assert record['usage'] == {'input_tokens': 3} and record['calls'] == [] and record['own_code'] == 'host'
+        assert record['usage'] == {'input_tokens': 3} and record['calls'] == [] and record['access'].startswith('full access')
 
 
 def test_ask_picks_the_first_logged_in_agent_and_says_how_to_log_in(home):
@@ -433,7 +433,7 @@ def test_loose_files_become_one_dataset(home, tmp_path, monkeypatch):
     assert names == [tmp_path.name] and seen == [(tmp_path.name, [str(a), str(b), str(maps / 'wt.mcool')], None,
                                                   {str(b): 'KO'})]
     assert side == [str(sheet), str(tables)]               # not contact maps: handed to the agent, not registered
-    prompt = ask.prompt_text('Q?', names, files, tmp_path, tmp_path, '', side)
+    prompt = ask.prompt_text('Q?', names, files, tmp_path, tmp_path, side)
     assert f'not contact maps: {sheet}, {tables}.' in prompt
     with pytest.raises(SystemExit, match='not a registered dataset'):
         ask.resolve_data(['nothing_here'], 'S2', out=lambda line: None)
@@ -574,9 +574,15 @@ def test_the_next_steps_are_read_from_the_machine_not_asked(home, tmp_path, monk
     agents.install(out=lambda line: None)
     lines = doctor.start_lines()
     assert doctor.CLAUDE_INSTALL not in lines[0] and 'claude' in lines[0] and 'codex' in lines[0]
-    monkeypatch.setattr(doctor, 'codex_sandbox_starts', lambda: True)
-    assert 'danger-full-access' not in doctor.start_lines()[0]                 # Codex asks: the install page says so
-    monkeypatch.setattr(doctor, 'codex_sandbox_starts', lambda: False)        # no user namespaces (Ubuntu 24.04)
-    lines = doctor.start_lines()
-    assert len(lines) == 1 and lines[0].endswith('start it with codex --sandbox danger-full-access')
+    lines = doctor.start_lines()                                               # Codex: one thing, full access
+    assert len(lines) == 1 and lines[0].endswith('Start Codex with full access so hic can run: '
+                                                 'codex --sandbox danger-full-access')
     assert doctor.main(['--next']) == 0 and capsys.readouterr().out.splitlines() == [f'    {line}' for line in lines]
+
+
+def test_doctor_names_the_commit_of_a_tarball_install(tmp_path, monkeypatch):
+    from hicrun.setup import doctor
+    (tmp_path / 'pyproject.toml').write_text('[project]\nversion = "0.9.0"\n')
+    (tmp_path / 'COMMIT').write_text('de3f54d7371234567890\n')               # the receipt the installer packs
+    monkeypatch.setattr(doctor, 'repo', lambda: tmp_path)
+    assert doctor.version() == 'hicrun 0.9.0 (de3f54d737)'

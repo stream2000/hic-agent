@@ -91,25 +91,6 @@ def test_a_figure_that_fails_is_named_on_the_page_and_the_call_stands(tmp_path, 
     assert '- counts not drawn: ValueError: no x' in out.text and out.status
 
 
-def test_the_report_takes_the_figure_a_call_drew_and_draws_only_the_rest(tmp_path, monkeypatch):
-    import json
-    call = tmp_path / 'call'
-    (call / 'figures').mkdir(parents=True)
-    (call / 'figures' / 'map.png').write_bytes(b'png')
-    (call / 'figures' / 'figures.json').write_text(json.dumps([{'name': 'map', 'title': 'Map', 'file': 'map.png',
-                                                                'jobs': ['/j/1']}]))
-    planned = [({'name': 'map', 'title': 'Map'}, [figures.Job('a', '/j/1')], None),
-               ({'name': 'loops', 'title': 'Loops'}, [figures.Job('a', '/j/2')], None)]
-    monkeypatch.setattr(figures, 'plan', lambda *a: planned)
-    monkeypatch.setattr(figures, 'layout', lambda assets=None: {'figures': {'max': 6}})
-    drawn = []
-    monkeypatch.setattr(figures, 'render', lambda figure, jobs, path, tracks=None: drawn.append(figure['name']) or
-                        {'name': figure['name'], 'file': path.name})
-    entries = figures.render_session(None, [{'path': call / 'RESULT.md'}], None, tmp_path / 'report')
-    assert drawn == ['loops'] and (tmp_path / 'report' / '01-map.png').read_bytes() == b'png'
-    assert entries[0]['source'] == str(call / 'figures' / 'map.png') and entries[0]['file'] == '01-map.png'
-
-
 def test_calls_of_one_setup_at_other_regions_are_one_figure_when_the_figure_draws_across_regions():
     jobs = [figures.Job('group', '/a', {'region': 'chr1:1-2', 'resolution': 1}),
             figures.Job('group', '/b', {'region': 'chr2:1-2', 'resolution': 1}),

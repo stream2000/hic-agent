@@ -1,4 +1,4 @@
-"""The serve_resume_on_wait trial: under hic serve, `hic wait` hands a long call over, the agent ends its turn, and the
+"""serve_resume_on_wait (on by default): under hic serve, `hic wait` hands a long call over, the agent ends its turn, and the
 queue resumes the agent's conversation when the call ends (hicrun.calls.hand_over, hicrun.setup.ask, jobs.Queue)."""
 import json
 import os
@@ -26,8 +26,8 @@ def _call(work, call_id, running=True, sid='s1'):
     return rec
 
 
-def test_the_setting_is_off_by_default_and_hic_wait_hands_over_only_under_its_variable(monkeypatch):
-    assert settings.BY_KEY['serve_resume_on_wait'].default is False
+def test_the_setting_is_on_by_default_and_hic_wait_hands_over_only_under_its_variable(monkeypatch):
+    assert settings.BY_KEY['serve_resume_on_wait'].default is True
     seen = []
     monkeypatch.setattr(calls, 'wait', lambda key, most, every: seen.append('wait') or 0)
     monkeypatch.setattr(calls, 'hand_over', lambda key, every, most: seen.append('hand_over') or 3)
@@ -65,11 +65,11 @@ def test_a_lone_call_first_asks_for_the_others_then_every_running_call_is_handed
 
 
 def test_the_agents_resume_a_conversation_by_its_id():
-    first = ask.agent_command('claude', 'claude', Path('/s'), Path('/w'), None, 'off')
-    again = ask.agent_command('claude', 'claude', Path('/s'), Path('/w'), None, 'off', 'u-1')
+    first = ask.agent_command('claude', 'claude', Path('/s'), Path('/w'), None)
+    again = ask.agent_command('claude', 'claude', Path('/s'), Path('/w'), None, 'u-1')
     assert '--resume' not in first and again == first + ['--resume', 'u-1']
-    codex = ask.agent_command('codex', 'codex', Path('/s'), Path('/w'), 'm', 'host')
-    resumed = ask.agent_command('codex', 'codex', Path('/s'), Path('/w'), 'm', 'host', 't-1')
+    codex = ask.agent_command('codex', 'codex', Path('/s'), Path('/w'), 'm')
+    resumed = ask.agent_command('codex', 'codex', Path('/s'), Path('/w'), 'm', 't-1')
     assert resumed == codex[:-1] + ['resume', 't-1', '-']           # exec's options, then `resume <id> -`
 
 
@@ -232,3 +232,53 @@ def test_a_wait_in_which_a_call_ended_lets_the_agent_act_first_then_hands_over_a
     assert calls.hand_over(['bbb222'], out=lines.append, sleep=sleep, clock=lambda: now[0]) == 3
     assert now[0] - started < 10 and lines[-1].startswith('hic wait: ' + calls.HANDED_OVER)
     assert ask.handed_over('s1', tmp_path) == ['bbb222', 'ccc333']
+
+
+def test_the_agent_is_woken_when_the_first_call_ends_and_its_next_wait_hands_the_rest_over_at_once(queue_env, monkeypatch):  # noqa: F811,E501
+    import time as clock_module
+    monkeypatch.setenv(runlog.SESSION_ENV, 's1')
+    (queue_env / 'sessions' / 's1').mkdir(parents=True)
+    _call(queue_env, 'long11')
+    _call(queue_env, 'short2')
+    record = {'id': 's1', 'waiting_on': ['long11', 'short2']}
+    assert not jobs._woken(record)                                  # both run
+    _call(queue_env, 'short2', running=False)
+    ended_at = clock_module.time()
+    assert not jobs._woken(record, now=ended_at + 5)                # a moment for others to end with it
+    assert jobs._woken(record, now=ended_at + jobs.SETTLE + 1)      # then the first one wakes the agent
+    text = calls.woken_text(['long11', 'short2'], queue_env)
+    assert text.startswith('hic serve: call short2 ended; long11 still run.') and 'Read it whole:' in text
+    assert 'then run one `hic wait` for the calls still running' in text
+    calls.waiting_file('s1').write_text(json.dumps({'nudged': ['long11']}))      # as the resume writes it
+    now, lines = [0.0], []
+    assert calls.hand_over(None, out=lines.append, sleep=lambda s: now.__setitem__(0, now[0] + s),
+                           clock=lambda: now[0]) == 3
+    assert now[0] < 10 and lines[-1].startswith('hic wait: ' + calls.HANDED_OVER)  # at once: nothing new ended
+    assert 'as soon as one of them ends' in lines[-1]
+    calls.waiting_file('s1').write_text(json.dumps({'nudged': ['long11']}))
+    _call(queue_env, 'long11', running=False)                        # it ended before the agent's next hic wait
+    lines.clear()
+    calls.hand_over(None, out=lines.append, sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
+    assert any(line.startswith('hic wait: [long11]') for line in lines)            # its page is not lost
+
+
+def test_tools_refuse_an_unknown_parameter_and_take_session_where_a_session_is_meant():
+    from hicrun import mcp
+    from hicrun.serve import mcp_http
+    reply = mcp.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                        'params': {'name': 'hic_methods', 'arguments': {'run': 'x'}}}, mcp_http.TOOLS, None, '')
+    assert reply['result']['isError'] and 'unknown parameter run; it takes session, call, bib' in \
+        reply['result']['content'][0]['text']
+    assert mcp._argv('hic_methods', {'session': 's1', 'bib': True}) == ['methods', 's1', '--bib']
+    names = {t['name']: set(t['inputSchema']['properties']) for t in mcp.TOOLS + mcp_http.TOOLS}
+    assert all('session' in names[t] for t in ('hic_history', 'hic_problems', 'hic_methods', 'hic_submit', 'hic_run',
+                                               'hic_job', 'hic_cancel'))
+    text, failed = mcp_http.call('hic_job', {})
+    assert failed and 'give session=' in text
+
+
+def test_the_agent_texts_give_cores_as_a_word(tmp_path):
+    from hicrun import config
+    from hicrun.setup import agents
+    assert 'HICRUN_CORES' not in config.cores_text(4) and 'cores=<n>' in config.cores_text(4)
+    assert 'figure' in agents.ANALYSIS_COMMANDS and 'Bash(hic figure *)' in agents.skill_text()

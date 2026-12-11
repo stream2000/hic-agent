@@ -1,5 +1,6 @@
-"""A session's page as a person reads it (hicrun.ui.reading, hicrun.ui.blocks): the agent's answer laid out by
-question and joined to the run's records, and the check `hic session answer` makes before it records an answer.
+"""A session's page as a person reads it (hicrun.ui.reading, hicrun.ui.blocks): the agent's answer as written, then the
+session's figures and one line per call; the session folder as the one place of its figures and tables; the check
+`hic session answer` makes before it records an answer.
 Calls are made with runlog.call as hic measure makes them; synthetic records only; no agent, engine or network."""
 import re
 
@@ -85,7 +86,7 @@ def test_values_read_as_a_person_writes_them():
     assert blocks.span_text([4, 5, 12, 13, 14, 16]) == '4, 5, 12–14, 16'
 
 
-def test_a_failed_call_folds_into_the_call_that_ran_it_again_and_out_of_the_counts(work):
+def test_the_header_counts_leave_out_a_failure_run_again_and_a_design_caveat(work):
     _call(work, 'm', 'failed', [FAILED])
     _call(work, 'm', '1 problem', [LEFT])
     _call(work, 'other', '1 problem', [DESIGN])
@@ -99,8 +100,8 @@ def test_a_failed_call_folds_into_the_call_that_ran_it_again_and_out_of_the_coun
     assert not any('e+0' in line for line in lines)
 
 
-def test_the_answer_is_laid_out_and_each_cited_call_opens_its_record_in_place(work):
-    (work.parent / 'fig.png').write_bytes(b'\x89PNG\r\n\x1a\n' + b'\0' * 8 + (400).to_bytes(4, 'big') + (300).to_bytes(4, 'big'))
+def test_the_answer_is_shown_as_written_with_its_calls_marked_and_one_line_per_call_below(work):
+    (work.parent / 'fig.png').write_bytes(b'\x89PNG\r\n\x1a\n')
     record = _answered(work, ANSWER, [dict(name='m', status='failed', problems=[FAILED]),
                                       dict(name='m', status='1 problem', problems=[LEFT]),
                                       dict(name='ref', status='1 problem', problems=[DESIGN]),
@@ -109,25 +110,35 @@ def test_the_answer_is_laid_out_and_each_cited_call_opens_its_record_in_place(wo
     site.mkdir()
     build(History(work), site, datasets={}, catalog_groups=[])
     page = (site / f'session-{record["id"]}.html').read_text()
-    text = re.sub(r'<[^>]+>', ' ', page.split('id="rest"')[0])          # the agent's part
-    assert '<h1' in page and 'Loops after knockdown' in page                     # the agent's title
-    assert '<div class="conclusion"><p>Loops are weaker in B' in page            # the conclusion opens the section
-    assert '<a class="m" href="#rec-2"' in page and '(call 2)' not in text       # a citation is a marker
-    assert page.count('id="rec-2"') == 1 and page.count('id="rec-3"') == 1        # each record once, under its section
-    assert 'Earlier try' in page and 'id="rec-1"' not in page                     # the failure is on its retry's record
-    assert re.search(r'Computed on.*?a, b \(d, hg38\).*?chr1 <span class="agent">\(set by the agent\)', page, re.S)
-    assert 'Holds for call 3:' in page and page.count('one unit a condition (2 of 2 conditions).') == 1   # the caveat said once
-    assert '~9,630' in page and '9.63e+03' not in page
-    assert 'Not used by any answer: 1 call' in page and 'id="rec-4"' in page       # what nothing cites, at the end
-    assert '<img loading="lazy" src="' in page and 'Pile-ups, A beside B' in page   # the project's figure, shown
-    assert '<span class="meaning">strength: the centre</span>' in page      # what the main reading's column means
+    answer = page.split('class="card answer"')[1].split('</section>')[0]
+    assert 'Loops after knockdown' in page and '<h1>Loops after knockdown' not in answer     # its title is the page's
+    order = [answer.index(s) for s in ('<h2>Loops</h2>', 'Loops are weaker', '<figure>', '<h3>What was done',
+                                       '<h3>What it depends on', '<table>', 'Centre strength')]
+    assert order == sorted(order)                                       # the agent's order, nothing moved
+    assert '<a class="m" href="#call-2"' in answer and '(call 2)' not in re.sub(r'<[^>]+>', ' ', answer)
+    assert '<b>Figure 1.</b> Pile-ups, A beside B' in answer             # its number among the session's figures
+    lines = page.split('class="calllines"')[1]
+    assert all(f'id="call-{n}"' in lines for n in (1, 2, 3, 4))       # every call, one line each, nothing folded
+    assert re.search(r'id="call-2".*?a, b \(d, hg38\).*?chr1 <span class="agent">\(set by the agent\)', lines, re.S)
+    assert 'failed</span>: stopped' in lines and 'Loops left out' in lines and 'In short' not in page
 
 
-def test_a_record_says_what_its_main_reading_means_from_the_asset_set():
-    call = {'kind': 'measure', 'name': 'insulation_track'}
-    assert blocks.column_meaning(call, 'log2_insulation_score').startswith('cooltools log2 insulation score')
-    assert blocks.column_meaning(call, 'boundary_strength') == 'prominence of a local minimum'
-    assert blocks.column_meaning({'kind': 'measure', 'name': 'none'}, 'x', 'its own words') == 'its own words'
+def test_a_session_of_calls_without_an_answer_shows_its_figures_and_calls_and_says_nothing_was_stopped(work):
+    import json
+    record = session.start('Show VCAM1', agent='claude')
+    _call(work, 'm')
+    folder = work / 'sessions' / record['id']
+    saved = json.loads((folder / 'session.json').read_text())
+    saved['status'] = 'done'
+    (folder / 'session.json').write_text(json.dumps(saved))
+    (folder / 'figures').mkdir()
+    (folder / 'figures' / 'call-1-region_tracks.png').write_bytes(b'\x89PNG')
+    site = work.parent / 'site'
+    site.mkdir()
+    build(History(work), site, datasets={}, catalog_groups=[])
+    page = (site / f'session-{record["id"]}.html').read_text()
+    assert 'stopped before an answer' not in page and '<details open><summary>Figures (1)' in page
+    assert 'id="call-1"' in page
 
 
 def test_a_citation_of_a_call_that_is_not_there_is_said_on_the_page_and_refused_when_recorded(work):
@@ -146,19 +157,31 @@ def test_the_help_of_answer_is_what_the_agent_is_told(capsys):
     assert 'hic checks that each call and file you cite exists' in said
 
 
-# ---- patrol 6: one numbered list of figures, a session's own problems and history, <br> in a cell, the zip's tables
+# ---- the session folder as the one place of its figures and tables; a session's own problems and history; <br>
 
-def test_the_answer_s_figures_come_first_in_the_one_numbered_list(work):
+def test_a_call_s_figures_and_tables_go_into_the_session_folder_once_and_the_answer_s_come_first(work):
     from hicrun import session_folder
-    record = _answered(work, 'Done.', [dict(name='m')])
+    job = work / 'jobs' / 'e1_concordance' / 'group-0123456789abcdef' / 'out'
+    job.mkdir(parents=True)
+    (job / 'by_chrom.tsv').write_text('chrom\tr\nchr1\t0.97\n')
+    record = _answered(work, 'Done.', [dict(name='m', result=f'## Result\nrows\n\n## More\nby_chrom.tsv ({job / "by_chrom.tsv"})\n')])
     folder = work / 'sessions' / record['id']
-    (folder / 'figures').mkdir()
-    for name in ('a.png', 'b.png'):
-        (folder / 'figures' / name).write_bytes(b'\x89PNG')
-    (work.parent / 'own.png').write_bytes(b'\x89PNG')
-    (folder / 'answer.md').write_text('1. figures/b.png\n\n![Mine](own.png)\n')
-    assert [p.name for _, p in session_folder.figures(folder)] == ['b.png', 'own.png', 'a.png']
-    assert session_folder.figures(folder)[1][0] == 'Mine'
+    result = next(work.glob('m/*/RESULT.md'))
+    (result.parent / 'figures').mkdir()
+    (result.parent / 'figures' / 'decay_curve.png').write_bytes(b'\x89PNG a')
+    (result.parent / 'values.tsv').write_text('x\n1\n')
+    call = {'number': 1, 'path': result}
+    session_folder.collect(work, record['id'], call)
+    session_folder.collect(work, record['id'], call)                   # again: the same file is left, not copied twice
+    assert sorted(p.name for p in (folder / 'figures').iterdir()) == ['call-1-decay_curve.png']
+    assert sorted(p.name for p in (folder / 'tables').iterdir()) == ['call-1-e1_concordance-group-by_chrom.tsv',
+                                                                     'call-1-values.tsv']
+    assert session_folder.place(result.parent / 'figures' / 'decay_curve.png', folder / 'figures', 'decay_curve.png') \
+        == folder / 'figures' / 'call-1-decay_curve.png'               # the answer naming it: the same file, once
+    (folder / 'figures' / 'own.png').write_bytes(b'\x89PNG b')
+    (folder / 'answer.md').write_text(f'![Decay]({result.parent / "figures" / "decay_curve.png"})\n')
+    # the answer names the call's own file; its hard link in figures/ is the same file, and comes first
+    assert [p.name for _, p in session_folder.figures(folder)] == ['call-1-decay_curve.png', 'own.png']
 
 
 def test_problems_and_history_read_the_session_given_or_the_runs_own(work, monkeypatch):
@@ -183,20 +206,17 @@ def test_a_line_break_in_a_table_cell_is_kept_and_nothing_else_passes():
     assert '0.905<br>0.959 &lt;b&gt;x&lt;/b&gt;' in html and '&lt;br&gt;' not in html
 
 
-def test_the_zip_takes_the_tables_the_answer_and_its_cited_calls_name(work):
-    from hicrun import export
-    job = work / 'jobs' / 'e1_concordance' / 'group-0123456789abcdef' / 'out'
-    job.mkdir(parents=True)
-    (job / 'by_chrom.tsv').write_text('chrom\tr\nchr1\t0.97\n')
-    (work.parent / 'mine.tsv').write_text('x\n1\n')
-    record = _answered(work, 'Per chromosome (call 1); my table: mine.tsv',
-                       [dict(name='m', result=f'## Result\nrows\n\n## More\nby_chrom.tsv ({job / "by_chrom.tsv"})\n')])
-    session = History(work).sessions[0]
-    named = dict(export.cited_tables(work, session))
-    assert set(named) == {'call-1-e1_concordance-group-by_chrom.tsv', 'answer-mine.tsv'}
+def test_the_zip_is_the_session_folder_and_the_result_pages_of_the_calls_its_answer_cites(work):
+    import io, zipfile
+    from hicrun import session_folder
+    record = _answered(work, 'Weaker (call 2).', [dict(name='m'), dict(name='m')])
+    names = zipfile.ZipFile(io.BytesIO(session_folder.zip_bytes(work, record['id']))).namelist()
+    sid = record['id']
+    assert f'{sid}/answer.md' in names and f'{sid}/calls/call-2-RESULT.md' in names
+    assert f'{sid}/calls/call-1-RESULT.md' not in names and len(names) == len(set(names))
 
 
-# ---- interactive or headless: one choice at submit, the prompt's few lines and the page's layout
+# ---- interactive or headless: one choice at submit, the prompt's few lines
 
 def test_the_run_choice_changes_only_the_prompt_s_few_lines():
     from hicrun.setup import ask
@@ -210,22 +230,3 @@ def test_the_run_choice_changes_only_the_prompt_s_few_lines():
     assert ask.ASK_PREFIX not in ask.run_lines('interactive', replies=False)   # hic ask in a terminal: no reply path
 
 
-def test_a_headless_session_puts_the_analysis_process_first_and_folds_its_figures(work):
-    import json
-    (work.parent / 'fig.png').write_bytes(b'\x89PNG')
-    text = ('## Loops\nWeaker in B.\n\n![Pile-up (call 1).](fig.png)\n\n### How the analysis went\n'
-            '1. Loop strength at the control loops (call 1), because the loops were called on controls.\n\n'
-            '### What it depends on\n- Assumed the replicates are biological: nobody could answer.\n')
-    record = _answered(work, text, [dict(name='m', status='1 problem', problems=[LEFT])])
-    path = work / 'sessions' / record['id'] / 'session.json'
-    saved = json.loads(path.read_text())
-    saved['run'] = 'headless'
-    path.write_text(json.dumps(saved))
-    site = work.parent / 'site'
-    site.mkdir()
-    build(History(work), site, datasets={}, catalog_groups=[])
-    page = (site / f'session-{record["id"]}.html').read_text()
-    order = [page.index(s) for s in ('class="conclusion"', 'class="process"', 'class="callsteps"', 'class="depends"',
-                                     'class="figfold"')]
-    assert order == sorted(order) and 'class="reading' not in page
-    assert 'keep in mind</span>: Loops left out' in page and 'headless run' in page

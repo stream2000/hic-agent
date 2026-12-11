@@ -23,11 +23,10 @@ A **session** is one question with its calls and answer: from `hic ask`, `hic se
 chat that ran `hic session start`. A bare `hic` names the last one. `hic ui` shows the same history in the browser:
 each question with its answer, each call with its result page, problems and figures. A session also gets a
 **report** when it ends in `hic ask` or `hic serve`, and each time an agent records its answer in its own chat
-(`hic session answer`). It is `report/report.html` in the session folder: the answer the agent wrote, by
-question, joined to the run's records: each number it cites opens the record of its call (what it computed on, which
-rule or setting settled each analysis choice, what to keep in mind), each figure and table says what its calls computed
-on, and what no answer uses is folded at the end. The agent writes the answer (`hic session answer --help` says how);
-the records part is made from the records only.
+(`hic session answer`). It is `report/report.html` in the session folder: the answer as the agent wrote it
+(`hic session answer --help` says how), each call it cites linked to that call's line, then the session's other
+figures and one line per call made from the records (what it read and how, its state, its problems). Its figures are
+the session folder's `figures/`, linked where they are.
 
 ## Write the methods
 

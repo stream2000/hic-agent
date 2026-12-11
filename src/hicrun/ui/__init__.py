@@ -240,16 +240,10 @@ def _wide(path):
             head = handle.read(24)
     except OSError:
         return False
-    if head[:8] != b'\x89PNG\r\n\x1a\n':
+    if head[:8] != b'\x89PNG\r\n\x1a\n' or len(head) < 24:
         return False
     width, height = struct.unpack('>II', head[16:24])
     return height > 0 and width > 1.6 * height
-
-
-def _library_figure(path):
-    """Whether a picture is a library figure a call drew when it ended (<call folder>/figures/, in its figures.json)."""
-    from hicrun import figures
-    return path.parent.name == 'figures' and any(e.get('file') == path.name for e in figures.read_entries(path.parent))
 
 
 class Pages:
@@ -274,6 +268,7 @@ class Pages:
         self.where = transform is None            # a copy for elsewhere (hic export) does not name this machine's folders
         self.refresh = 0          # seconds after which the page reloads itself (a session that is still going)
         self.titles = {}          # session id -> the title the agent gave its answer (ui.reading), if any
+        self.in_place = None      # a folder whose files the pages link where they are (report: the session's folder)
 
     # ---- the frame ---------------------------------------------------------------------------------------------
 
@@ -296,7 +291,10 @@ class Pages:
     # ---- pieces ------------------------------------------------------------------------------------------------
 
     def asset(self, path, name=None):
-        """The copy of `path` beside the pages, files/<name> (by default numbered in the order of use)."""
+        """The copy of `path` beside the pages, files/<name> (by default numbered in the order of use); a file of the
+        folder the pages are built in (`in_place`: the report in its session's folder) is linked where it is."""
+        if self.in_place and Path(path).resolve().is_relative_to(Path(self.in_place).resolve()):
+            return quote(os.path.relpath(Path(path).resolve(), self.target.resolve()))
         if path not in self.files:
             extension = path.suffix.lower()
             stored = name or f'{len(self.files) + 1:05d}-{path.name}'
@@ -489,9 +487,8 @@ class Pages:
     def session_aside(self, session, calls, current):
         """The session's own list on the left: its sections in the order a reader goes (the answer and what it rests
         on, the pictures, what was run, the files to take away, the agent's log), then each call with its state."""
-        pictures, drawn = self.session_figures(session, calls)
         entries = [('Overview', _session_page(session), None),
-                   ('Figures', _session_page(session, 'figures'), len(pictures) + sum(not e.get('error') for e in drawn)),
+                   ('Figures', _session_page(session, 'figures'), len(session_folder.figures(session['directory']))),
                    ('Calls', _session_page(session, 'calls'), len(calls))]
         if self.live:
             entries.append(('Files', f'files?session={quote(session["id"])}', len(session_folder.files(session['directory']))))
@@ -532,7 +529,6 @@ class Pages:
         summary += [('Failed', f'<span class="fail">{failed}</span>')] if failed else []
         summary += [('Cost', escape(facts['cost']))] if 'cost' in facts else []
         attrs = [f'started {escape(facts["when"])}'] if facts.get('when') and facts.get('took') else []
-        attrs += ['own code ' + escape(facts['own code'])] if 'own code' in facts else []
         attrs += ['headless run (to the end, no questions)'] if session.get('run') == 'headless' else []
         attrs += [f'profile {escape(facts["profile"])}'] if 'profile' in facts else []
         attrs += [f'{escape(facts["cores"])} cores'] if 'cores' in facts else []
@@ -569,30 +565,6 @@ class Pages:
         return Head(title, nav='sessions', crumbs=(('Sessions', 'index.html'), (session['id'], None)),
                     actions=tuple(actions), attrs=tuple(attrs), notes=notes, state=pill(state), summary=tuple(summary),
                     aside=self.session_aside(session, calls, tab), where=str(session['directory']) if self.where else '')
-
-    def session_figures(self, session, calls):
-        """(pictures for the gallery: the calls' and the session's own, the report's drawn figures as entries)."""
-        key = session['id'] if session else None
-        if key not in self.figures:
-            self.figures[key] = self._session_figures(session, calls)
-        return self.figures[key]
-
-    def _session_figures(self, session, calls):
-        pictures = [(path, f'<a href="{_call_page(call["number"])}">call {call["number"]}</a> · {escape(call["name"])} · '
-                     f'{escape(path.name)}') for call in calls for path in self.artifacts(call) if path.suffix.lower() in IMAGES]
-        drawn = []
-        if session:
-            from hicrun import figures
-            folder = session['directory']
-            drawn = figures.read_entries(folder / 'report' / 'figures')
-            if drawn:      # the report shows the library's figures (its own or the calls'): not again as pictures
-                pictures = [(path, caption) for path, caption in pictures if not _library_figure(path)]
-            own = [(path, self.file_link(escape(name), name, session) + ' · made by the agent')
-                   for name, path in session_folder.files(folder).items()
-                   if path.suffix.lower() in IMAGES and name.split('/')[0] != 'report'
-                   and not session_folder.is_log(name)]
-            pictures = own + pictures       # the agent's own pictures answer the question; the calls' come after
-        return pictures, drawn
 
     def figure_items(self, entries, src, pictures=(), locate=None, files=False):
         """(address, alt text, caption HTML, wide) of each figure: the drawn ones, then the pictures with where they
@@ -642,22 +614,17 @@ class Pages:
                        f'src="{escape(src)}" alt="{escape(alt)}"></a><figcaption>{caption}</figcaption></figure>')
         return '<div class="figgrid">' + ''.join(out) + '</div>'
 
-    def session_figure_items(self, session, calls):
-        pictures, drawn = self.session_figures(session, calls)
-        folder = session['directory'] / 'report' / 'figures'
-        return self.figure_items(drawn, lambda name: self.asset(folder / name), pictures, lambda name: folder / name), drawn
-
     def session(self, session, calls):
         going = session.get('status') in ('queued', 'running', 'paused')
         self.refresh = 5 if going else 0
         overview = self.overview(session, calls, going)       # first: it reads the title the agent gave
         head = lambda tab: self.session_head(session, calls, tab)
         self.page(_session_page(session), head(_session_page(session)), overview)
-        items, drawn = self.session_figure_items(session, calls)
-        unmade = ''.join(f'<p class="meta">{escape(e["title"])} was not drawn: {escape(e["error"])}</p>'
-                         for e in drawn if e.get('error'))
+        items = [(self.asset(path), title, f'<b>Figure {n}.</b> {escape(title)}', _wide(path))
+                 for n, (title, path) in enumerate(session_folder.figures(session['directory']), 1)]
         self.page(_session_page(session, 'figures'), head(_session_page(session, 'figures')),
-                  card('Figures', (self.figure_grid(items) if items else '<p class="meta">No figure yet.</p>') + unmade))
+                  card('Figures', self.figure_grid(items) if items else '<p class="meta">No figure yet.</p>',
+                       'The session folder\'s figures (figures/): the calls\' as they ended, and the agent\'s.'))
         self.page(_session_page(session, 'calls'), head(_session_page(session, 'calls')),
                   card('Calls', self.calls_table(calls)))
         self.page(_session_page(session, 'log'), head(_session_page(session, 'log')), self.log(session, calls))
@@ -672,7 +639,7 @@ class Pages:
             form = (f'<form method="post" action="/submit" class="form"><input type="hidden" name="session" '
                     f'value="{escape(session["id"])}"><label>Your reply<textarea name="question" required rows="3">'
                     '</textarea></label><button type="submit" class="primary">Reply</button></form>') if self.submit else ''
-            out.append(card('The agent asks', f'<p>{escape(session.get("asks") or "")}</p>' + form,
+            out.append(card('The agent asks', f'<p>{markdown.inline(session.get("asks") or "", lambda *_: None)}</p>' + form,
                             'The same agent goes on from your reply.'))
         place = going and session.get('status') == 'queued' and _queue_place(session)
         if place:
@@ -701,25 +668,17 @@ class Pages:
                      + escape(shlex.join(['hic', 'export', session['id'], './run-bundle', '--zip']))
                      + '</code> bundles the folder as it is here, the calls\' results and a replay checked against the '
                      'recorded digests.</p>') if self.export_instructions and not going else ''
-        title, body = joined.build(self.session_others(session, calls), run_lines=not going, reproduce=reproduce)
+        title, body = joined.build(reproduce=reproduce)
         self.titles[session['id']] = title
-        if not joined.owner and len(_session_title(session)) > LONG_TITLE:     # no answer yet: the whole question
+        if not title and len(_session_title(session)) > LONG_TITLE and 'class="card answer"' not in body:
             out.append(card('Question', f'<p>{escape(_session_title(session))}</p>'))
         out.append(body)
         return ''.join(out)
 
-    def session_others(self, session, calls):
-        """[(figure item, the files it shows)] of the session's figures: the library's drawn ones, then the pictures
-        of its calls and of its folder (ui.reading folds those the answer does not show)."""
-        pictures, drawn = self.session_figures(session, calls)
-        folder = session['directory'] / 'report' / 'figures'
-        return self.figure_items(drawn, lambda name: self.asset(folder / name), pictures, lambda name: folder / name,
-                                 files=True)
-
     def group_records(self, calls):
         """Calls outside a session: their records (ui.reading), as for a session with no answer."""
         holder = {'id': '', 'question': '', 'status': 'done', 'directory': self.work / '.no-session', 'turns': []}
-        return reading.Reading(self, holder, calls, call_pages=True).build(run_lines=True)[1]
+        return reading.Reading(self, holder, calls, call_pages=True).build()[1]
 
     def log(self, session, calls):
         """The agent's steps as a list on the left and the chosen step on the right (the address #s-<n> chooses it,
@@ -796,34 +755,24 @@ class Pages:
         summary += [('Failed', f'<span class="fail">{failed}</span>')] if failed else []
         summary += [('Cost', escape(facts['cost']))] if 'cost' in facts and not public else []
         attrs = [escape(facts['when'])] if 'when' in facts else []
-        attrs += ['own code ' + escape(facts['own code'])] if 'own code' in facts and not public else []
         if assets:
             attrs.append(escape(f'assets {assets.get("ref")} {str(assets.get("sha") or "")[:7]}'.strip()))
         scrub = unpathed if public else (lambda text: text)
-        roots = [call['path'].parent for call in calls if call.get('path')]
-        from hicrun import figures
-        entries = figures.render_session(self.history, calls, self.work, self.target / 'figures')
-        # the calls' own pictures (a recipe's figure), each said with the call and the analysis that made it; the
-        # library's figures a call drew are the report's own (taken or drawn together, such as six loci in one), and
-        # a figure that could not be drawn is left out here (figures.json and the call's page say why)
-        images = [(p, call) for call in calls for p in self.artifacts(call) if p.suffix.lower() in IMAGES
-                  and (not public or any(p.is_relative_to(root) for root in roots)) and not _library_figure(p)]
-        others = self.figure_items(entries, lambda name: f'figures/{quote(name)}',
-                                   [(p, escape(f'call {call["number"]} · {call["name"]} · {p.name}')) for p, call in images[:24]],
-                                   lambda name: self.target / 'figures' / name, files=True)
+        folder = Path(session['directory'])
+        if self.target.resolve().is_relative_to(folder.resolve()):
+            self.in_place = folder          # the report in the session folder links its figures where they are
         reproduce = (f'<p>Question, data, assets version and every parameter are recorded with the run; '
                      f'<code>{escape(shlex.join(["hic", "export", session["id"], "./run-bundle", "--zip"]))}</code> '
                      'bundles the results with a checked replay.'
                      + (f' Assets {escape(str(assets.get("ref")))} {escape(str(assets.get("sha") or ""))}.' if assets
                         else '') + '</p>')
-        joined = reading.Reading(self, session, calls, call_pages=False, public=public)
-        title, body = joined.build(others, reproduce=reproduce)
+        title, body = reading.Reading(self, session, calls, call_pages=False, public=public).build(reproduce=reproduce)
         out = []
-        if not joined.owner and len(_session_title(session)) > LONG_TITLE:     # no answer: the whole question
+        if not title and len(_session_title(session)) > LONG_TITLE and 'class="card answer"' not in body:
             out.append(card('Question', f'<p>{escape(scrub(_session_title(session)))}</p>'))
         out.append(scrub(body))
-        if line := joined.facts():
-            attrs.append(line)
+        if session.get('run') == 'headless':
+            attrs.append('headless run (to the end, no questions)')
         head = Head(scrub(title or _session_title(session)), attrs=tuple(attrs),
                     state=pill(str(session.get('status') or 'done')), summary=tuple(summary),
                     where='' if public or not self.where else str(session['directory']))

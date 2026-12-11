@@ -1,25 +1,15 @@
-"""The run's records as a person reads them: for each call what it read and how (computed_on), the choices it rests
-on and who set each (decisions), what to keep in mind (care, own_problems), a failed call and the call that ran it
-again (retries), a caveat several calls share said once (caveats), and the counts a page header shows (counts).
+"""The run's records as a person reads them: what a call read and how (computed_on), its problems (problem_title),
+why a failed call failed (failure_text), the counts a page header shows (counts), and the run in a few lines for
+`hic_job` (summary: the choices, rules and caveats of the calls).
 
 Everything here is read from the records (the run log, the ledger, `.problems.json`, a call's RESULT.md) and nothing
-from the agent's answer: the same records give the same lines. The session page and the report (ui.reading) join
-these to the answer the agent wrote; `hic_job` (serve.mcp_http) gives the summary lines to an agent."""
+from the agent's answer: the same records give the same lines. The session page and the report (ui.reading) put one
+line per call below the answer the agent wrote."""
 import re
-from html import escape
 
 from hicrun import result, settings
 
 AGENTS = {'claude', 'codex', 'agy', 'gemini', 'claude chat', 'hic ask'}
-WHO = {   # label, css class
-    'default': ('default', ''),
-    'data': ('default, the data decide', ''),
-    'rule': ('library rule', ''),
-    'lab': ('lab default', ''),
-    'job': ('fixed for this run', ''),
-    'agent': ('set by the agent', 'agent'),
-    'call': ('set on the call', 'agent'),
-}
 CAVEATS = ('design',)       # a problem of the study's design: true of every call that reads it, said once
 DISPLAY = {'figure', 'shape', 'depth_seed', 'balance_scope', 'weight', 'normalization', 'expected_value_col',
            'scaled_total', 'clip_percentile', 'reference_column', 'n_eigs', 'one_sided_share', 'trans_anchor'}
@@ -51,11 +41,6 @@ def span_text(numbers):
 def calls_word(numbers):
     """'call 3' or 'calls 12–16'."""
     return ('call ' if len(set(numbers)) == 1 else 'calls ') + span_text(numbers)
-
-
-def _chip(kind):
-    label, css = WHO[kind]
-    return f'<span class="chip{" " + css if css else ""}">{escape(label)}</span>'
 
 
 def _value(value):
@@ -92,7 +77,7 @@ def region_text(text):
 def plain(key, value):
     """One setting as a person reads it, without its key where the value says what it is."""
     if isinstance(value, (list, tuple)):
-        value = ', '.join(map(str, value))
+        value = ', '.join(map(str, value)) if value else None       # an empty list: none
     if key == 'region':
         return region_text(value)
     if key == 'equal_depth':
@@ -131,19 +116,6 @@ def numbers_in(text):
 
 
 # ---- one call ----------------------------------------------------------------------------------------------------
-
-def title_of(call):
-    """The analysis's one-line title from the catalog (`hic describe`), or '' (a definition no longer there)."""
-    from hicrun import catalog
-    record = call.get('record') or {}
-    if call.get('kind') == 'compare':
-        return 'each condition against the reference over the registered design'
-    try:
-        entry = (catalog.queries() if call.get('kind') == 'query' else catalog.measures()).get(call.get('name')) or {}
-    except Exception:          # the asset set cannot be read here: the record still reads
-        return ''
-    return catalog._one(entry.get('title')) if entry else str(record.get('title') or '')
-
 
 def _samples(record):
     samples = record.get('samples') or {}
@@ -200,55 +172,6 @@ def computed_on(call):
     if froms := inputs(call):
         out.append(('reads ' + calls_text(froms), False))
     return out
-
-
-def computed_on_text(call):
-    return ' · '.join(text + (' (set by the agent)' if mine else '') for text, mine in computed_on(call))
-
-
-def main_reading(call, limit=300):
-    """(the row of the call's RESULT.md marked main (`(main: …)`), else the first reading, as 'name: value', cut;
-    what its column means, in one short line): the meaning is the column's in the asset set (`columns.yaml` or the
-    measure's own table, as `hic describe --detail` prints it), else the reading's own words on the page."""
-    path = call.get('path')
-    try:
-        text = path.read_text(encoding='utf-8', errors='replace') if path else ''
-    except OSError:
-        return '', ''
-    body = text.split('\n## Result', 1)[1] if '\n## Result' in text else ''
-    rows = [line for line in body.splitlines() if line.startswith('|') and not re.match(r'\|\s*-', line)]
-    rows = [r for r in rows if not re.match(r'\|\s*reading\s*\|', r)]
-    row = next((r for r in rows if '(main' in r), rows[0] if rows else '')
-    cells = [c.strip() for c in row.strip().strip('|').split('|')]
-    if len(cells) < 2:
-        return '', ''
-    own = re.search(r'\(main: (.+)\)\s*$', cells[0])
-    name = re.sub(r'\s*\((?:main|differs)[^)]*\)+', '', cells[0]).strip() or cells[0]
-    name = re.sub(r'\s*\([^)]*\.tsv\)', '', name).strip()
-    said = numbers_in(f'{name}: {cells[1]}')
-    said = said if len(said) <= limit else said[:limit].rsplit(' ', 1)[0] + ' …'
-    return said, column_meaning(call, name.split()[0] if name else '', own[1] if own else '')
-
-
-def column_meaning(call, column, page=''):
-    """What `column` of a call's tables means, in one short line: the asset set's text (catalog.column_meaning, read
-    for the call's measure or query), unless that is no more than the name (then `page`, the reading's own words)."""
-    from hicrun import catalog
-    try:
-        record = (catalog.queries() if call.get('kind') == 'query' else catalog.measures()).get(call.get('name')) or {}
-        text = catalog.column_meaning(column, None, record) or ''
-    except Exception:            # the asset set cannot be read here: the page's own words
-        text = ''
-    if len(re.sub(r'[^a-z]', '', text.lower())) <= len(re.sub(r'[^a-z]', '', column.lower())) + 4:
-        text = page or text
-    text = ' '.join(str(text).split())
-    depth = 0
-    for i, char in enumerate(text):        # the first clause: up to a full stop or semicolon outside brackets
-        depth += (char == '(') - (char == ')')
-        if char in '.;' and depth == 0 and (i + 1 == len(text) or text[i + 1] == ' '):
-            text = text[:i]
-            break
-    return text if len(text) <= 180 else text[:180].rsplit(' ', 1)[0] + ' …'
 
 
 def failure_text(call):

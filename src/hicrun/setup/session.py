@@ -39,13 +39,14 @@ OPEN_HOURS = runlog.CHAT_OPEN_HOURS
 # record an answer, not before: `start` and `ask` point to it, and the `hic ask` prompt does.
 WRITING = """Writing the answer (what `hic session answer` records)
 
-Your answer is what a person reads on the session's page and sends on to their PI. hic lays it out and joins it to the
-run's records; you write the content, as you would brief a colleague in the lab. Markdown, one section per question:
+Your answer is what a person reads on the session's page and sends on to their PI. The page shows it as you write it,
+in your order; hic adds only a marker for each call you cite, a number for each figure, and one line per call (what it
+read and how, its problems) below. Write it as you would brief a colleague in the lab, in Markdown:
 
 # A title of a few words                       (first answer only)
 ## The question, in a few words
 The conclusion in one to three plain sentences: what the data say, how strong, and the limit that matters most. No call
-numbers, parameter names or abbreviations here: this paragraph is copied to the top of the page.
+numbers, parameter names or abbreviations here: it is the summary a reader stops at.
 
 ![What the figure shows, in one sentence (call 9).](path/to/figure.png)
 The figure the conclusion rests on: the library's (its path is on the call's RESULT.md) or your own, drawn from a call's
@@ -62,21 +63,20 @@ When a result rests on data other than the person's maps (a paper's supplementar
 say so here, with the source, and say what it replaced.
 
 Cite the call each number comes from: "(call 9)", "(calls 12-16)". On the page each becomes a link to that call's
-record, and each figure and table gets a line of what its calls computed on. Cite a file by its path: it becomes a
-link, and an image is shown.
+line, which says what it computed on. Cite a file by its path: it becomes a link, and an image is shown (with its
+number among the session's figures).
 Write numbers as the result files give them (12,636, not 12,600 or 1.26e+04); "about half" goes beside 0.50x, not
 instead of it. Every number you cite is in your text or a table, not only inside a figure. Write the conclusion from
 the table you show: the reader checks one against the other.
-Leave out what the records already show under each question: every parameter, the library's defaults, failed calls
-and their retries.
+Leave out what the calls' lines already show: every parameter, the library's defaults, failed calls and their retries.
 A request for methods gets a "## Methods" section. A request for a page to send needs no page of your own: the
 report is that page (hic report <session> --public).
 When the user stopped a question before you answered, answer its replacement and say nothing of the stopped one.
 
-In a headless run (it runs to the end and nobody reads until then), the page puts the analysis process first: after
-the conclusion write "### How the analysis went", the steps in order, each one what you did, why this choice and what it
-gave, citing its calls; then "### What it depends on", with each assumption you made where nobody could answer. Figures
-are shown folded: cite them, but do not draw figures only to show the result.
+In a headless run (it runs to the end and nobody reads until then), put the analysis process first: after the
+conclusion write "### How the analysis went", the steps in order, each one what you did, why this choice and what it
+gave, citing its calls; then "### What it depends on", with each assumption you made where nobody could answer. Cite
+figures, but do not draw figures only to show the result.
 
 hic checks that each call and file you cite exists. It does not check your numbers: you do."""
 POINTER = 'record it as the person will read it: hic session answer --help says how'
