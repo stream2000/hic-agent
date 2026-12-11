@@ -38,7 +38,7 @@ My maps are in ~/data/hic (mm10): UT is untreated, IAA is after auxin, two indep
 
 ## What it solves
 
-An agent that writes its own Hi-C scripts makes many small data-dependent choices on the fly: which eigenvector is the compartment
+An agent that writes its own Hi-C scripts makes many small analysis choices on the fly: which eigenvector is the compartment
 track on each map, whether to re-call boundaries on every map or read them at fixed positions, whether to read a loop
 on the same counts that selected it. Each choice looks reasonable on its own; together they can reverse a conclusion,
 and nothing warns.
@@ -46,7 +46,7 @@ and nothing warns.
 In HiCAgent each such choice is made inside an analysis, by a **decision tree** stored with its definition: a
 default with its source, a default with its reason, a check computed on your data, or two answers side by side. Each analysis runs a standard tool (cooltools, cooler, Juicer, TADCompare, diffHic,
 CustardPy and others) in a fixed container image and is checked against a direct run of that tool. The **result
-page** of every call prints the problems found and how each data-dependent choice was settled, above the numbers, so
+page** of every call prints the problems found and how each analysis choice was settled, above the numbers, so
 you review the few choices that decide the conclusion instead of reading scripts.
 
 ## How it fits with your agent
@@ -91,7 +91,7 @@ you review the few choices that decide the conclusion instead of reading scripts
     <text x="254" y="485">replays need no agent</text>
   </g>
 </svg>
-<figcaption>Your question goes to your coding agent. The agent uses <code>hic</code> to find an analysis, read its definition and call it. The analysis settles its data-dependent choices by its decision trees and runs a standard tool in a fixed container image. The call returns a result page, which the agent reads before using the numbers, and adds every job to the call log, from which the run can be replayed without the agent.</figcaption>
+<figcaption>Your question goes to your coding agent. The agent uses <code>hic</code> to find an analysis, read its definition and call it. The analysis settles its choices by its decision trees and runs a standard tool in a fixed container image. The call returns a result page, which the agent reads before using the numbers, and adds every job to the call log, from which the run can be replayed without the agent.</figcaption>
 </figure>
 
 /// details | What your agent runs: three kinds of call
@@ -101,7 +101,7 @@ Each prints its result page when it ends and adds one line to the run log.
 | Call | Command | What it does |
 |---|---|---|
 | analysis | `hic measure` | computes one defined quantity with a standard tool; every parameter has a default and a source |
-| composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and data-dependent choices it declares |
+| composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and analysis choices it declares |
 | comparison | `hic compare` | tests one value between conditions over the dataset's design (replicates, strata, pairs) |
 
 ///
@@ -130,8 +130,8 @@ can do on each). The same commands also run by hand, and `import hicrun` gives t
 | result page | what a call prints when it ends: problems, choices, result, files | `RESULT.md` |
 | value | one number a call computed | a row of the result table, headed `reading \| value \| basis or range` |
 | problem | what stops a value from being read as it is, with what to do | `## Problems`; `PROBLEMS.md` |
-| data-dependent choice | a choice in an analysis where defensible options can lead to different conclusions | `## Choices`; `F1 open` for one the call left open |
-| decision tree | how the library settles a data-dependent choice: a default with its source or reason, a check on the data, or both answers side by side | `(default, a decision)`, `(default, the data decide)` |
+| analysis choice | a choice in an analysis where several practices have precedent but can lead to different conclusions | `## Choices`; `F1 open` for one the call left open |
+| decision tree | how the library settles an analysis choice: a default with its source or reason, a check on the data, or both answers side by side | `(default, a decision)`, `(default, the data decide)` |
 | project folder | the folder where you run `hic` or your agent; results go into `./hic` inside it | `<work>` in the output |
 
 ///

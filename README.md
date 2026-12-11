@@ -1,17 +1,17 @@
 # HiCAgent
 
-**Hi-C analyses that AI coding agents call, with the data-dependent choices settled and shown.**
+**Hi-C analyses that AI coding agents call, with the analysis choices settled and shown.**
 
 [Project home](https://hicagent.japaneast.cloudapp.azure.com/) ·
 [Install](docs/install.md) ·
 [Paper and benchmark](https://hicagent.japaneast.cloudapp.azure.com/paper/) ·
 [Documentation](docs/index.md)
 
-An AI agent that analyses Hi-C data makes many small data-dependent choices on the fly: which eigenvector is the compartment track,
+An AI agent that analyses Hi-C data makes many small analysis choices on the fly: which eigenvector is the compartment track,
 which of two normalisations to use, what counts as a replicate. Each looks reasonable alone, and together they can
 reverse the conclusion. HiCAgent is a command-line tool, `hic`, and a library of 78 analyses that the agent calls
 instead. Each analysis runs a standard tool (cooltools, cooler, CustardPy and others) in a fixed container image. Each
-data-dependent choice is settled by a stored decision tree, and the result page prints how it was settled and the
+analysis choice is settled by a stored decision tree, and the result page prints how it was settled and the
 checks above the numbers. The agent still plans the analysis and interprets the result. Every call is recorded and
 can be replayed without the agent.
 
@@ -69,7 +69,7 @@ the run log.
 | Call | Command | What it does |
 |---|---|---|
 | analysis | `hic measure` | computes one defined quantity with a standard tool; every parameter has a default and a source |
-| composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and data-dependent choices it declares |
+| composite analysis | `hic query` | answers one kind of question end to end by combining analyses, with the checks and analysis choices it declares |
 | comparison | `hic compare` | tests one value between conditions over the dataset's design (replicates, strata, pairs) |
 
 ```sh
@@ -105,7 +105,7 @@ only; on a remote machine forward the port (`ssh -L 8765:localhost:8765 <host>`)
 
 ## Change the library
 
-The library is a git repository. When a result page shows a data-dependent choice settled in a way that does not fit your data, or an
+The library is a git repository. When a result page shows an analysis choice settled in a way that does not fit your data, or an
 analysis is missing, change it on a branch (a coding agent in the `assets/` folder has `AUTHORING.md` and the existing analyses to
 write from), check it with the library's tests, run the same question again with that branch, and compare the two
 result pages: [Changing the library](docs/assets.md).

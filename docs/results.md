@@ -24,7 +24,7 @@ you read them, then each call with a dot for its state and its time:
     - **What it rests on**: made from the run's records, not by the agent. A short table lists each failed call, each
       problem, each choice the agent, the lab or the data made, and each open fork, with the call it comes from. Folded
       under it: **What was run** (each call, its data and the settings that differ from the default), **Choices the
-      answer depends on** (each data-dependent choice with its value and who set it: the agent, a library default with
+      answer depends on** (each analysis choice with its value and who set it: the agent, a library default with
       its reason, or the data), **What to be careful about** (each problem once, with the calls that raised it) and
       **Where the data did not settle it** (the open forks).
     - **Figures**: two a row, each with where it came from; a figure drawn from the calls' tables says what to look for.
@@ -53,12 +53,12 @@ out, balancing, resolution, depth, validity, design. Each gives what this call f
 and `->` what can be done (a parameter value, a column, another call). Act on it, or carry it into the answer with its
 numbers.
 
-**Choices** is one line with every data-dependent choice that can change the conclusion, each marked by who made it:
+**Choices** is one line with every analysis choice that can change the conclusion, each marked by who made it:
 
 | Marker | Meaning |
 |---|---|
 | `(yours)` | a value given on the call |
-| `(default, a decision)` | a default that settles a data-dependent choice; `hic describe <name> --detail` says why this value, what the other does and when to change it |
+| `(default, a decision)` | a default that settles an analysis choice; `hic describe <name> --detail` says why this value, what the other does and when to change it |
 | `(default, the data decide)` | a default this call's data put in question, with the fact and the call to run in brackets: run it before resting a claim on the value |
 | `(laboratory default, …)` | a value set with `hic settings`, with who set it, when and why ([Defaults and the library](customize.md)) |
 
@@ -71,14 +71,14 @@ can show:
 - `opposite sign to <reading>`: this row has the other sign than another way to read the same thing;
 - `settled: …`: this call's data chose one of two ways to read a thing, with the reason and its numbers;
 - `F1 open: …` and `choose by: …`: two declared ways to read one thing reach different conclusions here; give the one
-  the question asks for, with the reason, or both. An "open fork", as the run log calls it, is a data-dependent choice
+  the question asks for, with the reason, or both. An "open fork", as the run log calls it, is an analysis choice
   the call left open.
 
 **More** names the files behind the page.
 
 ### The four forms of a decision tree
 
-Every data-dependent choice in an analysis is settled by a decision tree in its definition, in one of four forms.
+Every analysis choice is settled by a decision tree in the analysis definition, in one of four forms.
 Each form has one place where you see it. All four occur in the compartment comparison of the example maps:
 
 <div class="grid cards" markdown>

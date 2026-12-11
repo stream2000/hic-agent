@@ -1,21 +1,21 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob acbb3e67b7c8)"
+source: "README.md (git blob 595a6d6d2c57)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob acbb3e67b7c8，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob 595a6d6d2c57，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
-**供 AI 编码 agent 调用的 Hi-C 分析：取决于数据的选择由库定下来，并摆在结果页上。**
+**供 AI 编码 agent 调用的 Hi-C 分析：分析选择由库定下来，并摆在结果页上。**
 
 [项目主页](https://hicagent.japaneast.cloudapp.azure.com/) ·
 [安装](install.zh.md) ·
 [论文页和 benchmark](https://hicagent.japaneast.cloudapp.azure.com/paper/) ·
 [文档](index.md)
 
-AI agent 分析 Hi-C 数据时，要随手做很多取决于数据的小选择：哪个特征向量是区室轨道、两种归一化用哪一种、什么才算重复。每个选择单看都合理，合在一起却可能把结论翻过来。HiCAgent 是一个命令行工具 `hic`，加上 78 个分析的库，让 agent 调它们，而不是自己随手写。每个分析在固定的容器镜像里调用一个标准工具（cooltools、cooler、CustardPy 等）。每个取决于数据的选择由存好的决策树来定，结果页在数字前面先打印每个选择是怎么定的、做了哪些检查。agent 仍然负责规划分析和解读结果。每次调用都有记录，不用 agent 也能重跑。
+AI agent 分析 Hi-C 数据时，要随手做很多小的分析选择：哪个特征向量是区室轨道、两种归一化用哪一种、什么才算重复。每个选择单看都合理，合在一起却可能把结论翻过来。HiCAgent 是一个命令行工具 `hic`，加上 78 个分析的库，让 agent 调它们，而不是自己随手写。每个分析在固定的容器镜像里调用一个标准工具（cooltools、cooler、CustardPy 等）。每个分析选择由存好的决策树来定，结果页在数字前面先打印每个选择是怎么定的、做了哪些检查。agent 仍然负责规划分析和解读结果。每次调用都有记录，不用 agent 也能重跑。
 
 ## 快速开始
 
@@ -54,7 +54,7 @@ agent 就地登记这些图（不复制），告诉你它读到了什么（核�
 | 调用 | 命令 | 做什么 |
 |---|---|---|
 | 分析（analysis） | `hic measure` | 用一个标准工具算一个定义好的量；每个参数都有默认值和来源 |
-| 组合分析（composite analysis） | `hic query` | 把几个分析组合起来，把一类问题从头答到尾，带上它声明的检查和取决于数据的选择 |
+| 组合分析（composite analysis） | `hic query` | 把几个分析组合起来，把一类问题从头答到尾，带上它声明的检查和分析选择 |
 | 比较（comparison） | `hic compare` | 按数据集的设计（重复、分层、配对）在条件之间检验一个值 |
 
 ```sh
@@ -80,7 +80,7 @@ hic clean --dry-run                    # hic 能腾出多少磁盘（只算它�
 
 ## 改库
 
-库是一个 git 仓库。结果页上显示某个取决于数据的选择定得不适合你的数据、或缺一个分析时，在分支上改它（在 `assets/` 文件夹里开编码 agent，有 `AUTHORING.md` 和现有分析可以照着写），用库的测试检查，再用这个分支把同一个问题跑一遍，对比两份结果页：[改库](assets.zh.md)。
+库是一个 git 仓库。结果页上显示某个分析选择定得不适合你的数据、或缺一个分析时，在分支上改它（在 `assets/` 文件夹里开编码 agent，有 `AUTHORING.md` 和现有分析可以照着写），用库的测试检查，再用这个分支把同一个问题跑一遍，对比两份结果页：[改库](assets.zh.md)。
 
 ## 文档
 

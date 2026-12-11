@@ -1,5 +1,5 @@
 site_name: HiCAgent documentation
-site_description: Hi-C analyses that AI coding agents call, with the data-dependent choices settled and shown.
+site_description: Hi-C analyses that AI coding agents call, with the analysis choices settled and shown.
 docs_dir: docs
 use_directory_urls: false
 exclude_docs: |

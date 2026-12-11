@@ -130,7 +130,7 @@ question as the user asked it. A headless agent on the server (Claude Code or Co
 it with HiCAgent. A first run on large maps can take an hour or more (a rerun reuses every finished job). Call
 `hic_job` with `wait=50` again until it ends, or come back to it later: the job goes on either way, and while it runs
 `hic_job` lists the calls made so far. Polling faster only fills the conversation.
-When it ends you get the answer with what it rests on: how each data-dependent choice was settled, the problems to
+When it ends you get the answer with what it rests on: how each analysis choice was settled, the problems to
 handle, the choices left open (open forks) and the figures worth looking at. A long answer is read in parts (`hic_job id=<id> from=<n>`).
 
 Use this for a whole analysis: the headless agent works on the server as the evaluation runs it, with hic and with

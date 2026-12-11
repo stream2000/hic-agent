@@ -12,7 +12,7 @@ Every parameter of an analysis has a value from one of three layers. The first t
 |---|---|---|---|
 | per-call value | `key=value` on the call (`hic query … view=arms`) | that call | `(yours)` |
 | laboratory default | `hic settings set <analysis>.<parameter> <value> --reason "..."` | every later call on this installation | `(laboratory default, set by <who> on <date>: <reason>; definition default <value>)` |
-| library default | the analysis definition in the library | every call | not listed, unless it settles a data-dependent choice: `(default, a decision)` or `(default, the data decide)` |
+| library default | the analysis definition in the library | every call | not listed, unless it settles an analysis choice: `(default, a decision)` or `(default, the data decide)` |
 
 Each parameter also has a **level** in its definition: `locked` parameters are part of what is measured and cannot
 be changed; `convention` parameters (an outside convention, such as the bin size of a published pipeline) can take a
@@ -36,7 +36,7 @@ reason is refused, so the history says why every default differs from the librar
 
 ## Change the library
 
-When a result page shows a data-dependent choice settled in a way that does not fit your data, or an analysis is
+When a result page shows an analysis choice settled in a way that does not fit your data, or an analysis is
 missing, change the library itself. The library (the `assets/` folder of the checkout: definitions, decision trees, scripts, figures) is a git
 repository, and a change is a commit on a branch. You run the same question again with that branch and compare the
 two result pages; no command of HiCAgent's own is needed.

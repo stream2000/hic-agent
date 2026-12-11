@@ -24,7 +24,7 @@ chat that ran `hic session start`. A bare `hic` names the last one. `hic ui` sho
 each question with its answer, each call with its result page, problems and figures. A session also gets a
 **report** when it ends in `hic ask` or `hic serve`, and each time an agent records its answer in its own chat
 (`hic session answer`). It is `report/report.html` in the session folder: the answer beside the
-calls, which rule or setting settled each data-dependent choice, each problem once, the choices left open (open forks)
+calls, which rule or setting settled each analysis choice, each problem once, the choices left open (open forks)
 and figures drawn from the output
 tables. No model writes any of it.
 

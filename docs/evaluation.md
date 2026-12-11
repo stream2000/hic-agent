@@ -19,7 +19,7 @@ user's words, the data and its scale; it carries no sub-questions, checklist or 
 **What is judged.** Each answer is read against the paper's own analysis: its method, its conclusions and the method
 errors a reviewer would reject, with a rubric written for the question before any run was read. A 0-100 score checks
 each step of the reasoning, not only the final answer, and a wrong conclusion weighs far more than a missing one.
-The judge also reads how the conclusion was reached: which data-dependent choices the agent made, whether it said so,
+The judge also reads how the conclusion was reached: which analysis choices the agent made, whether it said so,
 and whether the evidence was computed by the run itself. Questions are run more than once, and the report says how
 stable these choices and the conclusions were across the repeats. The paper is the standard; the other setup's numbers
 are context.

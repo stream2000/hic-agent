@@ -6,7 +6,7 @@ source: "src/hicrun/catalog.py; src/hicrun/describe.py; the library's measures/ 
 
 # Finding an analysis
 
-The library has 78 analyses and 6 composite analyses in 8 areas, plus 4 method notes: data-dependent choices
+The library has 78 analyses and 6 composite analyses in 8 areas, plus 4 method notes: analysis choices
 settled once for every analysis (values that follow depth are compared at equal depth; a test counts independent
 biological replicates; positions chosen on one contact map are read on data that did not choose them; genomic objects
 are not independent). Every analysis runs a standard tool in a fixed container image and is checked against a direct run of that tool. The

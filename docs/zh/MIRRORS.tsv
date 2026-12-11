@@ -1,6 +1,6 @@
 zh_path	source_path	source_blob	translated
 docs/zh/USAGE.zh.md	src/hicrun/USAGE.md	8bc108d44189	2026-12-11
-docs/zh/README.zh.md	README.md	acbb3e67b7c8	2026-12-11
+docs/zh/README.zh.md	README.md	595a6d6d2c57	2026-12-11
 docs/zh/CONTRIBUTING.zh.md	CONTRIBUTING.md	2ce9aac8cdb1	2026-12-10
 docs/zh/TESTING.zh.md	docs/TESTING.md	1eba9176bab9	2026-12-08
 docs/zh/CONFIG.zh.md	CONFIG.md	fa9ec8946289	2026-12-10
@@ -9,6 +9,6 @@ docs/zh/interaction-design.zh.md	docs/interaction-design.md	489634cfbd0b	2026-12
 docs/zh/MEASURE-DESIGN.zh.md	assets/MEASURE-DESIGN.md	94dab9bffe6d	2026-12-08
 docs/zh/install.zh.md	docs/install.md	c7c3f7465d5f	2026-12-11
 docs/zh/assets.zh.md	docs/assets.md	b0fd2fbf6f89	2026-12-10
-docs/zh/serve.zh.md	docs/serve.md	03792d40dc7c	2026-12-10
+docs/zh/serve.zh.md	docs/serve.md	503a5a090d3d	2026-12-11
 docs/zh/quickstart.zh.md	docs/quickstart.md	3da3de1163c4	2026-12-11
 docs/zh/examples.zh.md	docs/examples.md	c75171ce139f	2026-12-10
