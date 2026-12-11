@@ -24,10 +24,9 @@ def test_one_rule_for_both_harnesses(monkeypatch):
     assert off.startswith('Codex cannot run its own sandbox on this machine (it needs user namespaces')
     assert 'Choose own code on (the default) or Claude Code' in off
     assert 'hic ask --agent claude' in ask.decide('codex', 'apptainer', {'own_code': 'off'}, cli=True).refusal
-    monkeypatch.setattr(doctor, 'codex_sandbox_starts', lambda: True)
-    assert 'Apptainer, which runs every hic analysis, cannot start inside it' in \
-        ask.decide('codex', 'apptainer', {'own_code': 'off'}).refusal
-    assert ask.decide('codex', 'docker', {'own_code': 'off'}).refusal == ''
+    monkeypatch.setattr(doctor, 'codex_sandbox_starts', lambda: True)       # its sandbox starts: any engine runs
+    for engine in ('apptainer', 'docker'):
+        assert ask.decide('codex', engine, {'own_code': 'off'}).refusal == ''
     argv = ask.agent_command('claude', '/bin/claude', Path('/s'), Path('/w'), 'm', 'host')
     assert '--dangerously-skip-permissions' in argv and argv[-2:] == ['--model', 'm']
     assert '--allowedTools' in ask.agent_command('claude', 'claude', Path('/s'), Path('/w'), None, 'off')

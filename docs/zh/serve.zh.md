@@ -1,10 +1,10 @@
 ---
 title: "从笔记本上用，或当服务运行"
 status: current
-source: "docs/serve.md (git blob c232128ab403)"
+source: "docs/serve.md (git blob 44ec1036b457)"
 ---
 
-> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob c232128ab403，2026-12-11 翻译）。原文改了，这里在同一个提交里跟着改。
+> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob 44ec1036b457，2026-12-11 翻译）。原文改了，这里在同一个提交里跟着改。
 
 # 从笔记本上用，或当服务运行
 
@@ -106,6 +106,8 @@ agent 在服务器上以运行 `hic serve` 的那个用户登录。`hic_profiles
 
 **追问。** 作业结束后，在它的页面上按 Follow-up，或者用 `hic_submit session=<id>` 加上新问题，让同一个 agent 接着做。它接上那个作业的对话，数据和 profile 不变，所以记得它读过和跑过的东西。答案接在同一个 session 页面上第一个答案的后面，和对话式 session 一样。
 
+**agent 问你的时候。** 交互式运行里，agent 碰到只有你能说清的事（重复是生物学重复还是技术重复、基因组版本、用哪些样本）时可能会停下来。作业这时显示 "asking"：页面上是它的问题和一个回复框，`hic_job` 也给出这个问题。你的回复（回复框，或用 `hic_submit session=<id>` 加上你的话）让同一个 agent 从那里接着做。无头运行从不提问。
+
 ///
 
 //// tab | 自己跑分析
@@ -201,7 +203,7 @@ agent 用那个账号的登录和权限运行，profile 的 `env`（比如 API k
 
 运行结束时，不管怎么结束，agent 留下还在跑的 hic 调用都会被停掉（会话记下停了哪些），因为已经没人读它了；重跑会复用已完成的作业。
 
-管理者可以在 `profiles.yaml`（配置文件旁边）里给某个 profile 设 `own_code: off`：这时无头 Claude Code 只能跑 hic 的分析命令和读文件的命令，Codex 在它自己的工作区沙箱里运行，Docker 或 Podman 从那里启动作业（在 Apptainer 主机上会被拒绝）。`hic doctor`（Own code）和每次运行的 `access:` 那一行会写用的是哪种方式。没写 `own_code` 的 profile 采用提交时选的方式（[把问题交出去](#two-ways-to-use-it)）；写了 `own_code` 的 profile 固定用它，提交别的值会被拒绝。
+管理者可以在 `profiles.yaml`（配置文件旁边）里给某个 profile 设 `own_code: off`：这时无头 Claude Code 只能跑 hic 的分析命令和读文件的命令，Codex 在它自己的工作区沙箱里运行命令（网络开着，hic 的文件夹可写），hic 的分析命令则经 `hic setup agents` 写在 profile 的 Codex 目录里的放行规则在沙箱外运行，所以作业照常启动；在 Codex 的沙箱起不来的机器上（没有用户命名空间），hic 拒绝这种方式。`hic doctor`（Own code）和每次运行的 `access:` 那一行会写用的是哪种方式。没写 `own_code` 的 profile 采用提交时选的方式（[把问题交出去](#two-ways-to-use-it)）；写了 `own_code` 的 profile 固定用它，提交别的值会被拒绝。
 
 ///
 
@@ -216,6 +218,6 @@ agent 用那个账号的登录和权限运行，profile 的 `env`（比如 API k
 | `serve_public_url` | 放进工具返回的链接里的地址（默认：agent 的请求所到的地址） |
 | `serve_resume_on_wait` | 试行，默认关：无头 agent 把长时间的等待交给服务器（见下） |
 
-**`serve_resume_on_wait`（试行）。** 无头 agent 对一个过了一分钟还在跑的调用执行 `hic wait` 时，agent 结束这一轮，调用结束后服务器带着调用的结果接上它的对话。等待期间没有在跑的 agent，所以 shell 的时间限制和服务器重启都影响不到它。这时页面和 `hic_job` 显示 "Paused until call X ends"，Cancel 会停掉那个调用。答案和报告与一次没有暂停的运行相同。
+**`serve_resume_on_wait`（试行）。** agent 先把所有互不依赖结果的调用都启动起来，再用一个 `hic wait` 等它们全部。一分钟后它们还在跑，`hic wait` 就把它们交给服务器：agent 的这一步就此完成，它结束这一轮，等这些调用都结束后服务器带着它们的结果接上它的对话（如果某个调用是 agent 启动的唯一一个，会先得到一行提示，请它把其他的也启动）。等待期间没有在跑的 agent，所以 shell 的时间限制和服务器重启都影响不到它。这时页面和 `hic_job` 显示 "Paused until call X ends"，Cancel 会停掉那个调用。答案和报告与一次没有暂停的运行相同。
 
 **下一步：**[回头再看和重放](../reproduce.md)。

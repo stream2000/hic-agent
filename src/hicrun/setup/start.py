@@ -71,13 +71,11 @@ def no_engine():
                    'is missing')
 
 
-def codex_without_sandbox(own_sandbox_starts, cli=False):
+def codex_without_sandbox(cli=False):
     """Codex cannot run here with own code off: it then runs in its own sandbox, which cannot start on a machine without
-    user namespaces, and inside which Apptainer (every hic analysis) cannot start anyway."""
-    reason = ('Codex cannot run its own sandbox on this machine (it needs user namespaces, which this machine does '
-              'not allow).' if own_sandbox_starts is False else
-              'Codex with own code off runs in its own sandbox, and Apptainer, which runs every hic analysis, '
-              'cannot start inside it.')
+    user namespaces. (hic's analysis commands run outside that sandbox through the allow rules hic setup agents writes,
+    so its jobs start under any engine, Apptainer included: checked 12-11.)"""
+    reason = 'Codex cannot run its own sandbox on this machine (it needs user namespaces, which this machine does not allow).'
     fix = ('Use hic ask --agent claude' if cli else
            'Choose own code on (the default) or Claude Code; or ask the server\'s administrator to remove own_code: off '
            'from this profile')

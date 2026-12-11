@@ -1731,6 +1731,16 @@ def _measure_records(result, rows, columns=None):
                     at[item['name']] = base
                 else:
                     at[item['name']] = add(name + _said(item, main), value, third)
+                if main and columns is not None and (matrix := rs.pair_matrix_rows(item)) is not None:
+                    # pairs of maps, map by map (clustered order) under the reading's own row
+                    order, cells = matrix
+                    heading = f'{item["name"]} map by map (clustered order)'
+                    columns[heading] = ('map', *order, '')
+                    for row_map, row in cells:
+                        add(row_map, row[order[0]], section=heading)
+                        out[-1]['cells'] = {h: (row[h], None) for h in order[1:]}
+                elif main and (order_text := rs.pair_order_text(item)) is not None:
+                    add(f'{item["column"]}, map by map', order_text)
             if got and base is not None and got['reads']:
                 base['conclusion'], at[item['name']]['conclusion'] = got['reads']
                 if got['agree']:        # the rows the two read alike, said where the fork lists the others

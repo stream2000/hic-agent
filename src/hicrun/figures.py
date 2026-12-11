@@ -216,7 +216,7 @@ def render(figure, jobs, path, given=None, tracks=None):
             if figure.get('tracks') else None,
             'features': registered(figure, jobs) if figure.get('registered') else None,
             'design': design(figure, jobs) if figure.get('registry') else None}
-    left_out = figure_draw.draw(spec) if figure_draw.available() else _draw_in_image(spec)
+    left_out = _draw(spec)
     drawn = [*jobs, *(job for spec in (tracks or {}).values() for job in spec['jobs'])]
     readings = {job.reading for job in jobs}
     reading = next(iter(readings)) if len(readings) == 1 else None
@@ -225,6 +225,28 @@ def render(figure, jobs, path, given=None, tracks=None):
             'calls': sorted({job.call for job in drawn if job.call is not None}), 'samples': [job.label for job in jobs],
             'left_out': left_out, 'parameters': params,
             'job_params': jobs[0].params if jobs else {}, 'jobs': _key(jobs)}
+
+
+def _draw(spec):
+    """Draw in this Python when its matplotlib loads, else in the analysis image; a drawing that fails here (an older
+    matplotlib than the figure's, a broken install: 12-11 replays, `width_ratios` on matplotlib 3.5) is drawn in the
+    image instead, and only when that fails too is the first error raised."""
+    if not figure_draw.available():
+        return _draw_in_image(spec)
+    try:
+        return figure_draw.draw(spec)
+    except Exception as here:
+        try:
+            return _draw_in_image(spec)
+        except Exception:
+            raise here from None
+
+
+def _said(error):
+    """A figure's error in one line, as the page and the report give it: the exception's last non-empty line (a
+    library's ImportError runs to twenty lines of advice)."""
+    lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+    return f'{type(error).__name__}: {lines[-1] if lines else ""}'[:300]
 
 
 def _draw_in_image(spec):
@@ -342,7 +364,7 @@ def render_session(history, calls, work, folder, assets=None):
             else:
                 entries.append(render(figure, jobs, path, tracks=tracks))
         except Exception as error:     # a figure is an extra; the report is made without it
-            entries.append({'name': figure['name'], 'title': figure['title'], 'error': f'{type(error).__name__}: {error}'})
+            entries.append({'name': figure['name'], 'title': figure['title'], 'error': _said(error)})
     if entries:
         folder.mkdir(parents=True, exist_ok=True)
         (folder / 'figures.json').write_text(json.dumps(entries, indent=1))
@@ -416,7 +438,7 @@ def draw_call(out, number, work=None, assets=None):
         try:
             entries.append(render(figure, jobs, path, tracks=tracks))
         except Exception as error:     # a figure is an extra; the call stands without it
-            entries.append({'name': figure['name'], 'title': figure['title'], 'error': f'{type(error).__name__}: {error}'})
+            entries.append({'name': figure['name'], 'title': figure['title'], 'error': _said(error)})
     if entries:
         folder.mkdir(parents=True, exist_ok=True)
         (folder / 'figures.json').write_text(json.dumps(entries, indent=1))

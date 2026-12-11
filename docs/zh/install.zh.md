@@ -1,10 +1,10 @@
 ---
 title: "安装"
 status: current
-source: "docs/install.md (git blob 7246c21ec44b)"
+source: "docs/install.md (git blob 46d003918925)"
 ---
 
-> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 7246c21ec44b，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 46d003918925，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 安装
 
@@ -49,7 +49,7 @@ agent 就地登记这些图，告诉你它读到了什么，然后运行分析�
 | 你的情况 | 装在哪里 | 怎么用 | 你的 agent 能做什么 |
 |---|---|---|---|
 | 接触图在一台你能连上的服务器上（常见情况；推荐） | 那台服务器 | 任何让 agent 在那台机器上运行的方式：ssh 进去的终端、VS Code 或 Cursor 的 Remote-SSH，或者工作区放在服务器上的 agent app。`cd` 到项目里运行 `claude` 或 `codex`：安装程序已经把技能链接进去。不需要 `hic serve`；`hic ui` 显示结果页（转发它的端口） | 什么都能做。它用你的权限在自己的 shell 里调用 hic，读每一个结果文件，在库旁边写自己的代码并运行，也用你的其他工具。这就是评测测的那个 agent |
-| 想留在笔记本上的 app 里用（Claude Code、Codex、Claude 桌面 app） | 那台服务器，再在上面运行 `hic serve` | 照 `hic serve --print-mcp-config` 打印的几行建 SSH 隧道、登记端点，然后在你的 app 里问（[从笔记本上的 app 用](serve.zh.md#from-your-laptops-app)） | 通过 MCP 工具用库里的分析。整个问题可以交给服务器上的 agent，它在沙箱里跑自己的代码。笔记本上的 agent 读不到服务器上的文件；它把一个 session 下载下来在本地处理 |
+| 想留在笔记本上的 app 里用（Claude Code、Codex、Claude 桌面 app） | 那台服务器，再在上面运行 `hic serve` | 照 `hic serve --print-mcp-config` 打印的几行建 SSH 隧道、登记端点，然后在你的 app 里问（[从笔记本上的 app 用](serve.zh.md#from-your-laptops-app)） | 通过 MCP 工具用库里的分析。整个问题可以交给服务器上的 agent，它在那里作为管理者自己的 agent 运行，也跑自己的代码。笔记本上的 agent 读不到服务器上的文件；它把一个 session 下载下来在本地处理 |
 | 不用终端 | 不用装：实验室的服务器运行 `hic serve` | 在浏览器里用它的 Submit 页和 session 页 | 提一个问题；读答案、答案靠什么成立、图 |
 | 想在 Mac 上试一试 | Mac 本机，用 Colima（镜像在它的虚拟机里约 20 GB） | 用来在[示例图](../your-data.md#example-data)上试用；真实数据装在存放数据的服务器上 | 和第一行一样，用在小数据上 |
 

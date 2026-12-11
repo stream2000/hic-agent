@@ -402,6 +402,7 @@ def ledger_rows(kind=None, work=None):
 
 HAND_OVER_ENV = 'HICRUN_HAND_OVER_WAIT'      # set by hic ask for a question hic serve runs with the setting on
 HAND_OVER_AFTER = 60                          # hic wait waits this long itself first: a short call costs no resume
+HANDED_OVER = 'hic serve takes this wait over'   # the words of the line that hands a wait over (hic ask watches for them)
 
 
 def waiting_file(session_id, work=None):
@@ -410,30 +411,92 @@ def waiting_file(session_id, work=None):
     return session_folder.log(Path(work or config.work()) / 'sessions' / session_id, 'waiting.json')
 
 
-def hand_over(key=None, every=WAIT_EVERY, work=None, out=None, **kw):
-    """`hic wait` in a question hic serve runs (HAND_OVER_ENV): wait up to HAND_OVER_AFTER as usual; a call still
-    running then is handed over: its id goes to waiting_file() and the agent is told to end its turn, as hic serve
-    resumes it when the calls end. Returns wait()'s code (3 when handed over)."""
+def hand_over(key=None, every=WAIT_EVERY, work=None, out=None, most=HAND_OVER_AFTER, **kw):
+    """`hic wait` in a question hic serve runs (HAND_OVER_ENV): wait up to HAND_OVER_AFTER as usual. When a call still
+    runs then and it is the only call the agent has running, the agent is first told to start the other calls it needs
+    that do not depend on it (12-11: a hand-over made two independent 43-minute queries run one after the other), and
+    the next `hic wait` hands over at once. Otherwise every running call of the session is handed over: their ids go to
+    waiting_file() and the agent is told that this completes the step and to end its turn, as hic serve resumes the
+    conversation when they have all ended. A wait in which a call ended is not handed over: the agent has its page to
+    act on first (12-11, Q40: Sol went on with the new results after such a hand-over line), and the next `hic wait`
+    hands over at once. `most`: a shorter --max (a shell call's limit) is kept. Returns wait()'s code (3 when handed
+    over or told to act first)."""
     out = out or (lambda line: print(line, flush=True))
-    code = wait(key, HAND_OVER_AFTER, every, work, out, **kw)
-    if code != 3:
-        return code
+    session = os.environ[runlog.SESSION_ENV]
+    path = waiting_file(session, work)
+    try:
+        nudged = set(json.loads(path.read_text()).get('nudged') or [])
+    except (OSError, ValueError, AttributeError):
+        nudged = set()
+    # the minute's lines are held: when the wait is handed over, its closing "still running ... run hic wait again"
+    # line is left out, as it told the agent the opposite of the hand-over line that follows (12-11 replays)
+    held = []
     keys = list(key) if isinstance(key, (list, tuple)) else [] if key is None else [key]
-    found = [r for k in keys or [None] for r in _find(k, work)[0]]
-    ids = sorted({r['id'] for r in found if state(record(r['id'], work) or r) == 'running'})
+    try:
+        before = [r['id'] for k in keys or [None] for r in _find(k, work)[0] if state(r) == 'running']
+    except ValueError:
+        before = []
+    code = wait(key, 0 if nudged else min(most, HAND_OVER_AFTER), every, work, held.append, **kw)
+    if code != 3:
+        for line in held:
+            out(line)
+        return code
+    ids = sorted(r['id'] for r in records(work) if r.get('session_id') == session and state(r) == 'running')
     if not ids:
+        for line in held:
+            out(line)
         return wait(key, HAND_OVER_AFTER, every, work, out, **kw)
-    waiting_file(os.environ[runlog.SESSION_ENV], work).write_text(json.dumps({'calls': ids, 'at': time.time()}) + '\n')
+    if any(not detached(record(i, work) or {}) for i in ids):
+        # a call that runs in the agent's own process (the Python API, `hic python`) ends with the agent's turn: the
+        # wait is not handed over, and hic wait answers as it does without hic serve (12-11 replay, Q27)
+        for line in held:
+            out(line)
+        return 3
+    for line in held:
+        if not line.startswith('hic wait: still running after'):
+            out(line)
     said = ' '.join(ids)
-    out(f'hic wait: hic serve takes this wait over. End your turn now: say in one line that you wait on call {said}, and '
-        'run nothing else. hic serve resumes this conversation when the call ends, with its status and the RESULT.md '
-        'to read; then go on from there (do not start the call again).')
+    ended = [i for i in before if (rec := record(i, work)) and state(rec) != 'running']
+    if ended:                   # results came in: the agent acts on them first, then hands the rest over
+        path.write_text(json.dumps({'nudged': ids, 'at': time.time()}) + '\n')
+        out(f'hic wait: call {" ".join(ended)} ended while {said} run on. Read the pages above and start now any calls '
+            'that follow from them, as `hic query`, `hic measure` or `hic compare` in your shell\'s background mode; '
+            'then run `hic wait` again, and hic serve takes the wait over.')
+        return 3
+    if len(ids) == 1 and not nudged & set(ids):       # the agent has started no other call: it may need some
+        path.write_text(json.dumps({'nudged': ids, 'at': time.time()}) + '\n')
+        out(f'hic wait: call {said} runs on, and it is the only call you have started. If the question needs other calls '
+            'that do not depend on its result, start them now as `hic query`, `hic measure` or `hic compare` in your shell\'s '
+            'background mode; then run `hic wait` once more, and hic serve takes the wait over.')
+        return 3
+    path.write_text(json.dumps({'calls': ids, 'at': time.time()}) + '\n')
+    out(f'hic wait: {HANDED_OVER} (call {said}). That completes this step: end your turn now with one line saying you '
+        'wait on these calls, and run nothing else. The task goes on in this conversation: hic serve resumes it when '
+        'they have ended, with the status and the RESULT.md of each; go on from there, without starting them again.')
     return 3
 
 
-def woken_text(ids, work=None):
-    """The message that resumes an agent that handed its wait over: each call's end line and its page."""
-    lines = ['hic serve: the call(s) you waited on ended.']
+def detached(rec):
+    """Whether a running call runs in a process of its own (hicrun.detach: `hic query`, `hic measure`, `hic compare`)
+    and so outlives the agent's turn; False for one in the agent's own process (the Python API, `hic python`). A call
+    whose process this one cannot see (another pid namespace or host) counts as detached."""
+    if rec.get('host', os.uname().nodename) != os.uname().nodename or rec.get('pid_ns') != runlog.pid_namespace():
+        return True
+    try:
+        command = Path(f'/proc/{int(rec["pid"])}/cmdline').read_bytes()
+    except (OSError, KeyError, TypeError, ValueError):
+        return True
+    return b'hicrun.detach' in command
+
+
+def woken_text(ids, work=None, session=None, since=None):
+    """The message that resumes an agent that handed its wait over: each call's end line and its page; with `session`
+    and `since` (the hand-over's time), also the session's calls started after it, which it did not wait on."""
+    if session and since:
+        later = [r['id'] for r in records(work) if r.get('session_id') == session and r['id'] not in ids
+                 and str(r.get('started') or '') >= since]
+        ids = list(ids) + later
+    lines = ['hic serve: the calls you handed over have ended.']
     for i in ids:
         rec = record(i, work)
         if rec is None:
@@ -462,7 +525,7 @@ def main(argv):
         args = p.parse_args(rest)
         try:
             if os.environ.get(HAND_OVER_ENV) and os.environ.get(runlog.SESSION_ENV):
-                return hand_over(args.call or None, seconds(args.every))
+                return hand_over(args.call or None, seconds(args.every), most=seconds(args.max))
             return wait(args.call or None, seconds(args.max), seconds(args.every))
         except ValueError as exc:
             print(f'hic wait: {exc}', file=sys.stderr)

@@ -30,7 +30,7 @@ def test_the_setting_is_off_by_default_and_hic_wait_hands_over_only_under_its_va
     assert settings.BY_KEY['serve_resume_on_wait'].default is False
     seen = []
     monkeypatch.setattr(calls, 'wait', lambda key, most, every: seen.append('wait') or 0)
-    monkeypatch.setattr(calls, 'hand_over', lambda key, every: seen.append('hand_over') or 3)
+    monkeypatch.setattr(calls, 'hand_over', lambda key, every, most: seen.append('hand_over') or 3)
     monkeypatch.delenv(calls.HAND_OVER_ENV, raising=False)
     monkeypatch.setenv(runlog.SESSION_ENV, 's1')
     assert calls.main(['wait', 'abc123']) == 0 and seen == ['wait']        # hic ask on the command line, an own agent
@@ -38,7 +38,7 @@ def test_the_setting_is_off_by_default_and_hic_wait_hands_over_only_under_its_va
     assert calls.main(['wait', 'abc123']) == 3 and seen == ['wait', 'hand_over']
 
 
-def test_a_call_still_running_after_a_minute_is_handed_over_and_one_that_ends_is_waited_for(tmp_path, monkeypatch):
+def test_a_lone_call_first_asks_for_the_others_then_every_running_call_is_handed_over(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'work', lambda: tmp_path)
     monkeypatch.setenv(runlog.SESSION_ENV, 's1')
     (tmp_path / 'sessions' / 's1').mkdir(parents=True)
@@ -47,15 +47,21 @@ def test_a_call_still_running_after_a_minute_is_handed_over_and_one_that_ends_is
     clock = dict(sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
     assert calls.hand_over('abc123', out=lines.append, **clock) == 3
     assert now[0] >= calls.HAND_OVER_AFTER                         # it waited its minute first
-    assert json.loads(calls.waiting_file('s1').read_text())['calls'] == ['abc123']
-    assert 'End your turn now' in lines[-1] and 'abc123' in lines[-1]
-    assert ask.handed_over('s1', tmp_path) == ['abc123']
+    assert 'the only call you have started' in lines[-1] and 'do not depend on its result' in lines[-1]
+    assert ask.handed_over('s1', tmp_path) == []                   # not handed over yet: the agent starts the others
+    _call(tmp_path, 'def456')                                      # it did: a second, independent call
+    started = now[0]
+    assert calls.hand_over('abc123', out=lines.append, **clock) == 3
+    assert now[0] - started < calls.HAND_OVER_AFTER                # the second hic wait hands over at once
+    assert lines[-1].startswith('hic wait: ' + calls.HANDED_OVER) and 'abc123 def456' in lines[-1]
+    assert ask.handed_over('s1', tmp_path) == ['abc123', 'def456']  # every running call of the session
     _call(tmp_path, 'abc123', running=False)
-    assert ask.handed_over('s1', tmp_path) == []                   # ended: nothing to hold for
-    calls.waiting_file('s1').unlink()
-    assert calls.hand_over('abc123', out=lines.append, **clock) == 0 and not calls.waiting_file('s1').exists()
+    assert ask.handed_over('s1', tmp_path) == ['def456']
     text = calls.woken_text(['abc123'])
     assert '[abc123] measure m: ok (run log line 3)' in text and 'Read it whole:' in text
+    calls.waiting_file('s1').unlink()
+    _call(tmp_path, 'def456', running=False)
+    assert calls.hand_over('abc123', out=lines.append, **clock) == 0 and not calls.waiting_file('s1').exists()
 
 
 def test_the_agents_resume_a_conversation_by_its_id():
@@ -153,3 +159,76 @@ def test_a_job_whose_agent_asks_the_person_takes_their_reply_and_queues_it(queue
         raise AssertionError('a job that asks nothing took a reply')
     except ValueError as exc:
         assert 'asks nothing' in str(exc)
+
+
+def test_the_prompt_says_to_end_the_turn_only_when_hic_serve_takes_waits_over():
+    plain = ask.prompt_text('q', [], [], Path('/w'), Path('/s'))
+    handing = ask.prompt_text('q', [], [], Path('/w'), Path('/s'), hand_over=True)
+    for text in (plain, handing):
+        assert 'does not depend on its result the same way, all at once; then run one `hic wait` for all of\nthem' in text
+    assert 'run it again until the calls end' in plain and calls.HANDED_OVER not in plain
+    assert 'takes this wait over, that completes' in handing and 'End your turn then' in handing
+    assert 'run it again until' not in handing
+
+
+def test_hic_waits_hand_over_line_carries_the_words_hic_ask_watches_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'work', lambda: tmp_path)
+    monkeypatch.setenv(runlog.SESSION_ENV, 's1')
+    (tmp_path / 'sessions' / 's1').mkdir(parents=True)
+    _call(tmp_path, 'abc123')
+    now, lines = [0.0], []
+    for _ in range(2):       # a lone call: first the others are asked for, then the wait is handed over
+        calls.hand_over('abc123', out=lines.append, sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
+    assert calls.HANDED_OVER in lines[-1]
+
+
+def test_a_handed_over_wait_does_not_also_say_to_run_hic_wait_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'work', lambda: tmp_path)
+    monkeypatch.setenv(runlog.SESSION_ENV, 's1')
+    (tmp_path / 'sessions' / 's1').mkdir(parents=True)
+    _call(tmp_path, 'abc123')
+    now, lines = [0.0], []
+    for _ in range(2):       # a lone call: first the others are asked for, then the wait is handed over
+        calls.hand_over('abc123', out=lines.append, sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
+    assert not any('again' in line and 'still running after' in line for line in lines)
+    assert calls.HANDED_OVER in lines[-1]
+
+
+def test_a_call_in_the_agents_own_process_is_not_handed_over(tmp_path, monkeypatch):
+    # 12-11 replay, Q27: the agent's own `hic python` scripts ran the calls; ending its turn would have stopped them
+    monkeypatch.setattr(config, 'work', lambda: tmp_path)
+    monkeypatch.setenv(runlog.SESSION_ENV, 's1')
+    (tmp_path / 'sessions' / 's1').mkdir(parents=True)
+    rec = _call(tmp_path, 'abc123')                     # pid: this test process, not hicrun.detach
+    rec.update(pid_ns=runlog.pid_namespace())
+    (tmp_path / runlog.CALLS / 'abc123.json').write_text(json.dumps(rec))
+    assert not calls.detached(rec)
+    now, lines = [0.0], []
+    assert calls.hand_over('abc123', out=lines.append, sleep=lambda s: now.__setitem__(0, now[0] + s),
+                           clock=lambda: now[0]) == 3
+    assert not calls.waiting_file('s1').exists() and not any(calls.HANDED_OVER in line for line in lines)
+    assert any('run `hic wait abc123` again' in line for line in lines)
+    assert calls.detached({**rec, 'pid_ns': 'pid:[1]'}) and calls.detached({**rec, 'host': 'elsewhere'})
+
+
+
+def test_a_wait_in_which_a_call_ended_lets_the_agent_act_first_then_hands_over_all_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'work', lambda: tmp_path)
+    monkeypatch.setenv(runlog.SESSION_ENV, 's1')
+    (tmp_path / 'sessions' / 's1').mkdir(parents=True)
+    _call(tmp_path, 'aaa111')
+    _call(tmp_path, 'bbb222')
+    now, lines = [0.0], []
+
+    def sleep(s):           # the first call ends during the wait
+        now[0] += s
+        _call(tmp_path, 'aaa111', running=False)
+    assert calls.hand_over(['aaa111', 'bbb222'], out=lines.append, sleep=sleep, clock=lambda: now[0], most=45) == 3
+    assert now[0] <= 50                                            # a shorter --max is kept
+    assert 'Read it whole:' in '\n'.join(lines) and lines[-1].startswith('hic wait: call aaa111 ended while bbb222')
+    assert ask.handed_over('s1', tmp_path) == []                   # not handed over: its page comes first
+    _call(tmp_path, 'ccc333')                                      # started beside the next hic wait
+    started = now[0]
+    assert calls.hand_over(['bbb222'], out=lines.append, sleep=sleep, clock=lambda: now[0]) == 3
+    assert now[0] - started < 10 and lines[-1].startswith('hic wait: ' + calls.HANDED_OVER)
+    assert ask.handed_over('s1', tmp_path) == ['bbb222', 'ccc333']

@@ -160,6 +160,11 @@ working through the tools leaves both out unless you ask for one.
 the same agent to go on. It resumes that job's conversation, with the same data and profile, so it keeps what it read
 and ran. The answer joins the same session page, after the first, as in a chat session.
 
+**When the agent asks you.** In an interactive run the agent may stop at something only you can tell (whether the
+replicates are biological or technical, the assembly, which samples to use). The job then reads "asking": its page shows
+the question with a reply box, and `hic_job` gives the question. Your reply (the box, or `hic_submit session=<id>` with
+your words) resumes the same agent from there. A headless run never asks.
+
 ///
 
 //// tab | Run the analysis yourself
@@ -285,8 +290,10 @@ When the run ends, however it ends, any hic call the agent left running is stopp
 nobody reads it any more; a rerun reuses its finished jobs.
 
 The operator can set `own_code: off` for a profile in `profiles.yaml` (beside the config file): headless Claude Code
-then runs hic's analysis commands and the reading commands only, and Codex runs in its own workspace sandbox, from which
-Docker or Podman start the jobs (on an Apptainer host it is refused). `hic doctor` (Own code) and the `access:` line of
+then runs hic's analysis commands and the reading commands only, and Codex runs its commands in its own workspace
+sandbox (network on, the hic folders writable), and hic's analysis commands outside it, through the allow rules that
+`hic setup agents` writes in the profile's Codex home, so the jobs start as usual; where Codex's sandbox cannot start (no
+user namespaces), hic refuses this mode. `hic doctor` (Own code) and the `access:` line of
 each run say which mode ran. A profile with no `own_code` takes the mode chosen at submit
 ([Hand the question over](#two-ways-to-use-it)); a profile with `own_code` set keeps it and refuses another value.
 
@@ -303,8 +310,10 @@ Set with `hic settings set <key> <value> --reason "..."` or on the Settings page
 | `serve_public_url` | the address put in the links the tools return (default: the address the agent's request came to) |
 | `serve_resume_on_wait` | trial, off by default: the headless agent hands a long wait over to the server (below) |
 
-**`serve_resume_on_wait` (trial).** When the headless agent runs `hic wait` on a call that still runs after a minute,
-the agent ends its turn, and the server resumes its conversation with the call's result when the call ends. Nothing
+**`serve_resume_on_wait` (trial).** The agent starts every call it needs that does not depend on another's result,
+then runs one `hic wait` for them all. When they still run after a minute, `hic wait` hands them to the server: that
+completes the agent's step, it ends its turn, and the server resumes its conversation with the calls' results when they
+have all ended (a call that is the only one the agent started first gets a line asking for the others). Nothing
 runs the agent while it waits, so shell time limits and a restart of the server do not touch it. Meanwhile the page and
 `hic_job` say "Paused until call X ends", and Cancel stops the call. The answer and the report are those of a run
 that never paused.

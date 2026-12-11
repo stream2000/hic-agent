@@ -26,8 +26,9 @@ machine does, with their files, PATH, tools, Python and network: Claude Code wit
 with full access and no approvals. A hic serve profile can say `own_code: off`: Claude Code then edits in its session
 and work folders and runs hic's analysis commands (agents.ANALYSIS_COMMANDS) and the reading commands ls, cat, head,
 tail, wc and grep (anything else, `hic python` and scripts of its own included, is refused, and the prompt says so);
-Codex runs in its own workspace sandbox with network and the hic folders writable, which Docker or Podman jobs start
-from (on an Apptainer host it is refused). The first lines of the run say which mode ran, and the session's `access`
+Codex runs in its own workspace sandbox with network and the hic folders writable, and hic's analysis commands outside
+it (the allow rules hic setup agents writes), so jobs start under any engine; where its sandbox cannot start (no user
+namespaces) it is refused. The first lines of the run say which mode ran, and the session's `access`
 records it. When the run ends, however it
 ends, the hic calls the agent left running are stopped (a rerun reuses their finished jobs). With no usable container
 engine hic ask refuses before the agent starts. The prompt tells the agent to write only in its session folder, each
@@ -140,9 +141,10 @@ def resolve_data(items, session_id, out=say):
 NO_OWN_CODE = f'''
 In this run only hic's analysis commands ({", ".join(agent_setup.ANALYSIS_COMMANDS)}) and ls, cat, head, tail, wc and
 grep run; `hic python`, other programs and scripts of your own are refused.'''
-def prompt_text(question, datasets, files, work, folder, own_code='', side=(), run='interactive'):
+def prompt_text(question, datasets, files, work, folder, own_code='', side=(), run='interactive', hand_over=False):
     """The agent's prompt; `own_code` is the paragraph of its access (Access.prompt); `side` the files the user gave
-    that are not contact maps; `run` (RUNS) words its last line."""
+    that are not contact maps; `run` (RUNS) words its last line; `hand_over`: hic serve takes long waits over
+    (serve_resume_on_wait), so the agent ends its turn when hic wait says so instead of running it again."""
     if datasets:
         listed = ', '.join(f'`{n}`' for n in datasets)
         where = f'The data: dataset {listed} (registered; `hic samples <dataset>` shows its samples and files).'
@@ -162,8 +164,9 @@ then find the analysis: `hic list` → `hic describe <name>` → `hic describe <
 `hic query`, `hic measure` or `hic compare`. Read each call's page (its RESULT.md, which the call prints when it ends)
 whole too: do not cut it or a hic command's output with head, tail or grep, as its problems, choices and readings
 are spread over the whole page. A call that outlasts your shell call: start it with your shell tool's
-background mode and its longest timeout (not a trailing `&`, which is refused here), then `hic wait` (a line when the
-call moves on; run it again until the call ends).
+background mode and its longest timeout (not a trailing `&`, which is refused here), and start every other call the
+question needs that does not depend on its result the same way, all at once; then run one `hic wait` for all of
+them{WAITS[hand_over]}
 hic writes its results and its run log to {work} (RUNLOG.md, PROBLEMS.md). Write files of your own only in this
 folder ({folder}), each in its place: scripts in scripts/, figures in figures/, tables in tables/ (the folder's README.md,
 which hic writes when the run ends, lists them); never change the input files.{
@@ -173,6 +176,12 @@ own_code}
 '''
 
 
+WAITS = {False: ' (a line when a call moves on; run it again until the calls end).',
+         True: '. Here hic serve takes long waits over: start long work as `hic query`, `hic measure` or `hic compare` '
+               'calls this way, not inside a script of your own, as only those run on while your turn is over. When '
+               '`hic wait` says hic serve takes this wait over, that completes this step of the task. End your turn '
+               'then, as it says; the task goes on in this conversation, which resumes with the calls\' results when '
+               'they end.'}
 RUNS = ('interactive', 'headless')       # how a question is run: the person comes back, or it runs to the end
 FIGURES_LINE = '''
 A person reads the answer: beside the library's figures, draw the figures that help a reader see the result (in
@@ -181,7 +190,7 @@ figures/) and show them in your answer.
 HEADLESS_LINE = '''
 This run is headless: nobody answers until it ends. Where the guide says to ask the user and neither the question nor
 the data settle it, take the reasonable default, write the assumption under "What it depends on" in your answer, and go
-on to the end.
+on without asking.
 '''
 ENDS = {'interactive': 'End with your answer to the question, written as `hic session answer --help` says (run it '
                        'once): the conclusion first,\nthe figure it rests on, what was done, what it depends on, each '
@@ -243,10 +252,8 @@ def decide(agent, eng, profile=None, cli=False):
     if agent == 'claude':
         return Access('off', 'own code off (own_code: off in the profile): hic\'s analysis and reading commands only, '
                       'edits in the session and work folders', NO_OWN_CODE)
-    blocker = None
-    if eng not in ('docker', 'podman'):
-        from hicrun.setup.doctor import codex_sandbox_starts
-        blocker = start.codex_without_sandbox(codex_sandbox_starts(), cli)
+    from hicrun.setup.doctor import codex_sandbox_starts
+    blocker = start.codex_without_sandbox(cli) if codex_sandbox_starts() is False else None
     return Access('off', 'own code off (own_code: off in the profile): Codex in its own workspace sandbox, with network '
                   'and the hic folders writable', blocker=blocker)
 
@@ -430,7 +437,7 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
     out(f'  session {sid}: {folder} (its README says what is where when the run ends)')
     datasets, files, side = resolve_data(list(data_items), sid, out=out)
     run = check_run((prior.get('spec') or {}).get('run') or run)
-    prompt = prompt_text(question, datasets, files, work, folder, access.prompt, side, run)
+    prompt = prompt_text(question, datasets, files, work, folder, access.prompt, side, run, hand_over=bool(hand_over))
     fixed = (prior.get('spec') or {}).get('parameters') or []
     cores = (prior.get('spec') or {}).get('cores')
     if replied:         # the same conversation, with the person's reply to the agent's question
@@ -440,7 +447,7 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
         prompt = FOLLOW_UP.format(question=prior['turns'][-1]['question'])
         out(f'  a follow-up: resuming the agent\'s conversation {prior.get("agent_session")}')
     elif resuming:      # the conversation goes on: the agent is told only that its calls ended, and where their pages are
-        prompt = calls.woken_text(prior.get('waiting_on') or [], work)
+        prompt = calls.woken_text(prior.get('waiting_on') or [], work, sid, prior.get('paused_at'))
         calls.waiting_file(sid, work).unlink(missing_ok=True)
         out(f'  resuming the agent\'s conversation {prior.get("agent_session")}: call(s) '
             + ', '.join(prior.get('waiting_on') or []) + ' ended')
@@ -523,8 +530,9 @@ def ask(question, agent='auto', data_items=(), model=None, out=say, *, session=N
                 except ValueError:
                     continue
                 follower.event(event)
-                # Claude Code -p stays while a shell call it put in the background runs (the call's follower): when it
-                # ended its turn after handing its wait over, it is ended here (its conversation is saved; the call goes on)
+                # Claude Code -p stays alive while a shell call it put in the background runs (the call's follower):
+                # once it has ended its turn by itself after handing its wait over, its process is ended here (its
+                # conversation is saved; the calls go on). Nothing ends a turn the agent has not ended.
                 if hand_over and event.get('type') == 'result' and not ended_turn and handed_over(sid, work):
                     ended_turn = True
                     try:
@@ -640,13 +648,17 @@ and what the data cannot tell.'''
 
 
 def handed_over(sid, work):
-    """The calls the agent of session `sid` handed over to hic serve (hic wait wrote them) that still run; [] when none."""
+    """The calls hic serve waits on for session `sid` once its agent handed a wait over (hic wait wrote waiting.json):
+    every call of the session that still runs in a process of its own, those started beside the hand-over included
+    (12-11, Q40: Codex started a query in parallel with the hic wait that handed over); [] when nothing was handed over."""
     from hicrun import calls
     try:
         ids = json.loads(calls.waiting_file(sid, work).read_text())['calls']
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         return []
-    return [i for i in ids if (rec := calls.record(i, work)) and calls.state(rec) == 'running']
+    running = {r['id'] for r in calls.records(work) if r.get('session_id') == sid and calls.state(r) == 'running'
+               and calls.detached(r)}
+    return sorted(running | {i for i in ids if (rec := calls.record(i, work)) and calls.state(rec) == 'running'})
 
 
 def _interrupt(signum, frame):

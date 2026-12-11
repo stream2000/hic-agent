@@ -164,3 +164,23 @@ def test_a_job_two_calls_share_is_drawn_once(tmp_path, monkeypatch):
     monkeypatch.setattr(figures, 'jobs_of', lambda history, calls, work: {'compartment_strength': jobs})
     [(_, together, _)] = figures.plan(None, [], None, tmp_path)
     assert [j.call for j in together] == [61]
+
+
+def test_a_figure_this_python_cannot_draw_is_drawn_in_the_image_and_an_error_is_one_line(monkeypatch):
+    from hicrun import figure_draw, figures
+    tried = []
+    monkeypatch.setattr(figure_draw, 'available', lambda: True)
+
+    def old_matplotlib(spec):
+        raise AttributeError("'Figure' object has no property 'width_ratios'")
+    monkeypatch.setattr(figure_draw, 'draw', old_matplotlib)
+    monkeypatch.setattr(figures, '_draw_in_image', lambda spec: tried.append(spec) or 0)
+    assert figures._draw({'name': 'x'}) == 0 and tried                     # drawn in the image instead
+
+    def no_image(spec):
+        raise RuntimeError('drawing in the image failed')
+    monkeypatch.setattr(figures, '_draw_in_image', no_image)
+    with pytest.raises(AttributeError, match='width_ratios'):              # both failed: the first error
+        figures._draw({'name': 'x'})
+    error = ImportError('\nIMPORTANT: PLEASE READ THIS\n\nOriginal error was: libblas.so.3: cannot open shared object\n')
+    assert figures._said(error) == 'ImportError: Original error was: libblas.so.3: cannot open shared object'

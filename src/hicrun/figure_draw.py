@@ -65,8 +65,25 @@ def load(script, name):
 
 
 def available():
-    """Whether this Python draws figures (has matplotlib)."""
-    return importlib.util.find_spec('matplotlib') is not None
+    """Whether this Python draws figures: matplotlib is there and loads (12-11: in a sandbox whose system numpy could
+    not load libblas, matplotlib was found but failed on import, and every figure failed instead of being drawn in the
+    image). Asked once a process."""
+    global _AVAILABLE
+    if _AVAILABLE is None:
+        try:
+            if importlib.util.find_spec('matplotlib') is None:
+                _AVAILABLE = False
+            else:
+                import matplotlib
+                import numpy  # noqa: F401  (matplotlib's numpy: its C extensions must load)
+                matplotlib.use('Agg')
+                _AVAILABLE = True
+        except Exception:
+            _AVAILABLE = False
+    return _AVAILABLE
+
+
+_AVAILABLE = None
 
 
 def draw(spec):

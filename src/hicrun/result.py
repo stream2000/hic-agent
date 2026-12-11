@@ -1389,6 +1389,86 @@ def ranked_text(item, shown=4):
     return numbers, lines
 
 
+PAIR_MATRIX_MAPS = 12      # a reading over pairs of maps is printed map by map up to this many maps
+PAIR_LOWEST_MAPS = 3       # above it, the maps least like the others by name
+
+
+def _clustered(names, value):
+    """`names` in the leaf order of an average-linkage clustering on 1 - value(a, b), as scipy's linkage(method=
+    'average') and leaves_list give it (the order the library's heatmap draws): each join puts the cluster of the lower
+    id first, a map's id its place in `names`, a joined cluster's the next free one. A pair with no value counts as the
+    farthest pair."""
+    known = [v for i, a in enumerate(names) for b in names[i + 1:] if (v := value(a, b)) is not None]
+    far = 1 - min(known, default=0)
+    members = {i: [n] for i, n in enumerate(names)}
+    ids = {i: i for i in members}          # scipy's cluster id of each slot
+    formed = len(names)
+    dist = {}
+    for i, a in enumerate(names):
+        for j in range(i + 1, len(names)):
+            v = value(a, names[j])
+            dist[i, j] = far if v is None else 1 - v
+    while len(members) > 1:
+        (i, j) = min(dist, key=lambda ij: (dist[ij], ij))
+        ni, nj = len(members[i]), len(members[j])
+        for k in members:
+            if k not in (i, j):     # average linkage: the size-weighted mean of the two distances
+                dist[min(i, k), max(i, k)] = (ni * dist[min(i, k), max(i, k)] + nj * dist[min(j, k), max(j, k)]) / (ni + nj)
+        first, second = (i, j) if ids[i] < ids[j] else (j, i)
+        members[i] = members[first] + members[second]
+        members.pop(j)
+        ids[i], formed = formed, formed + 1
+        dist = {ij: v for ij, v in dist.items() if j not in ij}
+    return next(iter(members.values()))
+
+
+def pair_matrix(item):
+    """A reading whose rows are pairs of maps (sample_a, sample_b; one row a pair): (maps in clustered order,
+    value(a, b)), else None. The order is _clustered's."""
+    keys = [dict(k) for k, _ in item['rows']]
+    if len(keys) < 2 or not all({'sample_a', 'sample_b'} <= set(k) for k in keys):
+        return None
+    pairs = {}
+    for k, (_, v) in zip(keys, item['rows']):
+        pair = frozenset((str(k['sample_a']), str(k['sample_b'])))
+        if len(pair) != 2 or pair in pairs:
+            return None
+        pairs[pair] = num(v)
+    names = list(dict.fromkeys(n for k in keys for n in (str(k['sample_a']), str(k['sample_b']))))
+
+    def value(a, b):
+        return pairs.get(frozenset((a, b)))
+    return _clustered(names, value), value
+
+
+def pair_matrix_rows(item):
+    """(headings, [(map, {heading: cell})]) of a pair reading up to PAIR_MATRIX_MAPS maps, map by map in clustered
+    order (the diagonal '—'); None otherwise."""
+    found = pair_matrix(item)
+    if found is None or len(found[0]) > PAIR_MATRIX_MAPS:
+        return None
+    order, value = found
+    return order, [(a, {b: '—' if a == b else g(value(a, b)) if value(a, b) is not None else 'no value'
+                        for b in order}) for a in order]
+
+
+def pair_order_text(item):
+    """'<n> maps, clustered order: a, b, ...; least like the others (mean with them): x 0.81, ...' of a pair reading of
+    more than PAIR_MATRIX_MAPS maps; None otherwise."""
+    found = pair_matrix(item)
+    if found is None or len(found[0]) <= PAIR_MATRIX_MAPS:
+        return None
+    order, value = found
+    means = {}
+    for a in order:
+        got = [v for b in order if b != a and (v := value(a, b)) is not None]
+        if got:
+            means[a] = sum(got) / len(got)
+    low = sorted(means, key=means.get)[:PAIR_LOWEST_MAPS]
+    return (f'{len(order)} maps, clustered order (average linkage on 1 - value): {", ".join(order)}; least like '
+            'the others (mean with them): ' + ', '.join(f'{a} {g(means[a])}' for a in low))
+
+
 def reading_value(item, shown=4, failed=False):
     """(value, third column) of one reading on the page: one row, its value and its basis (basis_text); up to `shown`
     rows, each by name with its value and basis; more, the rows ranked with both ends named (`ranked_text`), or their
