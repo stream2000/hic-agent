@@ -1,10 +1,10 @@
 ---
 title: "安装"
 status: current
-source: "docs/install.md (git blob 9171a25bbe3c)"
+source: "docs/install.md (git blob 90b7971393d4)"
 ---
 
-> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 9171a25bbe3c，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 90b7971393d4，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 安装
 
@@ -158,7 +158,7 @@ codex exec --sandbox danger-full-access --skip-git-repo-check "Register my maps 
 
 ```text
 ==> Doctor
-HiCAgent doctor: hicrun 0.9.0 (a62cff4) at ~/.hicagent/hic-agent (12 items ok)
+HiCAgent doctor: hicrun 0.10.0 (5318c8f169) at ~/.hicagent/hic-agent (12 items ok)
   warn  claude  2.1.340 (Claude Code); not logged in (its login has expired, or was never made); skill installed
                 -> On the server, as the account that runs hic, run claude auth login (for a service that runs unattended: claude setup-token, and set CLAUDE_CODE_OAUTH_TOKEN in the profile's environment); then run hic doctor again
   warn  codex   codex-cli 0.172.0; not logged in (its login has expired, or was never made); skill installed

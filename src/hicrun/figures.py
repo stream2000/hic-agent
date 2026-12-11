@@ -23,6 +23,7 @@ read.
 """
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -371,7 +372,8 @@ def draw_call(out, number, work=None, assets=None):
     """Draw the figures of a call that just ended into <call folder>/figures/ (NAME.png, NAME-2.png
     for a second of the same figure; figures.json beside them) and return the entries. The tracks a figure draws
     under its own come from the call and from the other calls of the session it belongs to. A figure that cannot be
-    drawn is an entry with its error; the call stands."""
+    drawn is an entry with its error; the call stands. A comparison's figure of the measure it compared, from the same
+    jobs, is that measure's file (a hard link), not drawn again."""
     own = result_jobs(out, number)
     if not own:
         return []
@@ -385,11 +387,26 @@ def draw_call(out, number, work=None, assets=None):
         session = next((s for s in history.sessions if any(c['number'] == number for c in s['items'])), None)
         calls = [c for c in (session['items'] if session else []) if c['number'] != number]
     folder = Path(out.folder) / 'figures'
+    measured = getattr(out, 'measured', None)          # a comparison: the figures its measure's call drew
+    before = {(e['name'], tuple(e.get('jobs') or ())): Path(measured.folder) / 'figures' / e['file']
+              for e in read_entries(Path(measured.folder) / 'figures') if not e.get('error')} \
+        if measured is not None and getattr(measured, 'folder', None) and Path(measured.folder) != Path(out.folder) else {}
     entries, counts = [], {}
     for figure, jobs, tracks in plan(history, calls, history.work if history else None, assets, own):
         counts[figure['name']] = counts.get(figure['name'], 0) + 1
         path = folder / (figure['name'] + (f'-{counts[figure["name"]]}' if counts[figure['name']] > 1 else '') + '.png')
+        same = before.get((figure['name'], tuple(_key(jobs))))
         try:
+            if same and same.is_file():
+                import os
+                folder.mkdir(parents=True, exist_ok=True)
+                path.unlink(missing_ok=True)
+                try:
+                    os.link(same, path)
+                except OSError:
+                    shutil.copyfile(same, path)
+                entries.append(next(e for e in read_entries(same.parent) if e.get('file') == same.name) | {'file': path.name})
+                continue
             entries.append(render(figure, jobs, path, tracks=tracks))
         except Exception as error:     # a figure is an extra; the call stands without it
             entries.append({'name': figure['name'], 'title': figure['title'], 'error': _said(error)})

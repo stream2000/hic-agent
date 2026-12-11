@@ -126,7 +126,7 @@ class Refused(ValueError):
 def blockers(profile, max_age=300):
     """What keeps `profile` from starting here ([] when it starts): hicrun.setup.start.check, kept for some minutes."""
     from hicrun.setup import start
-    if profile.get('own_code'):          # retired 12-11 (hicrun.setup.ask.decide)
+    if 'own_code' in profile:            # retired 12-11, any value (hicrun.setup.ask.decide)
         return [start.own_code_gone(profile)]
     if profile['harness'] not in ('claude', 'codex'):
         return []

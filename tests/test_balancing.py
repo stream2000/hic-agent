@@ -1,7 +1,8 @@
 """balancing (a measure's parameter): settled once for the whole call before its maps are converted: a .hic is read
 with its stored SCALE, else KR (the first every compared .hic stores); cis_ice when the call mixes .hic and cooler maps
 or a .hic stores neither; genome_ice for a reading of balanced trans contacts; a weight the caller names is read as
-named. The conversion fits genome-wide ICE only under genome_ice, map_weights is asked the matching scope, and a
+named. The conversion fits genome-wide ICE only under genome_ice, map_weights is asked the matching scope (and, under
+cis_ice or genome_ice, to fit every map whatever it stores), the Choices line names every map's weights, and a
 retired parameter name is refused with what replaced it."""
 from types import SimpleNamespace
 
@@ -96,3 +97,44 @@ def test_retired_name_is_refused_with_its_replacement():
     with pytest.raises(MeasureError, match='balance_scope is retired: balancing replaced it'):
         catalog.check_params('e', spec, {'balance_scope': 'cis-only'},
                              {'balance_scope': 'balancing replaced it: cis-only is balancing=cis_ice'})
+
+
+def test_cis_ice_and_genome_ice_fit_every_map_and_the_page_names_the_weights(monkeypatch):
+    """A map whose stored weight is already cis-only (as deposited coolers often are) is fitted again under an explicit
+    cis_ice, and a genome-wide one under genome_ice; stored reads both as they are. The Choices line names each map's
+    weights in every case."""
+    from hicrun import run
+    from hicrun.run import JobResult
+    monkeypatch.setattr(catalog, 'get', lambda name: ('step', {'recipe': 'map_weights.py', 'cost': {'cores': 1}}))
+    stored_scope = {'a': 'cis-only', 'b': 'genome-wide'}
+    sent = []
+
+    def run_many(jobs, **k):
+        sent.append([(j['label'], j['params']['scope'], j['params'].get('fit', False)) for j in jobs])
+        out = []
+        for j in jobs:
+            fitted = j['params'].get('fit')
+            scope = {'cis-only': 'cis-only', 'genome-wide': 'genome-wide'}.get(j['params']['scope']) if fitted \
+                else stored_scope[j['label']]
+            files = {'cool': f"{j['label']}-fitted.cool"} if fitted else {}
+            facts = {'weight_scope': scope, **({'recovery': {'scope': scope, 'reason': 'balancing asked',
+                                                             'attempts': [{'converged': True}]}} if fitted else {})}
+            out.append(JobResult(j['label'], None, {}, files, facts, [], 0, False))
+        return out
+    monkeypatch.setattr(run, 'run_many', run_many)
+    samples = [sample('a', kind='mcool'), sample('b', kind='mcool')]
+    uris = {s.name: f'{s.name}.cool' for s in samples}
+    for value, scope in (('cis_ice', 'cis-only'), ('genome_ice', 'genome-wide')):
+        sent.clear()
+        p = {'weight': 'weight', 'balancing': value, 'axis': 'E1', 'resolution': 1000}
+        out, info = maps._map_weights(None, 'e', RECORD, p, {'balancing': value}, samples, uris, {})
+        assert sent == [[('a', scope, True), ('b', scope, True)]], (value, sent)
+        assert out == {'a': 'a-fitted.cool', 'b': 'b-fitted.cool'} and not info['forced']
+        text = [c['text'] for c in info['choices'] if c['param'] == 'weights'][0]
+        assert f'balancing {value}' in text and f'a {scope} ICE' in text and f'b {scope} ICE' in text, text
+    sent.clear()
+    p = {'weight': 'weight', 'balancing': 'stored', 'axis': 'E1', 'resolution': 1000}
+    out, info = maps._map_weights(None, 'e', RECORD, p, {'balancing': 'stored'}, samples, uris, {})
+    assert sent == [[('a', 'stored', False), ('b', 'stored', False)]] and out == uris
+    text = [c['text'] for c in info['choices'] if c['param'] == 'weights'][0]
+    assert "a its stored 'weight' (cis-only)" in text and "b its stored 'weight' (genome-wide)" in text, text

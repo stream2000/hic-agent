@@ -1,7 +1,10 @@
 """The documentation lint: a relative Markdown link resolves when it names any file of the commit."""
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "release"))
@@ -33,6 +36,7 @@ def _repo(tmp_path: Path) -> Path:
     return repo
 
 
+@pytest.mark.skipif(shutil.which('git') is None, reason='needs git: the lint reads the files of a commit')
 def test_a_link_to_a_repository_file_outside_docs_resolves_and_a_missing_one_does_not(tmp_path):
     problems = docs_lint.lint(_repo(tmp_path), "HEAD", {})
     links = [problem for path, problem in problems if "unresolved Markdown link" in problem]

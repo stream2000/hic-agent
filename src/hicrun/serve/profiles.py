@@ -44,7 +44,8 @@ def _clean(entry):
         raise ValueError(f'a profile needs a name and a harness of {", ".join(HARNESSES)}: {entry!r}')
     return {'name': str(entry['name']), 'harness': entry['harness'], 'model': str(entry.get('model') or ''),
             'env': {str(k): str(v) for k, v in (entry.get('env') or {}).items()}, 'note': str(entry.get('note') or ''),
-            **({'own_code': entry['own_code']} if entry.get('own_code') else {})}      # retired: decide refuses it
+            **({'own_code': entry['own_code']} if 'own_code' in entry else {})}
+    # retired 12-11: the key at all, whatever its value (an unquoted `off` reads as False), is refused by decide
 
 
 def load():

@@ -230,3 +230,63 @@ def test_the_run_choice_changes_only_the_prompt_s_few_lines():
     assert ask.ASK_PREFIX not in ask.run_lines('interactive', replies=False)   # hic ask in a terminal: no reply path
 
 
+
+
+# ---- the report served where its links resolve; each figure, table and result page once
+
+def test_the_served_report_and_every_image_it_links_are_found(work, monkeypatch):
+    import threading, urllib.request
+    from hicrun import session_folder, ui
+    record = session.start('Are loops weaker?', agent='claude')
+    _call(work, 'm')
+    result = next(work.glob('m/*/RESULT.md'))
+    (result.parent / 'figures').mkdir()
+    for name in ('decay_curve.png', 'other.png'):
+        (result.parent / 'figures' / name).write_bytes(b'\x89PNG\r\n\x1a\n' + name.encode())
+    session_folder.collect(work, record['id'], {'number': 1, 'path': result})      # as the call's end does
+    session.answer('Weaker (call 1).\n\n![Decay (call 1).](figures/call-1-decay_curve.png)\n')   # makes the report
+    server = {}
+
+    class Server(ui.HTTPServer):
+        def __init__(self, address, handler):
+            super().__init__(('127.0.0.1', 0), handler)
+            server['it'] = self
+    monkeypatch.setattr(ui, 'HTTPServer', Server)
+    thread = threading.Thread(target=ui.serve, args=(work, 0), daemon=True)
+    thread.start()
+    while 'it' not in server:
+        assert thread.is_alive()
+    base = f'http://127.0.0.1:{server["it"].server_port}/'
+    page = urllib.request.urlopen(base + f'session-{record["id"]}.html').read().decode()
+    href = re.search(r'href="([^"]*report\.html)"', page)[1]
+    served = urllib.request.urlopen(base + href).read().decode()
+    sources = re.findall(r'<img [^>]*src="([^"]+)"', served)
+    assert len(sources) == 2                                    # the body's figure, and the fold's other one: each once
+    for src in sources:
+        assert urllib.request.urlopen(urllib.parse.urljoin(base + href, src)).status == 200
+    link = re.search(r'href="([^"]*RESULT\.md)"', served)[1]
+    assert link.startswith('../calls/') and urllib.request.urlopen(urllib.parse.urljoin(base + href, link)).status == 200
+    server['it'].shutdown()
+    import io, zipfile
+    names = zipfile.ZipFile(io.BytesIO(session_folder.zip_bytes(work, record['id']))).namelist()
+    assert sum(n.endswith('RESULT.md') for n in names) == 1             # the result page once, in calls/
+
+
+def test_a_comparison_links_the_figure_its_measure_drew_instead_of_drawing_it_again(tmp_path, monkeypatch):
+    import json, os
+    from types import SimpleNamespace
+    from hicrun import figures
+    measured = tmp_path / 'measure'
+    (measured / 'figures').mkdir(parents=True)
+    (measured / 'figures' / 'decay_curve.png').write_bytes(b'png')
+    (measured / 'figures' / 'figures.json').write_text(json.dumps([{'name': 'decay_curve', 'title': 'Decay',
+                                                                     'file': 'decay_curve.png', 'jobs': ['/j/1']}]))
+    job = figures.Job('a', '/j/1')
+    monkeypatch.setattr(figures, 'result_jobs', lambda out, number: {'decay_curve': [job]})
+    monkeypatch.setattr(figures, 'catalog', lambda assets=None: {'decay_curve': {'measure': 'decay_curve'}})
+    monkeypatch.setattr(figures, 'plan', lambda *a: [({'name': 'decay_curve', 'title': 'Decay'}, [job], None)])
+    monkeypatch.setattr(figures, 'render', lambda *a, **k: pytest.fail('drawn again'))
+    out = SimpleNamespace(folder=str(tmp_path / 'compare'), measured=SimpleNamespace(folder=str(measured)))
+    entries = figures.draw_call(out, 5)
+    assert entries[0]['file'] == 'decay_curve.png'
+    assert os.path.samefile(tmp_path / 'compare' / 'figures' / 'decay_curve.png', measured / 'figures' / 'decay_curve.png')

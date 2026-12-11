@@ -227,7 +227,7 @@ You are not on the server: the guide below is written for an agent with a shell 
 | `hic query`, `measure`, `compare`, `register` ... | `hic_run argv=["query", "<name>", "<dataset>", "key=value", ...]`; a first call takes `question=` (the user's words) and opens a session: give `session=<id>` with the next calls |
 | `hic wait <call>` | `hic_run session=<id> run=<n> wait=50`, again until it ends |
 | `RESULT.md`, `REPORT.md`, a call's tables and figures | `hic_result call=<n>` (`page=card`, `report` or `files`; `file=<name>`, `from_row=`; `file=figures/<figure>.png` the figure its page names) |
-| `hic figure render <name> <call>...` | `hic_run argv=["figure", "render", "<name>", "<n>", ...]`; `hic_job id=<session> figure=N` shows it |
+| `hic figure render <name> <call>...` | `hic_run argv=["figure", "render", "<name>", "<n>", ...]`; `hic_job session=<session> figure=N` shows it |
 | `RUNLOG.md`, `PROBLEMS.md`, `hic methods` | `hic_history`, `hic_problems`, `hic_methods` |
 | `hic session answer` | `hic_run session=<id> answer=<your answer>`: recorded beside the calls, with the session's report; `hic_run argv=["session", "answer", "--help"]` says how to write it |
 | `hic export` | the zip link a finished call gives |
@@ -236,8 +236,8 @@ You are not on the server: the guide below is written for an agent with a shell 
   replicates it prints against what the user said. When it says the assembly is unknown, run the command it gives.
 - The Python section and `hic python` are for an agent on the server: you cannot run code there. To work on the tables
   with your own code, download the session's zip.
-- A whole question can go to the agent on the server: `hic_submit` (`hic_profiles` lists its agents and models, and
-  whether each runs code of its own there), then `hic_job id=<id> wait=50`.
+- A whole question can go to the agent on the server: `hic_submit` (`hic_profiles` lists its agents and models), then
+  `hic_job session=<id> wait=50`.
 - Paths in the replies are relative to the server's work folder. Each finished call gives the link to its result
   page: give it to the user to open in their browser.
 - When a tool fails and its reply does not settle it:

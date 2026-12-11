@@ -228,7 +228,7 @@ def decide(agent, eng, profile=None, cli=False):
     from hicrun.setup import start
     if not eng:
         return Access('', blocker=start.no_engine())
-    if (profile or {}).get('own_code'):
+    if 'own_code' in (profile or {}):           # any value, False and None included (YAML reads off as False)
         return Access('', blocker=start.own_code_gone(profile))
     if agent == 'agy':
         return Access('accept-edits mode in its own sandbox; hic calls under its own approval')

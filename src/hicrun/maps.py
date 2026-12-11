@@ -372,7 +372,8 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
     (reused when done): a map whose weights are unusable or unconverged in the chosen chromosomes is recovered once
     (prepare_weights retries; a map with no weight column is fitted per chromosome, or genome-wide for a reading of
     balanced trans contacts) and every job reads the recovered copy. balancing cis_ice asks every map for
-    per-chromosome weights, genome_ice for genome-wide ones. When the maps then differ in scope (one has only cis-only
+    per-chromosome weights, genome_ice for genome-wide ones, each fitted by the library whatever is stored (fit), and the
+    Choices line names the weights every map was read with. When the maps then differ in scope (one has only cis-only
     weights) and the measure has a balancing (or balance_scope) parameter the caller did not set, every map is asked
     for cis-only weights, so the compared maps share one balancing (forced True; the parameter becomes cis_ice)."""
     weight = _ice_weight(name, record, params)
@@ -385,9 +386,10 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
         return uris, none      # an asset set without the step: each recipe reads the weights it is given
     chroms = params.get('chroms', 'autosomes')
 
-    def check(names, scope):
+    def check(names, scope, fit=False):
         jobs = [dict(measure='map_weights', label=n, recipe_name=step['recipe'], inputs={'map': uris[n]},
-                     params={'resolution': int(params['resolution']), 'weight': weight, 'chroms': chroms, 'scope': scope},
+                     params={'resolution': int(params['resolution']), 'weight': weight, 'chroms': chroms, 'scope': scope,
+                             **({'fit': True} if fit else {})},
                      references={}, image_name=step.get('image', run.DEFAULT_IMAGE),
                      **(extra or {}), **({'map_normalization': map_norm[n]} if n in map_norm else {}),
                      context={'dataset': ds.name if ds else None, 'for': name}) for n in names]
@@ -398,7 +400,13 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
     key = 'balancing' if 'balancing' in spec else 'balance_scope' if 'balance_scope' in spec else None
     cis_value = 'cis_ice' if key == 'balancing' else 'cis-only'
     genome = params.get('balancing') == 'genome_ice' if key == 'balancing' else rs.reads_balanced_trans(record, params)
-    checked = check(names, 'genome-wide' if genome else 'stored')
+    # balancing cis_ice or genome_ice: every map fitted in that scope by the library, stored weights already in it
+    # included (fit); stored reads each map's own weights, recovered only when unusable
+    fit = key == 'balancing' and params.get('balancing') in ('cis_ice', 'genome_ice')
+    if fit and not genome:
+        checked = check(names, 'cis-only', fit=True)
+    else:
+        checked = check(names, 'genome-wide' if genome else 'stored', fit=fit)
     scopes = {n: (j.facts or {}).get('weight_scope') for n, j in checked.items() if not j.error}
     cis = sorted(n for n, sc in scopes.items() if sc == 'cis-only')
     forced = False
@@ -407,10 +415,10 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
         params[key] = cis_value
         forced = True
         checked.update(check([n for n in names if n not in cis], 'cis-only'))
-    elif key and params.get(key) == cis_value:
+    elif key and params.get(key) == cis_value and not fit:
         checked.update(check([n for n in names if scopes.get(n) != 'cis-only'], 'cis-only'))
     out, parts = dict(uris), []
-    failed, loose, recovered = {}, {}, {}
+    failed, loose, recovered, read = {}, {}, {}, {}
     for n in names:
         job = checked[n]
         if job.error:
@@ -426,13 +434,22 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
             how = f"{rec.get('scope')} ICE" + (f" with {', '.join(masked)} masked" if masked else '')
             parts.append(f'{n}: {how}' + ('' if converged else ', not converged') + f' ({rec.get("reason")})')
             (recovered if converged else loose)[n] = f'{how} ({rec.get("reason")})'
+        else:
+            read[n] = f'its stored {weight!r} ({facts.get("weight_scope") or "scope not recorded"})'
     line = ''
     if parts:
         line = (f'Weights recovered once per map (map_weights, {weight!r} at {params["resolution"]} bp; every job reads '
                 'the recovered copy): ' + '; '.join(parts) + '.')
     info = {'forced': forced, 'forced_param': key, 'forced_value': cis_value, 'problems': [], 'choices': [],
             'scopes': {n: (j.facts or {}).get('weight_scope') for n, j in checked.items() if not j.error}}
-    if recovered:
+    if key == 'balancing' and (recovered or read):
+        # a measure with balancing names the weights every map was read with, fitted or stored
+        info['choices'].append({'param': 'weights', 'value': None, 'how': 'hicrun', 'default': None,
+                                'text': f'weights read ({weight!r} at {rs.size(params["resolution"])}, balancing '
+                                        f'{params.get("balancing")}): ' + '; '.join(
+                                            f'{n} {recovered.get(n) or read.get(n)}' for n in names
+                                            if n in recovered or n in read)})
+    elif recovered:
         info['choices'].append({'param': 'weights', 'value': None, 'how': 'hicrun', 'default': None,
                                 'text': f'weights recovered once (map_weights, {weight!r} at {rs.size(params["resolution"])}; '
                                         'every job reads the recovered copy): '

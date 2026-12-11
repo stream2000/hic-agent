@@ -1,10 +1,10 @@
 ---
 title: "从笔记本上用，或当服务运行"
 status: current
-source: "docs/serve.md (git blob 0292c5ad970b)"
+source: "docs/serve.md (git blob ff417fcbf798)"
 ---
 
-> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob 0292c5ad970b，2026-12-11 翻译）。原文改了，这里在同一个提交里跟着改。
+> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob ff417fcbf798，2026-12-11 翻译）。原文改了，这里在同一个提交里跟着改。
 
 # 从笔记本上用，或当服务运行
 
@@ -85,7 +85,7 @@ profiles:
       CODEX_HOME: /home/lab/.codex-gateway
 ```
 
-agent 在服务器上以运行 `hic serve` 的那个用户登录。`hic_profiles` 列出服务器管理员设好的档案（每个是一个 agent 和它的模型，以及它在这里能不能跑自己的代码），`hic_submit profile=<name>` 选一个。你自己的 agent 照旧用它自己的模型设置。
+agent 在服务器上以运行 `hic serve` 的那个用户登录。`hic_profiles` 列出服务器管理员设好的档案（每个是一个 agent 和它的模型；它在那里以完全访问运行），`hic_submit profile=<name>` 选一个。你自己的 agent 照旧用它自己的模型设置。
 
 ///
 
@@ -98,7 +98,7 @@ agent 在服务器上以运行 `hic serve` 的那个用户登录。`hic_profiles
 /// tab | 把问题交出去
 
 点页面顶部的 New question 输入问题，或者让 agent 调用 `hic_submit`，问题照用户的原话给。服务器上的一个 agent（Claude Code 或 Codex，模型你选）用 HiCAgent 回答它。大图上第一次运行可能要一小时以上（重跑会复用每个已完成的作业）。用 `wait=50` 反复调用 `hic_job` 直到结束，或者之后再回来看：作业无论哪种都会继续跑，运行期间 `hic_job` 列出已经做过的调用。更快地轮询只会把对话塞满。
-结束时你拿到答案和它所依据的东西：每个分析选择是怎么定的、要处理的问题、没定下的选择（open fork）和值得看的图。长答案分段读（`hic_job id=<id> from=<n>`）。
+结束时你拿到答案和它所依据的东西：每个分析选择是怎么定的、要处理的问题、没定下的选择（open fork）和值得看的图。长答案分段读（`hic_job session=<id> from=<n>`）。
 
 做完整的分析用这种方式：无头 agent 就是你在服务器上的那个 agent，用 hic，也跑自己的代码（画图、做表），它的对话也有记录。
 

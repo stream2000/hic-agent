@@ -3,6 +3,7 @@ relative --from. The code it installs is a stand-in (a bin/hic that does nothing
 a local git repository or tarball: no network, no real hic."""
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -39,6 +40,8 @@ def _code(root):
 
 @pytest.fixture
 def git_source(tmp_path):
+    if shutil.which('git') is None:
+        pytest.skip('needs git: it installs from a git source')
     assets, core = tmp_path / 'src-assets', tmp_path / 'src-core'
     assets.mkdir()
     (assets / 'images.yaml').write_text('{}\n')

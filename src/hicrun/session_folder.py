@@ -5,7 +5,8 @@ shows one (its README, the Files view of the pages, the zip and `hic export`, hi
   answer.md      the answer
   scripts/       code the agent wrote
   figures/       pictures it made
-  tables/        tables it made
+  tables/        tables it made, and the tables of each call's page (call-<n>-...)
+  calls/         each call's result page, as it ended (call-<n>-RESULT.md)
   report/        the session's report (hic report)
   log/           prompt.md, transcript.jsonl, hic-ask.log, agent.stderr; runs/ (the calls of an MCP session)
   session.json   the record
@@ -26,7 +27,7 @@ KINDS = {'scripts': SCRIPTS, 'figures': IMAGES | {'.pdf'}, 'tables': TABLES | {'
 LOG = 'log'
 LOG_FILES = ('prompt.md', 'transcript.jsonl', 'hic-ask.log', 'agent.stderr', 'runs')
 AGENTS = {'claude': 'Claude Code', 'codex': 'Codex', 'agy': 'Antigravity'}
-ORDER = ('README.md', 'answer.md', 'scripts', 'figures', 'tables', 'report', LOG)
+ORDER = ('README.md', 'answer.md', 'scripts', 'figures', 'tables', 'calls', 'report', LOG)
 
 
 def kind(path):
@@ -72,7 +73,7 @@ def tidy(folder):
 
 def files(folder):
     """{name under the folder: path} of every file of the session, in the layout's order (README.md, answer.md,
-    scripts/, figures/, tables/, report/, log/, then the rest). Hidden files, temporary ones and links that lead out
+    scripts/, figures/, tables/, calls/, report/, log/, then the rest). Hidden files, temporary ones and links that lead out
     of the folder are left out. The one listing the README, the Files view, the zip and hic_job read."""
     folder = Path(folder)
     root = folder.resolve()
@@ -117,7 +118,7 @@ def answer_files(folder, text=None):
 
 
 def place(path, folder, name):
-    """Put the file `path` into the session's `folder` (figures/ or tables/) as `name`: a hard link, or a copy where
+    """Put the file `path` into the session's `folder` (figures/, tables/ or calls/) as `name`: a hard link, or a copy where
     the two are on different disks. The same file already there is left; another file of that name gets -2, -3 ...
     Returns the path in the folder. A file has one place in a session: everything that lists the session's figures and
     tables (its pages, hic_job, the zip) reads these folders."""
@@ -140,14 +141,15 @@ def place(path, folder, name):
 
 
 def collect(work, sid, call):
-    """When a call of session `sid` ends: its figures (<call folder>/figures/) and the tables of its page (the call
-    folder's own and the job tables its RESULT.md names) go into the session's figures/ and tables/, named after the
-    call (call-<n>-<name>, the tables as the Tables tab names them)."""
+    """When a call of session `sid` ends: its result page (RESULT.md), its figures (<call folder>/figures/) and the
+    tables of its page (the call folder's own and the job tables its RESULT.md names) go into the session's calls/,
+    figures/ and tables/, named after the call (call-<n>-<name>, the tables as the Tables tab names them)."""
     from hicrun.ui import Pages
     folder = Path(work) / 'sessions' / sid
     result = Path(call['path'])
     if not folder.is_dir() or not result.is_file():
         return
+    place(result, folder / 'calls', f'call-{call["number"]}-RESULT.md')
     for picture in sorted((result.parent / 'figures').glob('*')):
         if picture.suffix.lower() in IMAGES:
             place(picture, folder / 'figures', f'call-{call["number"]}-{picture.name}')
@@ -172,8 +174,9 @@ def figures(folder):
 
 
 def zip_bytes(work, sid):
-    """The session as a zip: its folder as it is, and the RESULT.md of each call its answer cites (every call when it
-    cites none) as calls/call-<n>-RESULT.md. Nothing else: the replay bundle is `hic export`."""
+    """The session as a zip: its folder as it is (calls/ holds each call's RESULT.md, placed when it ended); for a
+    session from before that, the RESULT.md of each call its answer cites (every call when it cites none) is added as
+    calls/call-<n>-RESULT.md. Nothing else: the replay bundle is `hic export`."""
     import io
     import zipfile
     from hicrun.ui.history import History
@@ -187,8 +190,9 @@ def zip_bytes(work, sid):
         for name, path in files(folder).items():
             archive.write(path, f'{sid}/{name}')
         for call in calls:
-            if Path(call['path']).is_file():
-                archive.write(call['path'], f'{sid}/calls/call-{call["number"]}-RESULT.md')
+            name = f'calls/call-{call["number"]}-RESULT.md'
+            if Path(call['path']).is_file() and not (folder / name).exists():
+                archive.write(call['path'], f'{sid}/{name}')
     return out.getvalue()
 
 

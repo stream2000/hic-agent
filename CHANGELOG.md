@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-11)
 
-Published in rounds since 0.9.0 (`hicrun` still says 0.9.0); the project site's `version.json` names the
-commit that is live.
+Everything since 0.9.0. It was published in rounds before this release took a number; from 0.10.0 on, each release
+has its own version (0.10.1, 0.10.2, ...), and the project site's `version.json` names the commit that is live.
 
 The compartment, boundary and domain, and loop analyses were reworked against published practice and the standard
 pipelines, and the runtime no longer judges readings: a call's page prints what the assets declare and the recipes
@@ -139,6 +139,11 @@ a colleague.
   Download zip is the session folder and the result pages of the calls the answer cites (`hic export` makes the replay
   bundle). A numbered list keeps its numbers across a table, an answer's table headings wrap, the agent's question
   card renders its `code`, and `library_qc` keeps each legend inside its panel.
+- **The report's links work wherever it is opened.** `hic ui` and `hic serve` serve a session's report at
+  `sessions/<id>/report/report.html`, with its `figures/`, `tables/` and `calls/` beside it as in the session folder,
+  so its pictures show (they were all missing under `hic serve`). A call's result page is placed in the session's
+  `calls/` when the call ends and the report links it there, so the zip holds it once; "More figures" lists only the
+  figures the answer does not show; and `hic compare` links its measure's figure rather than drawing the same one again.
 - **From a trial with CustardPy users.** Codex runs hic's analysis commands without asking and outside its sandbox:
   `hic setup agents` writes `~/.codex/rules/hicagent.rules` from the same list the Claude Code skill allows (the
   sandbox mode and approval setting are not changed); an agent whose own sandbox stops `hic` says what access it needs

@@ -16,7 +16,11 @@ def repo():
 
 
 def _git(*args):
-    out = subprocess.run(['git', '-C', str(repo()), *args], capture_output=True, text=True)
+    """git's output in the checkout, or '' when it gives none: not a repository, or no git on this host."""
+    try:
+        out = subprocess.run(['git', '-C', str(repo()), *args], capture_output=True, text=True)
+    except OSError:
+        return ''
     return out.stdout.strip() if out.returncode == 0 else ''
 
 
@@ -54,7 +58,10 @@ def snapshot(sha):
     if (folder / '.complete').is_file():
         return folder
     folder.mkdir(parents=True, exist_ok=True)
-    archive = subprocess.Popen(['git', '-C', str(repo()), 'archive', sha], stdout=subprocess.PIPE)
+    try:
+        archive = subprocess.Popen(['git', '-C', str(repo()), 'archive', sha], stdout=subprocess.PIPE)
+    except OSError as exc:
+        raise OSError(f'cannot export the assets at {sha[:10]}: git does not run here ({exc})') from None
     untar = subprocess.run(['tar', '-x', '-C', str(folder)], stdin=archive.stdout, capture_output=True)
     archive.stdout.close()
     if archive.wait() != 0 or untar.returncode != 0:

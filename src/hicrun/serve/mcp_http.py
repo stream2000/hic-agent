@@ -31,8 +31,7 @@ _STR = {'type': 'string'}
 TOOLS = [
     {'name': 'hic_profiles', 'title': 'agent profiles',
      'description': 'The agent profiles a handed-over question can run under (an agent and its model each, set by the '
-                    'server\'s administrator, and whether it runs code of its own here) and the library versions '
-                    'offered.',
+                    'server\'s administrator; each runs with full access there) and the library versions offered.',
      'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'hic_submit', 'title': 'submit a question',
      'description': 'Hand a whole question over, in the user\'s words: an agent on the server answers it with '
@@ -152,7 +151,7 @@ def job_text(sid, wait=0, start=0):
         chunk, more = remote.part(text, start)
         lines += ['', 'Answer:' if not start else f'Answer, from character {start}:', chunk]
         if more is not None:
-            lines.append(f'…(the answer goes on: hic_job id={sid} from={more}; {len(text)} characters in all)')
+            lines.append(f'…(the answer goes on: hic_job session={sid} from={more}; {len(text)} characters in all)')
     from hicrun.ui import history
     session = next((x for x in history.History(config.work().expanduser().resolve()).sessions if x['id'] == sid), None)
     if session:
@@ -160,10 +159,10 @@ def job_text(sid, wait=0, start=0):
         lines += ['', 'What it rests on:'] + [f'- {line}' for line in blocks.summary(session, session['items'])]
     pictures = session_folder.figures(folder)
     if pictures:
-        lines += ['', f'Figures (hic_job id={sid} figure=N returns one as an image):'] + [
+        lines += ['', f'Figures (hic_job session={sid} figure=N returns one as an image):'] + [
             f'  {n}. {title}' for n, (title, _) in enumerate(pictures, 1)]
     if (folder / 'report' / 'report.html').is_file():
-        lines += ['', f'Report: {base_url()}/report-{sid}/report.html']
+        lines += ['', f'Report: {base_url()}/sessions/{sid}/report/report.html']
     lines += ['', remote.links(sid)]
     return '\n'.join(lines)
 
@@ -218,7 +217,7 @@ def call(name, args):
                 return f'Not submitted: {exc} {start.RELAY}', True
             place = jobs.waiting(sid)
             return (f'Job {sid} queued.' + (f' {jobs.waiting_text(place)}' if place else '')
-                    + f' Read it with hic_job(id="{sid}", wait=50); the page will be at '
+                    + f' Read it with hic_job(session="{sid}", wait=50); the page will be at '
                     f'{base_url()}/session-{sid}.html'), False
         if name == 'hic_run':
             return remote.run(args), False

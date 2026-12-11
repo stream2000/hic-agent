@@ -2,6 +2,7 @@
 (hicrun.report), the run mode, the queue (hicrun.serve.jobs) and its MCP endpoint (hicrun.serve.mcp_http). Synthetic
 records only; no agent, engine or network: the queue's child process and the agent's detection are faked."""
 import json
+import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import urllib.error
@@ -167,6 +168,8 @@ def queue_env(work, monkeypatch):
     monkeypatch.setattr(jobs.agent_setup, 'detect', lambda: [{'name': 'claude', 'logged_in': 'yes', 'login_command': 'x'}])
     monkeypatch.setattr(jobs.ask_setup, 'engine_name', lambda: 'docker')
     monkeypatch.setattr(jobs.data, 'datasets', lambda: {'demo': 'x.yaml'})
+    from hicrun.setup import start
+    monkeypatch.setattr(start, 'check', lambda *a, **k: [])      # the agent starts: logic, not this host's agents
     return work
 
 
@@ -357,6 +360,7 @@ def test_a_parameter_fixed_for_the_run_is_read_as_a_laboratory_default_that_says
 from hicrun import settings  # noqa: E402
 
 
+@pytest.mark.skipif(shutil.which('git') is None, reason='needs git: it exports an asset version from git')
 def test_an_offered_asset_version_is_exported_once_from_git_and_an_unoffered_one_is_refused(tmp_path, monkeypatch, lab_config):
     import subprocess
     from hicrun.serve import assets as versions
@@ -675,7 +679,7 @@ def test_a_long_answer_is_read_in_parts_with_from(queue_env, monkeypatch):
         body = body.split('\n\nWhat it rests on')[0]
         seen += [p.strip() for p in body.split('\n\n') if p.strip().startswith('Paragraph')]
         import re
-        more = re.search(r'hic_job id=\S+ from=(\d+)', text)
+        more = re.search(r'hic_job session=\S+ from=(\d+)', text)
         start = int(more.group(1)) if more else None
     assert [p.split('.')[0] for p in seen] == [f'Paragraph {i}' for i in range(60)]      # every paragraph once, in order
     assert 'the answer goes on' not in mcp_http.job_text('20261209-000000-abcd', start=0).split('Answer:')[0]
@@ -712,6 +716,8 @@ def test_the_remote_agent_gets_the_skills_guide_and_each_profiles_own_code_rule(
                                                    {'name': 'Kept', 'harness': 'claude', 'model': '', 'env': {},
                                                     'note': '', 'own_code': 'off'}])
     monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
+    from hicrun.setup import start
+    monkeypatch.setattr(start, 'check', lambda *a, **k: [])      # the agent starts: logic, not this host's agents
     monkeypatch.setattr(serve.assets, 'refs', lambda: [], raising=False)
     text, _ = mcp_http.call('hic_profiles', {})            # full access; a profile with the retired own_code: unavailable
     assert '- Boxed (claude); full access' in text and '- Kept (claude); unavailable: Kept: own_code is gone' in text

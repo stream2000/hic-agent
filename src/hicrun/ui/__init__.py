@@ -205,6 +205,14 @@ def _resolution_list(value):
     return f'<ul class="resolutions" role="list">{items}</ul>'
 
 
+def _link_or_copy(source, target):
+    """A hard link (the same file, no space), or a copy where the two are on different disks."""
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+
+
 def _counts(calls):
     """(calls, calls with something to keep in mind, failed calls nothing ran again): a failure a later call of the
     same analysis repaired and a caveat of the design (said once on the page) are not counted (ui.blocks.counts)."""
@@ -294,7 +302,8 @@ class Pages:
         """The copy of `path` beside the pages, files/<name> (by default numbered in the order of use); a file of the
         folder the pages are built in (`in_place`: the report in its session's folder) is linked where it is."""
         if self.in_place and Path(path).resolve().is_relative_to(Path(self.in_place).resolve()):
-            return quote(os.path.relpath(Path(path).resolve(), self.target.resolve()))
+            self.files[path] = quote(os.path.relpath(Path(path).resolve(), self.target.resolve()))
+            return self.files[path]
         if path not in self.files:
             extension = path.suffix.lower()
             stored = name or f'{len(self.files) + 1:05d}-{path.name}'
@@ -779,16 +788,21 @@ class Pages:
         self.page('report.html', head, ''.join(out), bare=True)
 
     def report_link(self, session):
-        """Where a session's report is served from: its folder is copied beside the pages when they are built (its
-        pictures are relative to it)."""
-        name = 'report-' + re.sub(r'[^\w.-]', '_', session['id'])
+        """Where a session's report is served from: sessions/<id>/report/report.html beside the pages, with the
+        session's figures/, tables/ and calls/ beside it as in the session folder (hard links where they can be), so
+        the report's links (../figures/...) are the same here as in the session folder and its zip."""
+        name = 'sessions/' + re.sub(r'[^\w.-]', '_', session['id'])
         destination = self.target / name
         if not destination.exists():
-            shutil.copytree(session['directory'] / 'report', destination)
+            for part in ('report', 'figures', 'tables', 'calls'):
+                if (session['directory'] / part).is_dir():
+                    shutil.copytree(session['directory'] / part, destination / part, copy_function=_link_or_copy)
             for path in destination.rglob('*'):     # a shared snapshot: its text files go through the transform too
                 if path.is_file() and path.suffix.lower() in TABLES | SCRIPTS | {'.md', '.txt', '.json', '.html'}:
-                    path.write_text(self.transform(read_text(path)), encoding='utf-8')
-        return f'{name}/report.html'
+                    text = read_text(path)
+                    path.unlink()                   # a hard link: the session's own file is left as it is
+                    path.write_text(self.transform(text), encoding='utf-8')
+        return f'{name}/report/report.html'
 
     # ---- a call: Result, Tables, Figures, Files (live) ---------------------------------------------------------
 

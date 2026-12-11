@@ -454,7 +454,7 @@ def test_a_shared_snapshot_redacts_the_text_files_of_a_session_report(tmp_path):
     target.mkdir()
     pages = Pages(SimpleNamespace(work=tmp_path / 'work'), target, transform=export.redact)
     link = pages.report_link({'id': 's1', 'directory': report.parent})
-    copied = target / link.split('/')[0]
+    copied = (target / link).parent                     # sessions/s1/report/
     assert '/home/' not in (copied / 'report.html').read_text()
     assert (copied / 'files' / 'RESULT.md').read_text() == 'Folder: [local path]'
     assert (copied / 'files' / 'fig.png').read_bytes() == b'\x89PNG/home/kept'

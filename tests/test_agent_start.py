@@ -95,6 +95,7 @@ def test_a_run_that_ends_at_its_start_needs_action_on_its_page_and_over_mcp(tmp_
     assert 'refused when the run started' in start.after_failure('claude', 'Failed to authenticate', 1).reason
     assert start.after_failure('codex', 'exec: /opt/agent/codex: not found', 127).kind == 'start'
     _queue(tmp_path, monkeypatch)
+    monkeypatch.setattr(start, 'check', lambda *a, **k: [])      # the agent starts: logic, not this host's agents
     sid = jobs.submit('What changes?', [], 'Claude Code')
     from hicrun.setup import ask
 

@@ -140,6 +140,11 @@ class Reading:
             return CITE_SPACED.sub(one, text)
         return _text_nodes(html, change)
 
+    def _result(self, call):
+        """A call's RESULT.md: its place in the session's calls/ when it is there (one copy), else where it is."""
+        placed = Path(self.session['directory']) / 'calls' / f'call-{call["number"]}-RESULT.md'
+        return placed if placed.is_file() else Path(call['path'])
+
     def line(self, call):
         """One call in one line, from its record: what it read and how, its state, its problems, its result page."""
         state = (f'<span class="fail">failed</span>: {escape(blocks.failure_text(call))}' if call.get('status') == 'failed'
@@ -152,7 +157,7 @@ class Reading:
         where = (f'<a href="call-{call["number"]}.html">result</a>' if self.call_pages else
                  '' if not path or not Path(path).is_file() else
                  f'<span class="mono">{escape(Path(path).parent.name)}/RESULT.md</span>' if self.public else
-                 f'<a href="{self.pages.asset(Path(path))}">RESULT.md</a>')
+                 f'<a href="{self.pages.asset(self._result(call))}">RESULT.md</a>')
         return (f'<li id="call-{call["number"]}"><span class="m">{call["number"]}</span> <code>{escape(call["name"])}</code> '
                 f'{state}' + (f' · {computed}' if computed else '')
                 + (f' · <span class="warn">{escape("; ".join(problems))}</span>' if problems else '')

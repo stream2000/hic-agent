@@ -147,7 +147,7 @@ codex --sandbox danger-full-access
 refuses to start ("Not inside a trusted directory"); add `--skip-git-repo-check`:
 
 ```sh
-codex exec --skip-git-repo-check "Check the quality of my maps"
+codex exec --sandbox danger-full-access --skip-git-repo-check "Check the quality of my maps"
 ```
 
 ///

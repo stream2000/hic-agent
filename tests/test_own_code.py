@@ -30,3 +30,19 @@ def test_a_profile_that_still_sets_own_code_is_listed_as_unavailable(tmp_path, m
         {'name': 'kept', 'harness': 'claude', 'own_code': 'off'}, {'name': 'plain', 'harness': 'claude'}]}))
     assert 'own_code' not in profiles.get('plain')
     assert [b.kind for b in jobs.blockers(profiles.get('kept'))] == ['profile']
+
+
+def test_own_code_in_any_form_is_refused_quoted_unquoted_or_empty(tmp_path, monkeypatch):
+    """YAML reads an unquoted `off` as False: the key at all is the retired setting (12-11 re-check)."""
+    monkeypatch.setattr(profiles, 'path', lambda: tmp_path / 'profiles.yaml')
+    (tmp_path / 'profiles.yaml').write_text('profiles:\n'
+                                            '  - {name: unquoted, harness: claude, own_code: off}\n'
+                                            "  - {name: quoted, harness: claude, own_code: 'off'}\n"
+                                            '  - {name: empty, harness: codex, own_code: }\n'
+                                            '  - {name: plain, harness: codex}\n')
+    for name in ('unquoted', 'quoted', 'empty'):
+        profile = profiles.get(name)
+        assert [b.kind for b in jobs.blockers(profile)] == ['profile'], name
+        assert ask.decide(profile['harness'], 'apptainer', profile).refusal.startswith(f'{name}: own_code is gone')
+    assert profiles.get('unquoted')['own_code'] is False
+    assert not ask.decide('codex', 'apptainer', profiles.get('plain')).blocker
