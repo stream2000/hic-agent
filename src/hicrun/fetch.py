@@ -593,10 +593,14 @@ def public_url(value):
 
 
 def file_digest(path, algorithm):
-    h = hashlib.new(algorithm)
     with path.open('rb') as handle:
-        while block := handle.read(1 << 22):
-            h.update(block)
+        return stream_digest(handle, algorithm)
+
+
+def stream_digest(handle, algorithm):
+    h = hashlib.new(algorithm)
+    while block := handle.read(1 << 22):
+        h.update(block)
     return h.hexdigest()
 
 

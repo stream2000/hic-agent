@@ -83,7 +83,7 @@ markdown_extensions:
   - pymdownx.blocks.tab:
       alternate_style: true
 
-copyright: HiCAgent is licensed under Apache-2.0.
+copyright: HiCAgent is licensed under the MIT License.
 
 extra:
   generator: false

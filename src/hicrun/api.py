@@ -25,6 +25,7 @@ from hicrun.design import P_COLUMN
 from hicrun.maps import DEPTH_COLUMNS, EQUAL
 from hicrun.result import MeasureError
 from hicrun.run import PlanOnly, clause_matches, run_job, run_many
+from hicrun import schedule
 
 CARD_ROWS = 40
 
@@ -215,8 +216,13 @@ def _by_content(path, data=None):
     if not dest.is_file():
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(f'{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-        tmp.write_bytes(data)
-        os.replace(tmp, dest)
+        try:
+            tmp.write_bytes(data)
+            os.link(tmp, dest)
+        except FileExistsError:
+            pass
+        finally:
+            tmp.unlink(missing_ok=True)
     return str(dest)
 
 
@@ -874,7 +880,7 @@ def measure(name, ds=None, samples=None, cores_per_job=None, label=None, units='
             cores=None, **given):
     """Run a measure (_measure says how its arguments bind). `cores`: the cores its jobs may use together (as
     `cores=<n>` on the command line; config.call_cores)."""
-    with config.call_cores(cores):
+    with config.call_cores(cores), schedule.use():
         return _logged('measure', name, label,
                        lambda: _measure(name, ds, samples, cores_per_job, label, units, depth_draws, _draw, **given),
                        lambda stop: {'dataset': getattr(ds, 'name', ds),
@@ -1057,12 +1063,14 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
     jobs, labels = [], []
     bound_desc = {}
     uris = {}
+    weight_scopes = {}
     if reads_maps and params.get('resolution') is None and 'resolution' in (record.get('parameters') or {}):
         raise MeasureError(f'{name}: give resolution= (the map layer it reads)')
     if reads_maps:
         convert = lambda hic, res, mode: measure('hic_to_cool', ds, samples=hic, resolution=int(res), normalization=mode)
         ready = maps.prepare(ds, name, record, params, call['given'], sample_objs, map_norm, job_extra, _draw, convert)
         uris, sample_objs = ready['uris'], ready['samples']
+        weight_scopes = ready.get('weight_scopes', {})
         notes += ready['notes']
         problems += ready['problems']
         run_choices += ready['choices']
@@ -1217,7 +1225,18 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
     # input it can redo (the branch below; it runs only where the maps differ in depth)
     redo = reads_maps or any(_redone(v) for v in call['given'].values())
     will_draw = draws if _draw is None and redo and len(sample_objs or []) >= 2 else 0
-    runlog.starting('measure', name, lambda: _start_text(name, record, params, jobs, cores, will_draw,
+    per_job = cores
+    cost = record.get('cost') or {}
+    limit = cost.get('max_cores')
+    # Cis-only ICE groups pixels by nproc. Only checked genome-wide pools keep the same reduction at other widths.
+    if sample_objs and all(weight_scopes.get(s.name) == 'genome-wide' for s in sample_objs):
+        limit = limit or cost.get('max_cores_genome_wide')
+    if cores_per_job is None and limit and jobs and schedule.independently():
+        # Share spare capacity across the measure's own recipes. An explicit per-job request takes priority.
+        per_job = max(cores, min(int(limit), config.cores() // len(jobs)))
+        for job in jobs:
+            job['allocated_cores'] = per_job
+    runlog.starting('measure', name, lambda: _start_text(name, record, params, jobs, per_job, will_draw,
                                                          len(sample_objs or [])), label=label)
     results_all = run_many(jobs + depth_jobs, cores_per_job=cores)
     results, depth_results = results_all[:len(jobs)], results_all[len(jobs):]
@@ -3184,7 +3203,7 @@ def query(name, ds, cores=None, **params):
     agent's own call appends its entry to the run log when it ends and prints the query's page (RESULT.md: its gates,
     choices, readings and forks). The measures and comparisons inside it write no entry of their own. `cores`: the
     cores its jobs may use together (as `cores=<n>` on the command line; config.call_cores)."""
-    with config.call_cores(cores):
+    with config.call_cores(cores), schedule.use():
         return _logged('query', name, None, lambda: _query(name, ds, **params),
                        lambda stop: {'dataset': getattr(ds, 'name', ds), 'given': params,
                                      'resolved': getattr(stop, 'resolved', None)})

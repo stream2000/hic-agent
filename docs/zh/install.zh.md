@@ -1,10 +1,10 @@
 ---
 title: "安装"
 status: current
-source: "docs/install.md (git blob ec8531b8302e)"
+source: "docs/install.md (git blob c7c3f7465d5f)"
 ---
 
-> 中文镜像，以英文原文 `docs/install.md` 为准（git blob ec8531b8302e，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/install.md` 为准（git blob c7c3f7465d5f，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 安装
 
@@ -24,7 +24,7 @@ Next:
     cd to your project folder, run claude (or codex, agy) and say what you want, e.g. "Register the two example maps at https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool and https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool (RAD21 degron mouse ES cells, untreated UT and auxin IAA, mm10) as demo_rad21, then tell me what changes when cohesin is removed."
 ```
 
-没就绪的行以修好它的命令结尾；`hic doctor` 随时重做同样的检查。
+没就绪的行以修好它的命令结尾；`hic doctor` 随时重做同样的检查。哪里不对：[排查问题](../faq.md#troubleshooting)。
 
 ## 然后问你的 agent
 

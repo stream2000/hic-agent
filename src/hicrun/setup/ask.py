@@ -95,11 +95,11 @@ def choose_agent(wanted='auto', allow_agy=False):
 
 def resolve_data(items, session_id, out=say):
     """(dataset names, [(label, path)], [path]) for the --data items: registered dataset names are used as they are;
-    map files (path, or condition=path) become one dataset, ask-<session id>, registered by hicrun.register (assembly
+    map files (path, or condition=path) and folders of them become one dataset, ask-<session id>, registered by hicrun.register (assembly
     and resolutions read from the files; a file without a condition gets its stem); any other file or folder (a sample
     sheet, a gene list, a folder of tables) is a side file, handed to the agent read-only and named in its prompt."""
     from hicrun import data
-    from hicrun.register import MAP_SUFFIXES
+    from hicrun.register import MAP_SUFFIXES, maps_under
     names, files, side = [], [], []
     registered = data.datasets() if items else {}
     for item in items:
@@ -111,6 +111,9 @@ def resolve_data(items, session_id, out=say):
         if not p.exists():
             raise SystemExit(f'hic ask: --data {item}: not a registered dataset ({", ".join(registered) or "none"}) '
                              'and not a file')
+        if p.is_dir() and maps_under(p)[0]:           # a folder of maps: hic register takes it (the maps, one a sample)
+            files.append(('', str(p.resolve())))
+            continue
         if p.is_dir() or not p.name.endswith(MAP_SUFFIXES):
             side.append(str(p.resolve()))
             continue

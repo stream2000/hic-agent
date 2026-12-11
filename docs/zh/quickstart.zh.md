@@ -1,10 +1,10 @@
 ---
 title: "快速开始"
 status: current
-source: "docs/quickstart.md (git blob f16b3fddf680)"
+source: "docs/quickstart.md (git blob 3da3de1163c4)"
 ---
 
-> 中文镜像，以英文原文 `docs/quickstart.md` 为准（git blob f16b3fddf680，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。图在英文页上。
+> 中文镜像，以英文原文 `docs/quickstart.md` 为准（git blob 3da3de1163c4，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。图在英文页上。
 
 # 快速开始
 
@@ -107,3 +107,5 @@ What changes after auxin?
 ```
 
 agent 就地登记这些图并告诉你它读到了什么；要核对什么见[你自己的数据](../your-data.md)。要改从笔记本上的 app 用，见[从笔记本上的 app 用](serve.zh.md#from-your-laptops-app)。
+
+哪里不对：[排查问题](../faq.md#troubleshooting)。

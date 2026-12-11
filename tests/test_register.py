@@ -2,6 +2,7 @@
 import struct
 from pathlib import Path
 
+import pytest
 import yaml
 
 from hicrun import config, data, register
@@ -337,4 +338,39 @@ def test_an_assembly_the_maps_sizes_contradict_is_refused(tmp_path, monkeypatch)
     (tmp_path / 'a.mcool').write_bytes(b'x')
     assert main(['register', 'x', str(tmp_path / 'a.mcool'), '--assembly', 'hg19']) == 2
     assert main(['register', 'x', str(tmp_path / 'a.mcool'), '--assembly', 'GRCh38']) == 0
+    config.config.cache_clear()
+
+
+def test_a_folder_is_the_maps_under_it_one_a_sample_and_says_what_it_took(tmp_path, monkeypatch, capsys):
+    # the agents' first sentence names a folder ("my maps are in ~/data/hic"); CustardPy writes .mcool, a 5 kb .cool
+    # and a .hic for each sample
+    monkeypatch.setenv('HICRUN_REGISTRY', str(tmp_path / 'registry'))
+    config.config.cache_clear()
+    _fake_inspect(monkeypatch)
+    root = tmp_path / 'Cooler_hg38'
+    for sample in ('Control_rep1', 'Control_rep2', 'TNF_1h_rep1'):
+        for part in ('cool/contact.bwa.q30.mcool', 'cool/contact.bwa.q30.5000.cool', 'hic/contact.bwa.q30.hic',
+                     'qc_report/mapping_stats.txt'):
+            (root / sample / part).parent.mkdir(parents=True, exist_ok=True)
+            (root / sample / part).write_bytes(b'synthetic')
+    (tmp_path / 'more').mkdir()
+    (tmp_path / 'more' / 'again').symlink_to(root, target_is_directory=True)       # reached twice: read once
+    (tmp_path / 'more' / 'TNF_1h_rep2.cool').write_bytes(b'synthetic')               # a .cool alone is its sample's map
+    (tmp_path / 'more' / 'TNF_1h_rep2.hic').write_bytes(b'synthetic')
+    assert main(['register', 'huvec', str(root)]) == 0
+    said = capsys.readouterr().err
+    assert f'{root}: took 3 map(s): Control_rep1/cool/contact.bwa.q30.mcool, Control_rep2/cool/' in said
+    assert 'left 6 other map(s) of the same samples (one map a sample: .mcool, else .cool, else .hic)' in said
+    assert 'left 3 file(s) that are not contact maps' in said
+    dataset = data.dataset('huvec')
+    assert [s.name for s in dataset.samples()] == ['Control_rep1', 'Control_rep2', 'TNF_1h_rep1']
+    assert dataset.conditions == ['Control', 'TNF_1h'] and all(s.record.get('alignment_stats') for s in dataset.samples())
+    files = register.expand([str(tmp_path / 'more'), str(root / 'Control_rep1' / 'hic' / 'contact.bwa.q30.hic')],
+                            out=lambda line: None)                                   # folders and files mixed
+    assert files[0] == str(tmp_path / 'more' / 'TNF_1h_rep2.cool')          # a folder's own files before its folders
+    assert files[-1] == str(root / 'Control_rep1' / 'hic' / 'contact.bwa.q30.hic')
+    assert len(files) == 5                       # the three samples through the link once, the .cool, the file given
+    (tmp_path / 'empty').mkdir()
+    with pytest.raises(ValueError, match=f'{tmp_path / "empty"}: no .mcool, .cool or .hic file in it or under it'):
+        register.expand([str(tmp_path / 'empty')])
     config.config.cache_clear()

@@ -145,5 +145,5 @@ has the current citation.
 
 ## License
 
-The HiCAgent code is licensed under Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for third-party credits
+The HiCAgent code is licensed under the MIT License. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for third-party credits
 and terms.

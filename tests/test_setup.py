@@ -420,8 +420,12 @@ def test_loose_files_become_one_dataset(home, tmp_path, monkeypatch):
     sheet, tables = tmp_path / 'samplelist.txt', tmp_path / 'deseq2'
     sheet.write_text('Rad21KD_1\tControl_1\n')
     tables.mkdir()
-    names, files, side = ask.resolve_data([str(a), f'KO={b}', str(sheet), str(tables)], 'S1', out=lambda line: None)
-    assert names == ['ask-S1'] and seen == [('ask-S1', [str(a), str(b)], None, {str(b): 'KO'})]
+    maps = tmp_path / 'maps'
+    maps.mkdir()
+    (maps / 'wt.mcool').write_bytes(b'')
+    names, files, side = ask.resolve_data([str(a), f'KO={b}', str(sheet), str(tables), str(maps)], 'S1',
+                                          out=lambda line: None)
+    assert names == ['ask-S1'] and seen == [('ask-S1', [str(a), str(b), str(maps)], None, {str(b): 'KO'})]
     assert side == [str(sheet), str(tables)]               # not contact maps: handed to the agent, not registered
     prompt = ask.prompt_text('Q?', names, files, tmp_path, tmp_path, '', side)
     assert f'not contact maps (read them; they are read-only): {sheet}, {tables}.' in prompt

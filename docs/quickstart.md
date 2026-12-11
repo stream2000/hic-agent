@@ -167,3 +167,5 @@ What changes after auxin?
 
 The agent registers them where they are and tells you what it read; [Your own data](your-data.md) says what to
 check. From the app on your laptop instead: [From your laptop's app](serve.md#from-your-laptops-app).
+
+Something does not work: [Troubleshooting](faq.md#troubleshooting).

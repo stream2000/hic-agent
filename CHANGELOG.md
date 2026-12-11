@@ -113,6 +113,9 @@ a colleague.
 
 ### For people who use the engine
 
+- **HiCAgent is now under the MIT License** (it was Apache-2.0), the runtime and the asset set alike: `LICENSE`,
+  `NOTICE`, the package metadata and the agent plugins say MIT. The third-party resources listed in `NOTICE` keep
+  their own terms.
 - **An agent that cannot start says what to do.** "Logged in" is what Claude Code (`claude auth status`) and Codex
   (`codex login status`) say themselves, not that a login file exists. `hic doctor`'s Own code starts each headless
   agent once as a run would (`--version`, in the Apptainer sandbox) and names the step that fails. A Codex installed

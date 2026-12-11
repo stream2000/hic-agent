@@ -17,7 +17,7 @@ import pytest
 
 # Settings read by hicrun.config and hicagent_config.Config, and model credentials no test may use.
 CLEARED = ('HICRUN_CONFIG', 'HICRUN_ASSETS', 'HICRUN_REFERENCES', 'HICRUN_IMAGES', 'HICRUN_REGISTRY', 'HICRUN_WORK',
-           'HICRUN_CORES', 'HICRUN_GPU', 'HICRUN_ENGINE',
+           'HICRUN_CORES', 'HICRUN_GPU', 'HICRUN_ENGINE', 'HICRUN_CONVERSION_CACHE',
            'HICAGENT_CONFIG', 'HICAGENT_HOME', 'HICAGENT_REGISTRY', 'HICAGENT_REFERENCES', 'HICAGENT_IMAGES',
            'HICAGENT_RUNS', 'HICAGENT_CACHE',
            'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY')
@@ -77,6 +77,7 @@ def _work_under_tmp_path(tmp_path, monkeypatch):
         return
     from hicrun import config
     monkeypatch.setattr(config, 'work', lambda: tmp_path / 'hic')
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
 
 
 @pytest.fixture(autouse=True)

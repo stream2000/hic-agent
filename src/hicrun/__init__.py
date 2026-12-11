@@ -20,7 +20,8 @@ from hicrun.describe import describe
 from hicrun import config, ledger
 from hicrun.page import fork, gate, reading
 from hicrun.result import problem
+from hicrun.schedule import parallel
 
-__all__ = ['describe', 'dataset', 'datasets', 'measure', 'compare', 'query', 'ledger', 'config',
+__all__ = ['describe', 'dataset', 'datasets', 'measure', 'compare', 'query', 'parallel', 'ledger', 'config',
            'MeasureResult', 'CompareResult', 'MeasureError', 'Dataset', 'Sample', 'problem', 'gate', 'reading', 'fork']
 

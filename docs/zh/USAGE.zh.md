@@ -49,7 +49,7 @@ hic samples <dataset> [--depth]         # 条件、单位、队列、配对、�
 hic query <name> <dataset> reference='<cond>' condition='<cond>' [key=value ...]
 hic measure <name> <dataset> --samples a,b [key=value ...]   # 读另一次调用的表的输入（loops=、objects= 等）接受一个文件或那次调用：它的文件夹、运行日志编号或调用 id
 hic compare <table.tsv|measure call> <dataset> --value <col> --reference '<cond>' [--units registry|pooled|samples|<field>]   # 给一次量的调用（文件夹、运行日志编号或调用编号），也会给出旁边的读数，和结果对象一样
-hic register <name> <file|URL> ... [--condition <sample>=<label>] [--replicate <sample>=<N>] [--assembly <build>]   # 把用户自己的接触图登记成数据集
+hic register <name> <file|folder|URL> ... [--condition <sample>=<label>] [--replicate <sample>=<N>] [--assembly <build>]   # 把用户自己的接触图登记成数据集
 hic wait [<call id>|<number> ...] [--max 9m]   # 在后台跑的调用：有调用往前走时印一行，最后给出它的 RESULT.md
 hic history                             # 本工作目录的会话和调用，本地时间
 hic session start "<question>" | ask "<follow-up>" | answer [--file F]   # 在你自己的对话里：把问题、调用和你的答案记成一个会话
@@ -60,7 +60,7 @@ hic doctor                              # 哪些已就绪；缺的每一项给�
 hic clean [--dry-run]                   # 腾盘：只删 hic 自己取来、能再取的东西
 ```
 
-- 用户点名、但还没登记的文件（`.mcool`、`.cool`、`.hic`，每个一个样本，在本机或在公开网址上）：`hic register` 把它们登记成一个数据集（组装版本从文件里读；网址会下载一次并记下，和 `--url` 记下本机文件的下载地址一样，导出时可以重新取），然后用它的名字。文件就在原处给：同名的文件（一个样本一个文件夹）按这些文件夹命名，形如 `<条件>_rep<N>` 的名字读出条件和重复号；`--replicates biological`（或 `technical`）只在用户或数据的记录说明了时才给，登记这些重复是什么，比较就按它数单位；用户说明的配对和批次（比如样本表）用 `--paired-control <sample>=<control>` 和 `--batch <sample>=<batch>` 登记。用户没说重复是生物学重复还是技术重复，或者文件里没写基因组版本时，先问用户，再比较条件。从流程的样本文件夹（CustardPy）登记时，它还记下图旁边已有的东西：流程质控（pairtools 统计，或 `.hic` 旁边 Juicer 的统计；`library_batches` 把它和从图里读到的组成并排打印），以及作为特征文件登记的已经做过的环调用（HiCCUPS、Mustache）和 Fit-Hi-C 的显著接触（bin 对，不是环调用）。读到了什么它会打印出来；文件没记下基因组版本时，最后一行说明这一点，并给出补上它的命令（`hic register <name> --assembly <build>`），和接触图染色体长度矛盾的版本会被拒绝。用同一个名字再登记（同样的文件，或不给文件）只改给出的东西，并打印改了什么。
+- 用户点名、但还没登记的文件或文件夹（`.mcool`、`.cool`、`.hic`，每个一个样本，在本机或在公开网址上；文件夹给出它下面的接触图，每个样本一个：先 .mcool，再 .cool，再 .hic，并打印取了哪些）：`hic register` 把它们登记成一个数据集（组装版本从文件里读；网址会下载一次并记下，和 `--url` 记下本机文件的下载地址一样，导出时可以重新取），然后用它的名字。文件就在原处给：同名的文件（一个样本一个文件夹）按这些文件夹命名，形如 `<条件>_rep<N>` 的名字读出条件和重复号；`--replicates biological`（或 `technical`）只在用户或数据的记录说明了时才给，登记这些重复是什么，比较就按它数单位；用户说明的配对和批次（比如样本表）用 `--paired-control <sample>=<control>` 和 `--batch <sample>=<batch>` 登记。用户没说重复是生物学重复还是技术重复，或者文件里没写基因组版本时，先问用户，再比较条件。从流程的样本文件夹（CustardPy）登记时，它还记下图旁边已有的东西：流程质控（pairtools 统计，或 `.hic` 旁边 Juicer 的统计；`library_batches` 把它和从图里读到的组成并排打印），以及作为特征文件登记的已经做过的环调用（HiCCUPS、Mustache）和 Fit-Hi-C 的显著接触（bin 对，不是环调用）。读到了什么它会打印出来；文件没记下基因组版本时，最后一行说明这一点，并给出补上它的命令（`hic register <name> --assembly <build>`），和接触图染色体长度矛盾的版本会被拒绝。用同一个名字再登记（同样的文件，或不给文件）只改给出的东西，并打印改了什么。
 - 之后再回来：只打 `hic` 会说出上一次会话，`hic history` 列出所有会话，`hic ui` 在浏览器里显示每次调用和结果，`hic export <session> <folder>` 写出一个导出包，不用 agent 就能从记账重跑这次运行的作业并核对输出。`hic methods` 是草稿：要对着结果页核对。
 - 用户要看图或要分享结果时：`hic session answer` 会生成这次会话的报告，里面有各次调用的表画出的图；`hic ui` 里这次会话的页面显示它，`hic report <session> --public` 写出一份不带路径、可以发出去的副本。把这些指给用户，不要自己画图或另写页面。
 

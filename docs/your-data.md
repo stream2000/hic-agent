@@ -50,7 +50,10 @@ before it compares conditions.
 /// details | The whole registration output
 
 ```console
-$ hic register huvec <CustardPyResults>/Cooler_hg38/*/cool/contact.bwa.q30.mcool --replicates biological
+$ hic register huvec <CustardPyResults>/Cooler_hg38 --replicates biological
+hic register: <CustardPyResults>/Cooler_hg38: took 4 map(s): Control_rep1/cool/contact.bwa.q30.mcool, Control_rep2/cool/contact.bwa.q30.mcool, TNF_1h_rep1/cool/contact.bwa.q30.mcool, TNF_1h_rep2/cool/contact.bwa.q30.mcool
+hic register: <CustardPyResults>/Cooler_hg38: left 8 other map(s) of the same samples (one map a sample: .mcool, else .cool, else .hic): Control_rep1/cool/contact.bwa.q30.5000.cool, Control_rep1/hic/contact.bwa.q30.hic, ...
+hic register: <CustardPyResults>/Cooler_hg38: left 10564 file(s) that are not contact maps
 hic register: sample names from the folders that tell the files apart: Control_rep1, Control_rep2, TNF_1h_rep1, TNF_1h_rep2
 hic register: conditions and replicates read from the sample names: Control_rep1 Control 1; Control_rep2 Control 2; TNF_1h_rep1 TNF_1h 1; TNF_1h_rep2 TNF_1h 2 (--condition and --replicate set them instead)
 hic register: found in the sample folders under <CustardPyResults>/Cooler_hg38, registered with the maps:
@@ -131,6 +134,8 @@ IAA_rep1  IAA        IAA_rep1  library (no unit registered)  1          1000,500
 
 The CustardPy command is at the top of "The whole registration output" above.
 
+- **A folder.** A folder stands for the contact maps under it, one a sample (`.mcool`, else `.cool`, else `.hic`, where
+  a pipeline wrote several), and `hic register` prints which it took and which it left. Files and folders can be mixed.
 - **Names.** Each sample is named by its file stem. Files that share a name, as pipeline outputs do
   (`<sample>/mcool/contact.mcool`), are named by the folders that tell them apart. A name of the form
   `<condition>_rep<N>` gives the condition and the replicate; otherwise give `--condition <sample>=<label>` and

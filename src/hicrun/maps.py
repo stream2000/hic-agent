@@ -144,10 +144,11 @@ def prepare(ds, name, record, params, given, samples, map_norm, job_extra, draw,
                                     'converge); cis readings unaffected'})
     samples = [s for s in samples if s.name in uris]
     ready = {'uris': uris, 'samples': samples, 'notes': notes, 'problems': problems, 'choices': choices,
-             'weights': '', 'forced': False, 'why_forced': None}
+             'weights': '', 'weight_scopes': {}, 'forced': False, 'why_forced': None}
     if draw is None:
         ready['uris'], w = _map_weights(ds, name, record, params, given, samples, uris, map_norm, job_extra)
-        ready.update(weights=w['line'], forced=w['forced'], why_forced=w.get('why_forced'))
+        ready.update(weights=w['line'], weight_scopes=w.get('scopes', {}), forced=w['forced'],
+                     why_forced=w.get('why_forced'))
         ready['problems'] += w['problems']
         ready['choices'] += w['choices']
     return ready
@@ -321,7 +322,8 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
     if parts:
         line = (f'Weights recovered once per map (map_weights, {weight!r} at {params["resolution"]} bp; every job reads '
                 'the recovered copy): ' + '; '.join(parts) + '.')
-    info = {'forced': forced, 'problems': [], 'choices': []}
+    info = {'forced': forced, 'problems': [], 'choices': [],
+            'scopes': {n: (j.facts or {}).get('weight_scope') for n, j in checked.items() if not j.error}}
     if recovered:
         info['choices'].append({'param': 'weights', 'value': None, 'how': 'hicrun', 'default': None,
                                 'text': f'weights recovered once (map_weights, {weight!r} at {rs.size(params["resolution"])}; '

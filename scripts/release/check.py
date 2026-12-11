@@ -297,8 +297,8 @@ def scan(repo, rev, private=None, public=False):
             print(f"missing\t{name}")
             blockers += 1
     project = tomllib.loads(metadata.get("pyproject.toml", b"").decode()).get("project", {})
-    if project.get("license") != "Apache-2.0":
-        print("license\tpyproject.toml\texpected Apache-2.0")
+    if project.get("license") != "MIT":
+        print("license\tpyproject.toml\texpected MIT")
         blockers += 1
     if public:
         identities = subprocess.check_output(

@@ -315,10 +315,12 @@ def _main(argv):
     p = sub.add_parser('register', help='register contact maps or check a dataset')
     p.add_argument('name', help='the dataset name to give (letters, digits, _ . -); under a registered name, the same '
                    'files or none update its registration: only what is given changes')
-    p.add_argument('files', nargs='*', help='.mcool, .cool or .hic files, or public http(s) URLs of them (downloaded once '
-                   'into the hicagent folder, data/<name>/, and the URL recorded), one sample each, named by the file '
-                   'stem; files that share a name (one folder a sample) are named by the folders that tell them apart. '
-                   'Names that read <condition>_rep<N> give the condition and the replicate')
+    p.add_argument('files', nargs='*', help='.mcool, .cool or .hic files, folders of them (the maps under a folder, one '
+                   'a sample: .mcool, else .cool, else .hic; it says which it took and left), or public http(s) URLs of '
+                   'them (downloaded once into the hicagent folder, data/<name>/, and the URL recorded), one sample '
+                   'each, named by the file stem; files that share a name (one folder a sample) are named by the '
+                   'folders that tell them apart. Names that read <condition>_rep<N> give the condition and the '
+                   'replicate')
     p.add_argument('--assembly', help='hg38, mm10, ... (default: read from the files; when they do not say it, the '
                    'last line says so with the command that gives it); refused when the maps\' chromosome sizes '
                    'contradict it')

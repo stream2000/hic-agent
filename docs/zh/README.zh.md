@@ -1,10 +1,10 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob 76ccbca73eb4)"
+source: "README.md (git blob acbb3e67b7c8)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob 76ccbca73eb4，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob acbb3e67b7c8，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
@@ -103,4 +103,4 @@ HiCAgent 用取自已发表 Hi-C 研究的问题评测，同一个编码 agent �
 
 ## 许可
 
-HiCAgent 的代码以 Apache-2.0 许可。第三方的致谢和条款见 [LICENSE](../../LICENSE) 和 [NOTICE](../../NOTICE)。
+HiCAgent 的代码以 MIT 许可证授权。第三方的致谢和条款见 [LICENSE](../../LICENSE) 和 [NOTICE](../../NOTICE)。

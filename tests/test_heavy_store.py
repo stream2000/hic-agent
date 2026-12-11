@@ -43,16 +43,17 @@ def lab(tmp_path, monkeypatch):
         out = os.path.join(job['out_dir'], 'converted.cool')
         os.makedirs(job['out_dir'], exist_ok=True)
         open(out, 'w').write('cool')
+        facts = {'n': 1, 'balance': {'scope': state.get('scope', 'genome-wide')}}
         open(job['result'], 'w').write(json.dumps({'tables': {}, 'files': {'cool': out + '::/resolutions/10000'},
-                                                   'facts': {'n': 1}, 'notes': []}))
+                                                   'facts': facts, 'notes': []}))
         return types.SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(run.subprocess, 'run', fake_run)
     return types.SimpleNamespace(work=work, store=store, data=data, calls=calls, state=state)
 
 
-def convert(lab, label='s1', recipe='hic_to_cool.py', measure='hic_to_cool', resolution=10000):
-    return run.run_job(measure, label, recipe, {'hic': str(lab.data)}, {'resolution': resolution}, {})
+def convert(lab, label='s1', recipe='hic_to_cool.py', measure='hic_to_cool', resolution=10000, cores=1):
+    return run.run_job(measure, label, recipe, {'hic': str(lab.data)}, {'resolution': resolution}, {}, cores=cores)
 
 
 def harvest(lab, measure='hic_to_cool'):
@@ -95,7 +96,7 @@ def test_a_different_key_computes_in_the_work_folder(lab):
     lab.state['sha'] = 'def'                        # another image digest
     assert not convert(lab).reused and len(lab.calls) == 3
     lab.state['sha'] = 'abc'
-    os.utime(lab.data, (time.time() - 60, time.time() - 60))   # the input file changed
+    lab.data.write_text('new hic content')
     assert not convert(lab).reused and len(lab.calls) == 4
     assert snapshot(lab.store) == before
     assert not any('heavy_store' in json.loads(x) for x in (lab.work / 'ledger.jsonl').read_text().splitlines())
@@ -109,7 +110,54 @@ def test_another_heavy_version_computes(lab, monkeypatch):
     assert not convert(lab).reused and len(lab.calls) == 2
 
 
-def test_without_a_store_nothing_changes(lab):
+def test_a_conversion_is_reused_by_content_across_work_folders(lab):
+    first = convert(lab, cores=2)
+    published = first.folder / 'out' / 'converted.cool'
+    mtime = published.stat().st_mtime_ns
+    moved = lab.data.with_name('same-bytes.hic')
+    shutil.copyfile(lab.data, moved)
+    lab.data = moved
+    harvest(lab)
+    second = convert(lab, label='another_sample', cores=4)
+    local = second.folder / 'out' / 'converted.cool'
+    assert second.reused and len(lab.calls) == 1
+    assert second.files['cool'] == f'{local}::/resolutions/10000'
+    assert local.read_text() == 'cool' and local.stat().st_mtime_ns == mtime
+    assert json.loads((second.folder / 'job.json').read_text())['nproc'] == 2
+
+
+def test_a_cis_conversion_with_another_core_count_is_not_restored(lab, monkeypatch):
+    lab.state['scope'] = 'cis-only'
+    convert(lab, cores=2)
+    harvest(lab)
+    monkeypatch.setattr(config, 'plan_only', lambda: True)
+    with pytest.raises(run.PlanOnly):
+        convert(lab, cores=4)
+    monkeypatch.setattr(config, 'plan_only', lambda: False)
+    second = convert(lab, cores=4)
+    assert not second.reused and len(lab.calls) == 2
+
+
+def test_a_conversion_with_a_missing_cached_cooler_is_computed(lab):
+    convert(lab)
+    harvest(lab)
+    cached, = config.conversion_cache().glob('*/out/converted.cool')
+    cached.unlink()
+    assert not convert(lab).reused and len(lab.calls) == 2
+
+
+def test_content_change_is_detected_even_with_the_same_size_and_mtime(lab):
+    first = convert(lab)
+    old = lab.data.stat()
+    lab.data.write_text('hix')
+    os.utime(lab.data, ns=(old.st_atime_ns, old.st_mtime_ns))
+    second = convert(lab)
+    assert not second.reused and second.folder != first.folder and len(lab.calls) == 2
+    assert convert(lab).folder == second.folder
+
+
+def test_without_a_store_or_conversion_cache_the_job_runs_again(lab, monkeypatch):
+    monkeypatch.setenv('HICRUN_CONVERSION_CACHE', 'off')
     convert(lab)
     harvest(lab)
     assert not convert(lab).reused and len(lab.calls) == 2

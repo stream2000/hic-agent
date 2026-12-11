@@ -16,7 +16,6 @@ matched against the job's parameters and inputs: a job runs on the device when a
 says `backend: cuda`. A job that does not match (e.g. loop_calls with caller dots) has no device: no lock, no
 backend in its key. The backend is part of the job key (HiCCUPS on the GPU and on the CPU differ
 in a few calls at the FDR edge); the device is not."""
-import contextvars
 import fcntl
 import hashlib
 import json
@@ -26,11 +25,11 @@ import shutil
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
-from hicrun import catalog, config, engine, fetch, ledger, runlog
+from hicrun import catalog, config, conversion_cache, engine, fetch, ledger, runlog, schedule
 
 THREADS = ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS')
 
@@ -222,6 +221,8 @@ def _earlier_heavy(measure, recipe, identity, inputs, params, references, image_
         job, res = old / 'job.json', old / 'result.json'
         if not (job.is_file() and res.is_file()) or res.stat().st_mtime <= newest:
             continue
+        if not conversion_cache.matches(identity.get('conversion_cache'), old):
+            continue
         try:
             j = json.loads(job.read_text())
         except ValueError:
@@ -297,21 +298,46 @@ def _from_store(measure, recipe, key):
     return found[0] if found else None
 
 
-def _stored_result(folder):
+def _stored_result(folder, destination=None, descriptor=None):
     """result.json of a store folder, its paths moved from the folder the job ran in (job.json out_dir's parent) to
     where the store holds it."""
     result = json.loads((folder / 'result.json').read_text())
-    ran = str(Path(json.loads((folder / 'job.json').read_text())['out_dir']).parent)
+    if descriptor is None:
+        descriptor = json.loads((folder / 'job.json').read_text())
+    ran = str(Path(descriptor['out_dir']).parent)
+    destination = str(destination or folder)
 
     def moved(value):
         if isinstance(value, str) and (value == ran or value.startswith(ran + '/')):
-            return str(folder) + value[len(ran):]
+            return destination + value[len(ran):]
         if isinstance(value, dict):
             return {k: moved(v) for k, v in value.items()}
         if isinstance(value, list):
             return [moved(v) for v in value]
         return value
     return moved(result)
+
+
+def _cached_conversion(path, cores=None):
+    """Read a complete conversion and the descriptor of the recipe that produced it."""
+    if not conversion_cache.hit(path):
+        return None
+    try:
+        descriptor = json.loads((path / 'job.json').read_text())
+        if not descriptor.get('nproc') or not descriptor.get('image_digest'):
+            return None
+        result = _stored_result(path, descriptor=descriptor)
+        facts = result['facts']
+        if cores is not None and (facts.get('balance') or {}).get('scope') == 'cis-only':
+            if descriptor.get('nproc') != cores:
+                return None
+        files = result['files']
+        if 'cool' in files and all(Path(str(file).split('::', 1)[0]).is_file() for file in
+                                   [*files.values(), *result['tables'].values()]):
+            return descriptor
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
 
 
 class PlanOnly(SystemExit):
@@ -336,7 +362,15 @@ def _job_folder(measure, label, recipe_name, inputs, params, references, image_n
     key, identity = job_key(recipe, image_name, inputs, params, references, backend='cuda' if device else None,
                             nuclear_chromosomes=nuclear_chromosomes, map_normalization=map_normalization,
                             input_chroms=input_chroms, input_groups=input_groups, contig_base=contig_base)
-    return recipe, device, key, identity, config.work() / 'jobs' / measure / f'{label}-{key}', image_name, stands_for
+    folder = config.work() / 'jobs' / measure / f'{label}-{key}'
+    cached = conversion_cache.entry(recipe, identity)
+    identity['conversion_cache'] = cached
+    if not conversion_cache.matches(cached, folder):
+        # Preserve the existing path/key whenever it still describes this job. A file rewritten with the same
+        # size and mtime can collide with its earlier job; those two conversions need separate folders.
+        key = hashlib.sha256(f'{key}:{cached.name}'.encode()).hexdigest()[:16]
+        folder = folder.with_name(f'{label}-{key}')
+    return recipe, device, key, identity, folder, image_name, stands_for
 
 
 def _short(value):
@@ -350,7 +384,7 @@ def _short(value):
     return value if isinstance(value, (str, int, float, bool, type(None))) else str(value)
 
 
-def _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name):
+def _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name, cores=None):
     """None when the job would be reused (finished in the work folder, in the cache, an earlier heavy folder or the
     shared store), else
     the record of a job that would have to run. Reads only; nothing is written."""
@@ -359,7 +393,7 @@ def _planned(measure, label, recipe, key, identity, folder, inputs, params, refe
             cache is not None and recipe.name in HEAVY and (cache / measure / folder.name / 'result.json').is_file()):
         return None
     if _earlier_heavy(measure, recipe, identity, inputs, params, references, image_name) or \
-            _from_store(measure, recipe, key):
+            _from_store(measure, recipe, key) or _cached_conversion(identity.get('conversion_cache'), cores):
         return None
     return {'measure': measure, 'label': label, 'key': key, 'folder': str(folder), 'recipe': recipe.name,
             'image': image_name, 'params': _short(params), 'inputs': _short(inputs)}
@@ -392,7 +426,8 @@ def run_job(measure, label, recipe_name, inputs, params, references, cores=1, im
         measure, label, recipe_name, inputs, params, references, image_name, nuclear_chromosomes, map_normalization,
         input_chroms, input_groups, contig_base)
     if config.plan_only():
-        planned = _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name)
+        planned = _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name,
+                           cores=cores)
         if planned:
             raise PlanOnly([planned])
     folder.mkdir(parents=True, exist_ok=True)
@@ -413,7 +448,6 @@ def run_job(measure, label, recipe_name, inputs, params, references, cores=1, im
 def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, params, references, cores, image_name,
                     context, recipe_name, device=None, sources=None, stands_for=None):
     result_path = folder / 'result.json'
-    started = time.time()
     # a job in a substitute image says so on its result (api's card), reused or not: its key is that image's
     substituted = {'image': image_name, 'substitute_for': stands_for} if stands_for else {}
     if not result_path.exists():
@@ -431,6 +465,14 @@ def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, param
         return JobResult(label, source, result['tables'], result.get('files', {}), result['facts'], result['notes'],
                          0.0, True, ledger_id=entry['id'],
                          extra={**({'heavy_store': str(stored)} if stored else {}), **substituted})
+    with conversion_cache.locked(identity.get('conversion_cache')) as cached:
+        return _compute(measure, label, recipe, key, identity, folder, inputs, params, references, cores, image_name,
+                        context, recipe_name, device, sources, stands_for, substituted, cached)
+
+
+def _compute(measure, label, recipe, key, identity, folder, inputs, params, references, cores, image_name, context,
+             recipe_name, device, sources, stands_for, substituted, cached):
+    result_path = folder / 'result.json'
     tmp = folder / 'tmp'
     tmp.mkdir(parents=True, exist_ok=True)
     ran = fetch.identity(image_name)        # what runs, for provenance; the key holds what it computes
@@ -443,7 +485,26 @@ def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, param
                                        'contig_base')
               if f in identity},
            **({'sources': sources} if sources else {}),
+           **({'conversion_cache': cached.name} if cached else {}),
            **({'backend': 'cuda', 'gpu': device} if device else {})}
+    partial = folder / 'result.partial.json'
+    partial.unlink(missing_ok=True)
+    cached_job = _cached_conversion(cached, cores)
+    if cached_job:
+        try:
+            result = _stored_result(cached, folder, descriptor=cached_job)
+            shutil.copytree(cached / 'out', folder / 'out', dirs_exist_ok=True)
+        except (OSError, ValueError, TypeError, KeyError):
+            cached_job = None
+    if cached_job:
+        receipt = {**job, 'nproc': cached_job['nproc'], 'image_digest': cached_job['image_digest']}
+        (folder / 'job.json').write_text(json.dumps(receipt, indent=1, default=str))
+        partial.write_text(json.dumps(result, default=str))
+        partial.rename(result_path)
+        entry = ledger.append(kind='job', measure=measure, label=label, key=key, folder=str(folder), reused=True,
+                              params=params, inputs=inputs, context=context or {}, conversion_cache=cached.name)
+        return JobResult(label, folder, result['tables'], result.get('files', {}), result['facts'], result['notes'],
+                         0.0, True, ledger_id=entry['id'], extra=substituted)
     (folder / 'job.json').write_text(json.dumps(job, indent=1, default=str))
     image, record = image_of(image_name)
     read = sorted({str(recipe.parent)} | set(_paths_in(inputs)) | set(_paths_in(references)))
@@ -460,10 +521,10 @@ def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, param
     with log.open('w') as handle:
         handle.write(' '.join(argv) + '\n')      # the first line stays the argv (_unversioned_image reads it)
         handle.flush()
-        with _device_lock(device, handle):
+        with _device_lock(device, handle), schedule.reserve(cores):
+            started = time.time()
             code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT, env=env).returncode
     seconds = round(time.time() - started, 1)
-    partial = folder / 'result.partial.json'
     if code or not partial.exists():
         tail = '\n'.join(log.read_text(errors='replace').splitlines()[-25:])
         entry = ledger.append(kind='job', measure=measure, label=label, key=key, folder=str(folder), error=True,
@@ -474,6 +535,7 @@ def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, param
                          error=f'{measure} {label} failed (exit {code}): {error_line(tail, log)} (log {log})\n{tail}',
                          ledger_id=entry['id'])
     partial.rename(result_path)
+    conversion_cache.publish(cached, folder)
     result = json.loads(result_path.read_text())
     out = {name: str(path) for name, path in result['tables'].items()}
     entry = ledger.append(kind='job', measure=measure, label=label, key=key, folder=str(folder), reused=False,
@@ -577,11 +639,7 @@ def error_kind(code, tail):
 
 
 def _sha(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for block in iter(lambda: handle.read(1 << 20), b''):
-            h.update(block)
-    return h.hexdigest()
+    return fetch.file_digest(Path(path), 'sha256')
 
 
 def _planned_jobs(jobs):
@@ -638,9 +696,6 @@ def image_changes(jobs, out=None):
 
 def run_many(jobs, cores_per_job=1, total_cores=None):
     """Run jobs (dicts of run_job arguments) in parallel within the session's cores; results in the same order."""
-    total = total_cores or config.cores()
-    cores_per_job = max(1, min(int(cores_per_job or 1), total))     # a job never asks for more than the session has
-    workers = max(1, total // max(1, cores_per_job))
     if config.plan_only():
         # every job of the batch is checked here, so the record lists the whole batch, not the first job a worker met
         planned = _planned_jobs(jobs)
@@ -650,11 +705,13 @@ def run_many(jobs, cores_per_job=1, total_cores=None):
     if record:
         record.update(jobs_total=len(jobs))
         image_changes(jobs)
-    with ThreadPoolExecutor(max_workers=min(workers, max(1, len(jobs)))) as pool:
-        # each job runs in a copy of the caller's context, so its ledger entry names the query that asked for it
-        futures = [pool.submit(contextvars.copy_context().run, run_job, cores=cores_per_job, **job) for job in jobs]
-        if record:
-            for f in futures:
-                f.add_done_callback(lambda _: record.update(jobs_done=1))
-        return [f.result() for f in futures]
+    with schedule.use(total_cores) as scheduler:
+        total = min(total_cores or config.cores(), scheduler.total)
+        cores = max(1, min(int(cores_per_job or 1), total))
+        calls = []
+        for job in jobs:
+            args = dict(job)
+            request = min(args.pop('allocated_cores', cores), total)
+            calls.append(partial(run_job, cores=request, **args))
+        return schedule.batch(calls, total, done=(lambda _: record.update(jobs_done=1)) if record else None)
 

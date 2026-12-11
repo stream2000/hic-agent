@@ -277,6 +277,74 @@ MAP_FOLDERS = ('cool', 'hic', 'aligned')
 QC_FILES = ('qc_report/pairtools_dedup.stats.txt', 'qc_report/mapping_stats.txt')
 
 
+PREFERRED = {'.mcool': 0, '.cool': 1, '.hic': 2}       # one map a sample: the first of these a sample has
+
+
+def maps_under(folder):
+    """The contact maps under `folder` (recursively, symbolic links followed; a folder reached twice is read once),
+    in name order, and the number of other files met."""
+    found, others, seen, files = [], 0, set(), set()
+    for place, dirs, names in os.walk(folder, followlinks=True):
+        real = os.path.realpath(place)
+        if real in seen:
+            dirs[:] = []
+            continue
+        seen.add(real)
+        dirs.sort()
+        for name in sorted(names):
+            path = os.path.join(place, name)
+            if name.endswith(MAP_SUFFIXES) and os.path.isfile(path):
+                if os.path.realpath(path) not in files:          # a map reached through two links: once
+                    files.add(os.path.realpath(path))
+                    found.append(Path(place) / name)
+            else:
+                others += 1
+    return found, others
+
+
+def _sample_key(path):
+    """What one sample's maps share: a pipeline's sample folder (the map in its cool/, hic/ or aligned/), else the
+    folder and the name without its last numeric part (x.mcool, x.5000.cool and x.hic are one sample)."""
+    if path.parent.name in MAP_FOLDERS:
+        return str(path.parent.parent)
+    stem = path.name[:-len(path.suffix)]
+    return str(path.parent / re.sub(r'\.\d+$', '', stem))
+
+
+def expand(items, out=None):
+    """The files of `items` (files, folders and URLs, mixed), each folder replaced by the contact maps under it, one map
+    a sample (.mcool, else .cool, else .hic; maps_under, _sample_key); what it took and left is said through `out`. A
+    folder with no map is refused, named."""
+    out = out or (lambda line: print(f'hic register: {line}', file=sys.stderr, flush=True))
+    files = []
+    for item in items:
+        folder = Path(str(item)).expanduser()
+        if str(item).startswith(('http://', 'https://')) or not folder.is_dir():
+            files.append(item)
+            continue
+        found, others = maps_under(folder)
+        if not found:
+            raise ValueError(f'{folder}: no .mcool, .cool or .hic file in it or under it')
+        by_sample = {}
+        for path in found:
+            by_sample.setdefault(_sample_key(path), []).append(path)
+        took, left = [], []
+        for paths in by_sample.values():
+            best = min(PREFERRED[p.suffix] for p in paths)
+            took += [p for p in paths if PREFERRED[p.suffix] == best]
+            left += [p for p in paths if PREFERRED[p.suffix] != best]
+        def shown(paths):
+            return ', '.join(p.relative_to(folder).as_posix() for p in paths)
+        out(f'{folder}: took {len(took)} map(s): {shown(took)}')
+        if left:
+            out(f'{folder}: left {len(left)} other map(s) of the same samples (one map a sample: .mcool, else .cool, '
+                f'else .hic): {shown(left)}')
+        if others:
+            out(f'{folder}: left {others} file(s) that are not contact maps')
+        files += [str(p) for p in took]
+    return files
+
+
 def _file_record(path):
     stat = path.stat()
     return {'path': str(path), 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'sha256': sha256(path)}
@@ -455,6 +523,7 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
     files = list(files)
     if not files and target.exists():        # hic register <name> --assembly ...: the files it holds
         files = [str(path) for path in _paths(data.Dataset(name, target))]
+    files = expand(files)                     # a folder: the maps under it, one a sample
     for i, item in enumerate(files):
         if str(item).startswith(('http://', 'https://')):
             files[i] = str(download_map(name, item))
@@ -462,7 +531,7 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
     given = [Path(path).expanduser().absolute() for path in files]
     paths = [path.resolve(strict=True) for path in given]
     if not paths or len(set(paths)) != len(paths) or any(not path.is_file() for path in paths):
-        raise ValueError('supply one or more distinct contact-map files')
+        raise ValueError('supply one or more distinct contact-map files, or a folder of them')
     before = _registered(target, name, paths) if registry is None or target.exists() else None
     # an update keeps the registration's sample names (the paths given now may be links named otherwise)
     names = [before[1][path].name for path in paths] if before else sample_names(given)

@@ -28,6 +28,7 @@ Next:
 ```
 
 A line that is not ready ends with the command that fixes it; `hic doctor` runs the same check again at any time.
+Something does not work: [Troubleshooting](faq.md#troubleshooting).
 
 ## Then ask your agent
 

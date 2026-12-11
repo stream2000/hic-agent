@@ -149,16 +149,18 @@ def test_wait_ends_with_each_call_s_end_line(tmp_path, monkeypatch):
 def test_cores_is_a_word_of_the_command_and_a_keyword_of_the_call(tmp_path, monkeypatch):
     monkeypatch.delenv('HICRUN_CORES', raising=False)
     with config.call_cores(3):
-        assert os.environ['HICRUN_CORES'] == '3' and config.cores() == 3
-    assert 'HICRUN_CORES' not in os.environ                  # for that call only
+        assert config.cores() == 3
+        with config.call_cores(4):
+            assert config.cores() == 3
+    assert config.cores() == (len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count())
     for bad in (0, 'many', True, 2.5):
         with pytest.raises(ValueError, match='whole number'):
             config.check_cores(bad)
     ds, seen = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
     during = []
-    monkeypatch.setattr(api, '_measure', lambda *a, **k: during.append(os.environ.get('HICRUN_CORES')))
+    monkeypatch.setattr(api, '_measure', lambda *a, **k: during.append(config.cores()))
     api.measure('calls', ds, samples=['a'], cores=2)          # the Python call takes what the command line takes
-    assert during == ['2']
+    assert during == [2]
 
 
 def test_compare_on_a_measure_call_binds_the_call_again(tmp_path, monkeypatch):

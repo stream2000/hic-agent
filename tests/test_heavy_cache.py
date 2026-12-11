@@ -87,7 +87,8 @@ def test_only_the_asked_folder_is_copied(lab):
     assert not (lab.work / 'jobs' / 'hic_to_cool' / other.name).exists()
 
 
-def test_without_a_cache_or_a_finished_folder_the_job_computes(lab):
+def test_without_a_cache_or_a_finished_folder_the_job_computes(lab, monkeypatch):
+    monkeypatch.setenv('HICRUN_CONVERSION_CACHE', 'off')
     first = convert(lab)
     harvest(lab)
     (lab.cache / 'hic_to_cool' / first.folder.name / 'result.json').unlink()

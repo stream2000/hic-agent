@@ -21,6 +21,9 @@
                heavy job that misses in the work folder, the cache and its earlier folders is answered in place from the
                store folder of its key (any label): the same input files, parameters, references, image digest and
                heavy_version. Nothing is written there; a miss computes in the work folder as usual
+  conversion_cache: cache of completed .hic conversions, keyed by content (HICRUN_CONVERSION_CACHE or
+               `conversion_cache:`, default $XDG_CACHE_HOME/hicagent/conversions or ~/.cache/hicagent/conversions).
+               'off' disables the cache.
   plan_only:   default off (`plan_only: true`, or HICRUN_PLAN_ONLY=1): a plan-only session runs no new job. A call is
                checked and keyed as usual; a job already finished (in the work folder or the cache) is reused; when a
                job would have to run, the call is recorded instead (<work>/PLAN-CALLS.jsonl and its run log line), it
@@ -181,8 +184,11 @@ def work():
     return Path(w) if w else Path.cwd() / 'hic'
 
 
+_CALL_CORES = contextvars.ContextVar('hicrun_call_cores', default=None)
+
+
 def cores():
-    if configured := config().get('cores'):
+    if configured := _CALL_CORES.get() or config().get('cores'):
         return max(1, int(configured))
     try:
         return len(os.sched_getaffinity(0))
@@ -199,23 +205,17 @@ def check_cores(value):
 
 @contextlib.contextmanager
 def call_cores(value):
-    """`cores=<n>` of one query or measure (the command's word and the Python keyword alike): the cores the call's
-    jobs may use together, as HICRUN_CORES for the call's duration (a call it makes inherits it); None leaves them."""
+    """Set the core limit for this call and the calls it makes."""
     if value is None:
         yield
         return
     check_cores(value)
-    before = os.environ.get('HICRUN_CORES')
-    os.environ['HICRUN_CORES'] = str(value)
-    config.cache_clear()
+    outer = _CALL_CORES.get()
+    token = _CALL_CORES.set(min(outer, value) if outer else value)
     try:
         yield
     finally:
-        if before is None:
-            os.environ.pop('HICRUN_CORES', None)
-        else:
-            os.environ['HICRUN_CORES'] = before
-        config.cache_clear()
+        _CALL_CORES.reset(token)
 
 
 def cores_text(limit=None, hint=True):
@@ -242,6 +242,16 @@ def heavy_store():
     file), or None."""
     value = os.environ.get('HICRUN_HEAVY_STORE') or config().get('heavy_store') or ''
     return Path(value) if value else None
+
+
+def conversion_cache():
+    """Writable cache of completed .hic conversions shared across work folders."""
+    root = os.environ.get('HICRUN_CONVERSION_CACHE') or config().get('conversion_cache')
+    if str(root).lower() == 'off':
+        return None
+    if root:
+        return Path(root).expanduser().resolve()
+    return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'hicagent' / 'conversions'
 
 
 def prefer_light_images():

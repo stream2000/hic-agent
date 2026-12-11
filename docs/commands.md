@@ -35,7 +35,7 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 
 | Command | What it does | Example |
 |---|---|---|
-| `hic register <name> <files or URLs>...` | record which `.mcool`, `.cool` or `.hic` contact map (a file where it is, or a public URL) is which sample, condition and replicate, as one dataset (from a CustardPy sample folder also its QC and loop calls); the same files again update it | `hic register huvec */cool/contact.bwa.q30.mcool --replicates biological` |
+| `hic register <name> <files, folders or URLs>...` | record which `.mcool`, `.cool` or `.hic` contact map (a file where it is, the maps under a folder, one a sample, or a public URL) is which sample, condition and replicate, as one dataset (from a CustardPy sample folder also its QC and loop calls); the same files again update it | `hic register huvec CustardPyResults/Cooler_hg38 --replicates biological` |
 | `hic register <name> --check` | check a dataset file against its files | `hic register rad21 --check` |
 | `hic datasets` | the datasets | `hic datasets` |
 | `hic samples <dataset> [--depth]` | samples with condition, unit (independent biological replicate), pairs, resolutions; `--depth` adds contacts and map resolution | `hic samples demo_rad21 --depth` |

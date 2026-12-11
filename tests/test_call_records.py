@@ -2,8 +2,9 @@
 line per session or call of `hic history` and of a bare `hic`, the ledger as a table."""
 import json
 import os
+from threading import Barrier
 
-from hicrun import api, calls, cli, config, run, runlog
+from hicrun import api, calls, cli, config, run, runlog, schedule
 
 from test_given_sets import _two_maps
 
@@ -42,6 +43,27 @@ def test_run_many_counts_the_jobs_of_the_call_it_runs_in(tmp_path, monkeypatch):
         rec = runlog.running().record
         assert (rec['jobs_total'], rec['jobs_done'], rec['state']) == (3, 3, 'running')
     assert calls.records()[0]['state'] == 'stopped'      # no run log line was written
+
+
+def test_a_batch_that_fits_can_run_while_another_batch_waits_for_cores(monkeypatch):
+    ready = Barrier(3)
+
+    def job(cores, label):
+        if label == 'large':
+            ready.wait()
+        with schedule.reserve(cores):
+            return label
+
+    def small():
+        with schedule.reserve(1):
+            ready.wait()
+            return run.run_many([{'label': 'small'}])
+
+    monkeypatch.setattr(run, 'run_job', job)
+    with config.call_cores(2):
+        large, small_result = schedule.parallel(
+            lambda: run.run_many([{'label': 'large'}] * 2, cores_per_job=2), small)
+    assert large == ['large', 'large'] and small_result == ['small']
 
 
 def test_wait_stops_at_max_and_sees_a_killed_call(tmp_path, monkeypatch):
