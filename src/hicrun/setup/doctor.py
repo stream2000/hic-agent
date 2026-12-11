@@ -169,7 +169,7 @@ def check_images():
 
 def check_light_images():
     """The edition, i.e. the prefer_light_images setting (the installer's --edition): light, where a small image stands
-    in for the one an analysis names, or full, the images the analyses name (the evaluated configuration)."""
+    in for the one an analysis names, or full, the images the analyses name."""
     from hicrun import catalog
     try:
         pairs = [(name, rec['same_results_as']['image'], rec['same_results_as'].get('measures') or ())
@@ -185,10 +185,10 @@ def check_light_images():
     where = config.config_file() or str(config.user_config())
     if config.prefer_light_images():
         return ('ok', 'Edition', f'light (prefer_light_images on): {said}, registered as giving the same outputs',
-                f'full edition, the images the analyses name (the evaluated configuration): prefer_light_images: '
+                f'full edition, the images the analyses name: prefer_light_images: '
                 f'false in {where}, or HICRUN_PREFER_LIGHT_IMAGES=0')
-    return ('ok', 'Edition', 'full (prefer_light_images off): every analysis runs in the image it names (the '
-            'evaluated configuration)', f'light edition: prefer_light_images: true in {where} runs {said} instead')
+    return ('ok', 'Edition', 'full (prefer_light_images off): every analysis runs in the image it names',
+            f'light edition: prefer_light_images: true in {where} runs {said} instead')
 
 
 def check_references():
@@ -239,6 +239,13 @@ def check_agents():
         text = f'{a["version"] or a["path"]}; {login}; skill {skill}'
         skill_fix = '' if skill == 'installed' else 'hic setup agents' if skill in ('missing', 'outdated') else \
             f'{agents.link_path(a["name"])} is not hic\'s: move it away, then hic setup agents'
+        if a['name'] == 'codex':          # the rules file that lets Codex run hic outside its sandbox (agents.py)
+            rules = agents.codex_rules_state()
+            text += ('; hic\'s analysis commands run without approval, outside its sandbox (rules)' if rules == 'installed'
+                     else f'; rules {rules}: hic\'s commands stay in its sandbox, where they cannot write ./hic')
+            if rules != 'installed' and not skill_fix:
+                skill_fix = 'hic setup agents' if rules != 'other' else \
+                    f'{agents.codex_rules_path()} is not hic\'s: move it away, then hic setup agents'
         if not a['logged_in']:            # the agent says so itself (agents.detect asks it): its run cannot start
             from hicrun.setup import start
             blocker = start.logged_out(a['name']) if a['name'] in ('claude', 'codex') else None
@@ -285,8 +292,7 @@ def check_disk():
 
 def check_own_code():
     """How headless Claude Code and Codex (hic ask, hic serve) run code of their own here (hicrun.setup.ask.decide, the
-    rule each run follows), each started once as a run would start it (hicrun.setup.start.check: `--version`, in the
-    Apptainer sandbox when the run uses one). Rows: the agents that start, then one warn row a blocker with its fix (a
+    rule each run follows), each started once as a run would start it (hicrun.setup.start.check: `--version`). Rows: the agents that start, then one warn row a blocker with its fix (a
     login is said on the agent's own line)."""
     from hicrun.setup import agents, ask, start
     eng = engine_info().get('name')
@@ -352,8 +358,9 @@ def start_lines(registered=None):
     if found:
         linked = [n for n in found if agents.status().get(n) == 'installed']
         run = found[0] + (f' (or {", ".join(found[1:])})' if len(found) > 1 else '')
-        codex = ('. Codex\'s own sandbox cannot start on this machine (it needs user namespaces): start it with codex '
-                 '--sandbox danger-full-access' if 'codex' in found and codex_sandbox_starts() is False else '')
+        codex = ('. Codex\'s own sandbox cannot start on this machine (it needs user namespaces): hic\'s commands run, '
+                 'its other commands fail, so start it with codex --sandbox danger-full-access'
+                 if 'codex' in found and codex_sandbox_starts() is False else '')
         return [('' if linked else 'Link the HiCAgent skill into your agents (hic setup agents); then ') +
                 f'cd to your project folder, run {run} and say what you want, e.g. "{say}"{codex}']
     if os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_CLIENT'):

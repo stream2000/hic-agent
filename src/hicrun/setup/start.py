@@ -4,17 +4,15 @@ a job's page and the MCP tools all say these texts as they are written here.
 
   check(agent, profile=None, max_age=0)   the blockers of a run of `agent` (under a hic serve profile) here; [] when it
                                           starts. It asks the agent whether it is logged in and starts it once in the
-                                          way the run would (`--version`, in the Apptainer sandbox when the run uses
-                                          one); a result is reused for `max_age` seconds
+                                          way the run would (`--version`); a result is reused for `max_age` seconds
   after_failure(agent, text, code)        the blocker a run that ended at its start shows (the agent's own words), or None
   Blocker.say(then)                       the paragraph: the reason, the fix, then what happens after
 
-A permission only the person or the server's administrator can give (own_code: host: no sandbox) is offered as a
-choice with what it means, never switched on here."""
+A permission only the person or the server's administrator can give is offered as a choice with what it means,
+never switched on here."""
 import os
 import shutil
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,10 +27,6 @@ THEN_SUBMIT = 'submit again'
 THEN_RUN_AGAIN = 'press Run again'
 THEN_RELOAD = 'reload this page'
 RELAY = ('Tell the user this as it is, and do not submit again until they say it is done.')
-
-HOST_CHOICE = ('ask the server\'s administrator to set own_code: host for this profile (the agent then runs with that '
-               'account\'s rights and no sandbox)')
-
 
 @dataclass(frozen=True)
 class Blocker:
@@ -77,20 +71,16 @@ def no_engine():
                    'is missing')
 
 
-def codex_without_sandbox(asked, own_sandbox_starts, cli=False):
-    """Codex cannot run here as asked: with own code off it runs in its own sandbox, which cannot start on a machine
-    without user namespaces, and inside which Apptainer (every hic analysis) cannot start anyway; with the default it
-    needs the Apptainer sandbox, which does not start here."""
-    if asked == 'off':
-        reason = ('Codex cannot run its own sandbox on this machine (it needs user namespaces, which this machine does '
-                  'not allow).' if own_sandbox_starts is False else
-                  'Codex with own code off runs in its own sandbox, and Apptainer, which runs every hic analysis, '
-                  'cannot start inside it.')
-        fix = 'Choose own code in the sandbox (the default) or Claude Code; or ' + HOST_CHOICE
-    else:
-        reason = 'Codex runs here only in the Apptainer sandbox, and that sandbox does not start on this machine.'
-        fix = ('Use hic ask --agent claude; hic doctor (Own code) says why the sandbox does not start' if cli else
-               'Choose Claude Code; or ' + HOST_CHOICE + '; hic doctor (Own code) says why the sandbox does not start')
+def codex_without_sandbox(own_sandbox_starts, cli=False):
+    """Codex cannot run here with own code off: it then runs in its own sandbox, which cannot start on a machine without
+    user namespaces, and inside which Apptainer (every hic analysis) cannot start anyway."""
+    reason = ('Codex cannot run its own sandbox on this machine (it needs user namespaces, which this machine does '
+              'not allow).' if own_sandbox_starts is False else
+              'Codex with own code off runs in its own sandbox, and Apptainer, which runs every hic analysis, '
+              'cannot start inside it.')
+    fix = ('Use hic ask --agent claude' if cli else
+           'Choose own code on (the default) or Claude Code; or ask the server\'s administrator to remove own_code: off '
+           'from this profile')
     return Blocker('sandbox', reason, fix)
 
 
@@ -145,36 +135,9 @@ def _check(agent, profile, cli):
     access = ask.decide(agent, ask.engine_name(), profile, cli=cli)
     if access.blocker:
         return found + [access.blocker]
-    if access.mode == 'sandbox':
-        said = _start_in_sandbox(agent, dict((profile or {}).get('env') or {}))
-        if said:
-            found.append(does_not_start(agent, 'in the Apptainer sandbox', said))
-    elif 'version' in here and not here['version']:          # agents.detect started it: --version said nothing
+    if 'version' in here and not here['version']:          # agents.detect started it: --version said nothing
         found.append(does_not_start(agent, 'on this server', f'{here.get("path", agent)} --version printed nothing'))
     return found
-
-
-def _start_in_sandbox(agent, extra_env):
-    """'' when the agent starts in the run's sandbox (`--version`, as hic ask would start it), else what it said."""
-    from hicrun import config, sandbox
-    from hicrun.setup import ask
-    work = config.work().expanduser().resolve()
-    work.mkdir(parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix='.start-check-', dir=work))
-    box = None
-    try:
-        inside = sandbox.agent_launch(agent)[1]
-        wrap, host, box = ask.sandbox_command(folder, work, {**os.environ, **extra_env}, keep=list(extra_env),
-                                              agent=agent)
-        done = subprocess.run(wrap + inside + ['--version'], env=host, capture_output=True, text=True, timeout=60,
-                              stdin=subprocess.DEVNULL)
-        return '' if done.returncode == 0 else (done.stderr + done.stdout).strip() or f'exit {done.returncode}'
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        return str(exc) or type(exc).__name__
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-        if box:
-            shutil.rmtree(box, ignore_errors=True)
 
 
 # ---- after a run that ended at its start ------------------------------------------------------------------------------

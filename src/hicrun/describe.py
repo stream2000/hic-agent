@@ -1,5 +1,7 @@
 """describe(name): the page of a verified query or a measure, from its YAML. Plain text, written for the reader."""
+import functools
 import textwrap
+from pathlib import Path
 
 from hicrun import catalog, config
 from hicrun.catalog import param_entry  # noqa: F401  (describe prints it; tests and checks import it here)
@@ -98,19 +100,26 @@ def caution_lines(record):
 
 
 def output_lines(record):
-    """The output tables: each table with its file, then one line per column with what it holds."""
+    """The output tables: each table with its file, then one line per column with what it holds (a column listed with no
+    text takes the shared meaning), then the shared meanings of the columns a table does not describe itself
+    (catalog.shared_columns)."""
     out = []
     for table, spec in (record.get('outputs') or {}).items():
         spec = spec if isinstance(spec, dict) else {'file': spec}
         out.append(f'  {table} ({spec.get("file", table)})')
         for col, text in (spec.get('columns') or {}).items():
-            out.append(_para(f'{col}: {text}', '      '))
+            out.append(_para(f'{col}: {text if text is not None else catalog.column_meaning(str(col).split("/")[0], None, record)}',
+                             '      '))
         if spec.get('id_columns'):
             out.append(_para(f'rows named by: {", ".join(spec["id_columns"])} (other text columns are facts of a row)',
                              '      '))
         for k, v in spec.items():
             if k not in ('file', 'columns', 'id_columns'):
                 out.append(_para(f'{k}: {v}', '      '))
+    shared = catalog.shared_columns()
+    if shared:
+        out += ['  Columns a table above does not describe mean what they mean in every table of the set (columns.yaml; '
+                '<x> is the column it qualifies):', *[_para(f'{k}: {v}', '      ') for k, v in shared.items()]]
     return out
 
 
@@ -183,6 +192,32 @@ def region_line(record):
             "these maps at a locus (values='oe'; equal_depth=True when their depths differ)"
             + ("; contact_map_ratio gives the log2 ratio to a reference condition" if 'contact_map_ratio' in known else '')
             + '.')
+
+
+@functools.lru_cache(maxsize=4)
+def _figure_catalog(root, changed):
+    """The figure catalog of an asset set, read once while its figures/ folder is unchanged (a catalog page describes
+    every measure: reading it for each one took seconds)."""
+    from hicrun import figures
+    return figures.catalog(Path(root).parent)
+
+
+def figure_line(name, kind, record):
+    """The library's figures of this measure (or of the measures a query runs), drawn from the call's tables; '' when
+    it has none."""
+    from hicrun import figures
+    root = Path(config.assets()) / 'figures'
+    try:
+        found = _figure_catalog(str(root), root.stat().st_mtime_ns)
+    except OSError:
+        return ''
+    measures = set(catalog.query_steps(record)) if kind == 'query' else {name}
+    hits = [f for f in found.values() if measures & set(figures.measures_of(f))]
+    if not hits:
+        return ''
+    return ('Figure: ' + '; '.join(f'{f["name"]} ({f["title"][:1].lower() + f["title"][1:]})' for f in hits)
+            + ', drawn from the call\'s tables: hic figure render <figure> <call>... (several calls of one measure in '
+            'one figure).')
 
 
 def method_lines(record):
@@ -356,6 +391,8 @@ def _describe(name, seen=None):
             lines += ['Steps (each a measure or comparison; all run by hic.query):',
                       *[_para(f'{i}. {step}', '  ') for i, step in enumerate(r['steps'], 1)]]
         lines.append('')
+        if figure_line(name, kind, r):
+            lines += [_para(figure_line(name, kind, r)), '']
     else:
         lines += ['Call:', f'  hic.measure({name!r}, ds, samples=[...], <input>=<result or path>, <param>=<value>)',
                   *once("every measure also takes units= ('registry' default, 'pooled', 'samples', a registry field) "
@@ -370,6 +407,8 @@ def _describe(name, seen=None):
                       '  Python forms they take (keyword=):',
                       *[_para(f'{"=, ".join(ks)}=: {form}', '    ') for form, ks in forms.items()]]
         lines.append('')
+        if figure_line(name, kind, r):
+            lines += [_para(figure_line(name, kind, r)), '']
         if region_line(r):
             lines += [*once(region_line(r), 'Region figure'), '']
         depth = r.get('depth_sensitive')

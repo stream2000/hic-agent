@@ -234,9 +234,19 @@ def test_doctor_reads_each_agent_and_its_skill(home, tmp_path, monkeypatch):
     assert rows['Engine'][0] == rows['Images'][0] == 'ok' and rows['codex'][0] == 'warn'     # no skill linked
     agents.install(out=lambda line: None)
     assert {r[1]: r for r in doctor.checks()}['codex'][0] == 'warn'                          # not logged in
-    (home / '.codex').mkdir()
     (home / '.codex' / 'auth.json').write_text('{}')
-    assert {r[1]: r for r in doctor.checks()}['codex'][0] == 'ok'
+    row = {r[1]: r for r in doctor.checks()}['codex']
+    assert row[0] == 'ok' and 'run without approval, outside its sandbox (rules)' in row[2]
+    # the rules file renders ANALYSIS_COMMANDS, the one list: without it the row says so and how to get it back
+    rules = home / '.codex' / 'rules' / 'hicagent.rules'
+    assert all(f'"{c}"' in rules.read_text() for c in agents.ANALYSIS_COMMANDS)
+    assert '"python"' not in rules.read_text().split('not_match')[0]
+    agents.remove(out=lambda line: None)
+    assert not rules.exists()
+    rules.write_text('# mine\n')                              # a file hic did not write is left alone and named
+    agents.install(out=lambda line: None)
+    row = {r[1]: r for r in doctor.checks()}['codex']
+    assert rules.read_text() == '# mine\n' and row[0] == 'warn' and 'rules other' in row[2] and 'is not hic' in row[3]
 
 
 # ---- hic ask ----------------------------------------------------------------------------------------------------------
@@ -315,8 +325,7 @@ def test_ask_runs_claude_and_writes_the_session(home, tmp_path):
     assert prompt.startswith('Do the compartments differ?') and (folder / 'README.md').is_file()
     assert len((folder / 'log' / 'transcript.jsonl').read_text().splitlines()) == 7 and saved['transcript'] == 'log/transcript.jsonl'
     argv = json.loads((folder / 'argv.json').read_text())
-    assert argv[argv.index('--permission-mode') + 1] == 'acceptEdits' and 'Bash(hic query *)' in argv
-    assert 'Bash(hic *)' not in argv
+    assert '--dangerously-skip-permissions' in argv and saved['own_code'] == 'host'     # the person's own agent
 
 
 WRITES_ITS_OWN = CLAUDE_FAKE.replace('emit({"type": "result"', '''for name, text in (("ma_plot.py", "open('ma.tsv')\\n"), ("ma.png", "png"), ("ma.tsv", "a\\tb\\n"),
@@ -371,11 +380,9 @@ def test_a_call_the_agent_left_running_is_stopped_when_the_run_ends(home, tmp_pa
     assert not runlog.alive(pid)                   # signalled and ended, not left computing with no reader
 
 
-def test_ask_refuses_without_an_engine_and_codex_where_no_sandbox_starts(home, monkeypatch):
-    """No engine: refused before the agent starts, with what to install. Codex on an Apptainer host runs only in the
-    Apptainer sandbox; where none starts it is refused, with the reason and --agent claude. With Docker it runs in its
-    own workspace sandbox."""
-    from hicrun import sandbox
+def test_ask_refuses_without_an_engine_and_runs_codex_as_the_users_own_agent(home, monkeypatch):
+    """No engine: refused before the agent starts, with what to install. Otherwise Codex runs as the person's own
+    agent, with full access and no approvals, whatever the engine (12-11)."""
     defaults.write()
     fake_command(home, 'codex', CODEX_FAKE.replace('{', '{{').replace('}', '}}'))
     monkeypatch.setenv('OPENAI_API_KEY', 'x')
@@ -383,18 +390,15 @@ def test_ask_refuses_without_an_engine_and_codex_where_no_sandbox_starts(home, m
     monkeypatch.setattr(ask, 'engine_name', lambda: '')
     with pytest.raises(SystemExit, match='No container engine is usable'):
         ask.ask('Q?', out=lambda line: None)
-    monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
-    monkeypatch.setattr(sandbox, 'available', lambda: False)
-    with pytest.raises(SystemExit, match='only in the Apptainer sandbox.*--agent claude'):
-        ask.ask('Q?', out=lambda line: None)
     assert not sessions.exists() or not any(sessions.iterdir())          # nothing started, no session left
-    monkeypatch.setattr(ask, 'engine_name', lambda: 'docker')
-    record = ask.ask('Q?', out=lambda line: None)
-    folder = home.parent / 'hic' / 'sessions' / record['id']
-    argv = json.loads((folder / 'argv.json').read_text())
-    assert record['status'] == 'done' and (folder / 'answer.md').read_text() == 'codex says yes\n'
-    assert argv[argv.index('--sandbox') + 1] == 'workspace-write' and 'sandbox_workspace_write.network_access=true' in argv
-    assert record['usage'] == {'input_tokens': 3} and record['calls'] == []
+    for engine in ('apptainer', 'docker'):
+        monkeypatch.setattr(ask, 'engine_name', lambda: engine)
+        record = ask.ask('Q?', out=lambda line: None)
+        folder = home.parent / 'hic' / 'sessions' / record['id']
+        argv = json.loads((folder / 'argv.json').read_text())
+        assert record['status'] == 'done' and (folder / 'answer.md').read_text() == 'codex says yes\n'
+        assert argv[argv.index('--sandbox') + 1] == 'danger-full-access' and 'approval_policy="never"' in argv
+        assert record['usage'] == {'input_tokens': 3} and record['calls'] == [] and record['own_code'] == 'host'
 
 
 def test_ask_picks_the_first_logged_in_agent_and_says_how_to_log_in(home):
@@ -425,12 +429,18 @@ def test_loose_files_become_one_dataset(home, tmp_path, monkeypatch):
     (maps / 'wt.mcool').write_bytes(b'')
     names, files, side = ask.resolve_data([str(a), f'KO={b}', str(sheet), str(tables), str(maps)], 'S1',
                                           out=lambda line: None)
-    assert names == ['ask-S1'] and seen == [('ask-S1', [str(a), str(b), str(maps)], None, {str(b): 'KO'})]
+    # named after their folder (not the session), the folder's maps in place of the folder
+    assert names == [tmp_path.name] and seen == [(tmp_path.name, [str(a), str(b), str(maps / 'wt.mcool')], None,
+                                                  {str(b): 'KO'})]
     assert side == [str(sheet), str(tables)]               # not contact maps: handed to the agent, not registered
     prompt = ask.prompt_text('Q?', names, files, tmp_path, tmp_path, '', side)
-    assert f'not contact maps (read them; they are read-only): {sheet}, {tables}.' in prompt
+    assert f'not contact maps: {sheet}, {tables}.' in prompt
     with pytest.raises(SystemExit, match='not a registered dataset'):
         ask.resolve_data(['nothing_here'], 'S2', out=lambda line: None)
+    # the same maps registered already: that dataset, not read again
+    seen.clear()
+    monkeypatch.setattr(register, 'registered_as', lambda paths: 'rpe')
+    assert ask.resolve_data([str(a), str(b)], 'S3', out=lambda line: None)[0] == ['rpe'] and seen == []
 
 
 # ---- the command line ----------------------------------------------------------------------------------------------
@@ -465,6 +475,10 @@ def test_list_takes_a_word_from_titles_and_names(monkeypatch):
     for word in ('TAD', 'boundary', 'boundaries'):
         assert [g[0] for g in catalog.list_groups(word)] == ['domains_and_boundaries']
     assert [e[0] for g in catalog.list_groups('insulation') for e in g[2]] == ['insulation_change']
+    for part in ('boundar', 'BOUNDAR', 'tads'):                     # a part of a word, case aside
+        assert [g[0] for g in catalog.list_groups(part)] == ['domains_and_boundaries']
+    assert [e[0] for g in catalog.list_groups('insul') for e in g[2]] == ['insulation_change']
+    assert [e[0] for g in catalog.list_groups('loop str') for e in g[2]] == ['loop_strength']
     with pytest.raises(KeyError):
         catalog.list_groups('xyz')
 

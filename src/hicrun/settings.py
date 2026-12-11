@@ -53,7 +53,7 @@ RUNTIME = (
     Runtime('gpu', 'text', '', 'CUDA device (index or UUID) for measures whose cost asks for one; empty = none.',
             'HICRUN_GPU'),
     Runtime('prefer_light_images', 'bool', False, 'Run a job in a lighter image registered as giving the same outputs '
-            '(images.yaml same_results_as); off = the images the measures name, the evaluated configuration.',
+            '(images.yaml same_results_as); off = the images the measures name.',
             'HICRUN_PREFER_LIGHT_IMAGES'),
     Runtime('heavy_store', 'path', '', 'Read-only folder of finished heavy jobs shared across work folders.',
             'HICRUN_HEAVY_STORE'),
@@ -61,12 +61,15 @@ RUNTIME = (
     Runtime('agent', 'choice', '', 'The coding agent hic ask starts; empty = the first one logged in (Claude Code, '
             'then Codex).', choices=('', 'claude', 'codex')),
     Runtime('ui_port', 'int', 8765, 'Local port of hic ui (127.0.0.1 only).', 'HICRUN_UI_PORT'),
-    Runtime('serve_max_jobs', 'int', 2, 'Questions hic serve runs at the same time; the others wait in the queue.',
-            'HICRUN_SERVE_MAX_JOBS'),
+    Runtime('serve_max_jobs', 'int', 0, 'Questions hic serve runs at the same time; the others wait in the queue. 0 = '
+            'no limit: every question starts when it is submitted.', 'HICRUN_SERVE_MAX_JOBS'),
+    Runtime('serve_resume_on_wait', 'bool', False, 'Trial. A question hic serve runs: when its agent runs hic wait on a '
+            'call that still runs after a minute, the agent ends its turn, and hic serve resumes its conversation with '
+            'the call\'s result when the call ends. Off = the agent waits in hic wait.', 'HICRUN_SERVE_RESUME_ON_WAIT'),
     Runtime('serve_asset_refs', 'text', '', 'Refs of the assets repository hic serve offers on its Submit page besides the '
             'version it runs with (comma separated, e.g. main,bench).'),
     Runtime('serve_public_url', 'text', '', 'The address people use to reach hic serve, put in the links its MCP tools '
-            'return (empty: http://127.0.0.1:<port>, through an ssh -L forward).'),
+            'return (empty: the address the request came to, as an ssh -L forward on any local port gives it).'),
     Runtime('history_lines', 'int', 20, 'Sessions and calls hic history prints by default (0 = all).'),
     Runtime('wait_max', 'duration', '9m', 'How long hic wait waits by default before it returns (the call goes on); '
             "under the 10-minute ceiling of an agent's shell call.", 'HICRUN_WAIT_MAX'),

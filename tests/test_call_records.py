@@ -170,6 +170,11 @@ def test_methods_come_from_the_ledger_of_the_run(tmp_path, monkeypatch):
     assert '500000' in text and '1000000' in text and '_x' not in text     # each value a job ran with; no private one
     assert 'sha256:' + 'd' * 64 in text and 'docker.io/x@sha256:d' in text
     assert text.count('Crane E. et al. 2015') == 1 and '10.1234/abc.5' in text      # each source once
+    # a paragraph a paper takes first: the run's date from its records, the settings it gave; the question not a heading
+    head, paragraph, drafted = text.split('\n\n')[:3]
+    assert head == '# Methods' and paragraph.startswith('Hi-C contact maps of dataset gone')
+    assert 'Settings given in the run: q reference=UT, condition=IAA; m window=500000|1000000;' in paragraph
+    assert drafted.startswith('Drafted from the records of call 1') and '2026-12-08' in drafted
 
 
 def test_methods_leave_out_failed_jobs_and_the_parameters_a_given_input_was_not_made_with(tmp_path, monkeypatch):

@@ -1,6 +1,12 @@
 """hicrun.figures: which jobs a figure draws together. A query computes one measure several ways (its steps, each a
-call with a label): each way is a figure of its own and names itself; a map is drawn once in a figure."""
+call with a label): each way is a figure of its own and names itself; a map is drawn once in a figure. A call draws
+its figures when it ends, and the session's report takes them."""
+from pathlib import Path
+
+import pytest
+
 from hicrun import figures
+from test_settings_mcp import lab_config  # noqa: F401  (the config of a lab)
 
 
 def _job(label, reading=None, params=None):
@@ -39,3 +45,122 @@ def test_a_failed_job_beside_a_finished_one_of_the_same_map_does_not_cost_the_fi
     monkeypatch.setattr(figures, 'jobs_of', lambda history, calls, work: {'loop_strength': jobs})
     [(drawn, together, _)] = figures.plan(None, [], None, tmp_path)
     assert [(j.label, j.call) for j in together] == [('A', 8), ('B', 9)]
+
+
+def _counts_figure(tmp_path, monkeypatch, tracks=''):
+    """An asset set of one figure, `counts`, drawn from the faked measure `calls` (its summary.tsv)."""
+    from hicrun import config
+    assets = tmp_path / 'assets'
+    (assets / 'figures').mkdir(parents=True)
+    (assets / 'figures' / 'counts.yaml').write_text(
+        'name: counts\ntitle: Counts per map\nmeasure: calls\nreads: [summary.tsv]\nlook_for: x\nparameters: {}\n' + tracks)
+    (assets / 'figures' / 'counts.py').write_text(
+        'def draw(jobs, params, plt, read):\n'
+        '    fig, axis = plt.subplots()\n'
+        '    axis.set_title(",".join(j.label for j in jobs))\n'
+        '    return fig, 0\n')
+    monkeypatch.setattr(config, 'assets', lambda: assets)
+    return assets
+
+
+def test_a_call_draws_its_figure_when_it_ends_and_its_page_names_the_file(tmp_path, monkeypatch, lab_config, capsys):
+    # a plain `hic measure` in a shell (no hic serve, no hic ask, no session): the figure is drawn into the call's
+    # folder and the page printed and written ends with it
+    pytest.importorskip('matplotlib')
+    from hicrun import api
+    from test_given_sets import _two_maps
+    monkeypatch.delenv('HICRUN_SESSION_ID', raising=False)
+    ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
+    _counts_figure(tmp_path, monkeypatch)
+    out = api.measure('calls', ds, samples=['a', 'b'])
+    assert out.text.endswith('## Figures\n- figures/counts.png: Counts per map\n')
+    assert (out.folder / 'RESULT.md').read_text() == out.text and out.text.rstrip() in capsys.readouterr().out
+    assert (out.folder / 'figures' / 'counts.png').stat().st_size > 1000
+    [entry] = figures.read_entries(out.folder / 'figures')
+    assert entry['samples'] == ['a', 'b'] and entry['calls'] == [out.entry] and len(entry['jobs']) == 2
+
+
+def test_a_figure_that_fails_is_named_on_the_page_and_the_call_stands(tmp_path, monkeypatch, lab_config):
+    pytest.importorskip('matplotlib')
+    from hicrun import api
+    from test_given_sets import _two_maps
+    ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
+    assets = _counts_figure(tmp_path, monkeypatch)
+    (assets / 'figures' / 'counts.py').write_text('def draw(jobs, params, plt, read):\n    raise ValueError("no x")\n')
+    out = api.measure('calls', ds, samples=['a', 'b'])
+    assert '- counts not drawn: ValueError: no x' in out.text and out.status
+
+
+def test_the_report_takes_the_figure_a_call_drew_and_draws_only_the_rest(tmp_path, monkeypatch):
+    import json
+    call = tmp_path / 'call'
+    (call / 'figures').mkdir(parents=True)
+    (call / 'figures' / 'map.png').write_bytes(b'png')
+    (call / 'figures' / 'figures.json').write_text(json.dumps([{'name': 'map', 'title': 'Map', 'file': 'map.png',
+                                                                'jobs': ['/j/1']}]))
+    planned = [({'name': 'map', 'title': 'Map'}, [figures.Job('a', '/j/1')], None),
+               ({'name': 'loops', 'title': 'Loops'}, [figures.Job('a', '/j/2')], None)]
+    monkeypatch.setattr(figures, 'plan', lambda *a: planned)
+    monkeypatch.setattr(figures, 'layout', lambda assets=None: {'figures': {'max': 6}})
+    drawn = []
+    monkeypatch.setattr(figures, 'render', lambda figure, jobs, path, tracks=None: drawn.append(figure['name']) or
+                        {'name': figure['name'], 'file': path.name})
+    entries = figures.render_session(None, [{'path': call / 'RESULT.md'}], None, tmp_path / 'report')
+    assert drawn == ['loops'] and (tmp_path / 'report' / '01-map.png').read_bytes() == b'png'
+    assert entries[0]['source'] == str(call / 'figures' / 'map.png') and entries[0]['file'] == '01-map.png'
+
+
+def test_calls_of_one_setup_at_other_regions_are_one_figure_when_the_figure_draws_across_regions():
+    jobs = [figures.Job('group', '/a', {'region': 'chr1:1-2', 'resolution': 1}),
+            figures.Job('group', '/b', {'region': 'chr2:1-2', 'resolution': 1}),
+            figures.Job('group', '/c', {'region': 'chr2:1-2', 'resolution': 1})]
+    assert [len(g) for g in figures._groups(jobs, ['region'])] == [2, 1]      # the same region again: another figure
+    assert [len(g) for g in figures._groups(jobs)] == [1, 1, 1]              # without across: one region a figure
+
+
+
+def test_without_matplotlib_a_figure_is_drawn_in_the_analysis_image(tmp_path, monkeypatch):
+    # the install's Python holds PyYAML only: the figure runs as a recipe does, figure_draw.py in the image's Python
+    # with the figure's code and the job's tables bound read-only and the PNG's folder read-write
+    import json
+    from hicrun import engine, figure_draw, run
+    out = tmp_path / 'job' / 'out'
+    out.mkdir(parents=True)
+    script = tmp_path / 'assets' / 'figures' / 'f.py'
+    script.parent.mkdir(parents=True)
+    script.write_text('')
+    monkeypatch.setattr(figure_draw, 'available', lambda: False)
+    monkeypatch.setattr(run, 'image_of', lambda name: ('/images/a.sif', {'python': '/opt/py'}))
+    seen = {}
+
+    def argv(image, command, read=(), write=(), env=None, workdir=None):
+        seen.update(image=image, command=command, read=read, write=write)
+        return ['true']
+    monkeypatch.setattr(engine, 'run_argv', argv)
+
+    def ran(argv, **kw):
+        spec = json.loads(seen['command'][2].read_text())
+        Path(spec['result']).write_text(json.dumps({'left_out': 2}))
+        return type('Done', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+    monkeypatch.setattr('subprocess.run', ran)
+    figure = {'name': 'f', 'title': 'F', 'look_for': 'x', '_script': script, 'parameters': {}}
+    entry = figures.render(figure, [figures.Job('a', out)], tmp_path / 'png' / 'f.png')
+    assert entry['left_out'] == 2 and seen['image'] == '/images/a.sif'
+    assert seen['command'][:2] == ['/opt/py', Path(figure_draw.__file__)]
+    assert str(out) in seen['read'] and str(script.parent) in seen['read'] and seen['write'] == [tmp_path / 'png']
+    assert not list((tmp_path / 'png').glob('.figure-*'))           # its spec and scratch are gone after
+
+
+def test_a_job_two_calls_share_is_drawn_once(tmp_path, monkeypatch):
+    # a query run twice reuses its jobs: the second call's ledger rows name the same folders, and the report drew the
+    # same strip twice (12-11 trial); one map is one panel once
+    out = tmp_path / 'j1' / 'out'
+    out.mkdir(parents=True)
+    (out / 'saddle.tsv').write_text('x\n')
+    jobs = [figures.Job('A', out, {'r': 1}, call=61, reading='pooled'), figures.Job('A', out, {'r': 1}, call=75,
+                                                                                  reading='pooled')]
+    figure = {'name': 'compartment_saddle', 'measure': 'compartment_strength', 'reads': ['saddle.tsv']}
+    monkeypatch.setattr(figures, 'catalog', lambda assets=None: {'compartment_saddle': figure})
+    monkeypatch.setattr(figures, 'jobs_of', lambda history, calls, work: {'compartment_strength': jobs})
+    [(_, together, _)] = figures.plan(None, [], None, tmp_path)
+    assert [j.call for j in together] == [61]

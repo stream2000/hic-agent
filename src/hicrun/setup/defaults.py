@@ -10,7 +10,7 @@ HICRUN_CONFIG is not set (config.config_file). Every folder is under ~/.hicagent
               folder whatever the current one
   prefer_light_images  true            jobs run in a lighter image registered as giving the same outputs
                                        (custardpy-slim-3.6.1, 1.4 GB, for custardpy-3.6.1, 27.6 GB); false runs the
-                                       images the measures name, the configuration the evaluations ran
+                                       images the measures name
 
 An existing file is kept as it is (a rerun of the installer is an upgrade, not a reset); `--force` writes it again.
 Keys given with --set (images=/data/sif) win over the defaults."""
@@ -28,8 +28,8 @@ HEAD = ('# HiCAgent settings, written by `hic setup config` (the installer runs 
 
 
 LIGHT = ('# true: a job runs in a lighter image registered as giving the same outputs as the one its measure names\n'
-         '# (custardpy-slim-3.6.1, 1.4 GB, for custardpy-3.6.1, 27.6 GB). false: the images the measures name, the\n'
-         '# configuration the evaluations ran (hic doctor shows which).')
+         '# (custardpy-slim-3.6.1, 1.4 GB, for custardpy-3.6.1, 27.6 GB). false: the images the measures name\n'
+         '# (hic doctor shows which).')
 
 
 def default_values(root=None):

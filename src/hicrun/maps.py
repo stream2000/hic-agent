@@ -466,6 +466,31 @@ def depth_status(depth, resolution, names):
     return _finer(depth, resolution, names), ratio
 
 
+def ratio_text(ratio):
+    """'depth ratio 1.4, cis contacts 1e8 A to 1.4e8 B' of a depth_status ratio, or ''."""
+    return f'depth ratio {rs.g(ratio["value"])}, cis contacts {ratio["low"]} to {ratio["high"]}' if ratio else ''
+
+
+def given_calls_problem(name, key, lists, ratio, again=None, both=False):
+    """The depth problem of calls given as they are, one list a sample ({sample: file}: a registered caller's lists,
+    each called on that sample's own map), when those maps differ in depth (depth_status `ratio`): what the library
+    says of its own calls (methods/depth_dependent_readings), here of calls it did not make. `again`: the library call
+    that makes the same kind of calls at equal depth (register.feature_kind), None where there is none; `both`: the
+    measure reads such calls at both depths when given that call's result."""
+    if again:
+        action = (f'{again} on these samples calls them at equal depth (maps drawn to the lowest cis contacts, its count '
+                  'read there, full depth beside)' + (f'; given as {key}=, {name} reads its calls at both depths'
+                                                       if both else '') + '; or report these counts with the depth ratio')
+    else:
+        action = ('no library call makes these calls at equal depth: map_draw the maps to the lowest cis contacts and '
+                  'call them again with the same tool, or report these counts with the depth ratio')
+    return rs.problem(
+        'depth', name, f'The {key}= lists, read as given, were called on maps that differ in depth '
+        f'({ratio_text(ratio)}).', 'the number of calls grows with the depth of the map they were called on, so part of '
+        'a difference between these lists can come from depth', action,
+        n=len(lists), of=len(lists), unit='lists', items=lists, measure=name)
+
+
 def depths_differ(depth, names=None):
     """True when the compared maps (map_depth rows) hold different cis contacts."""
     names = names or list(depth)

@@ -3,8 +3,9 @@
 tier.sh runs this before any test: a syntax error written while resolving a merge (find_short.py once did not parse
 in the middle of a merged batch) stops the run at once with the file and line, instead of surfacing as an import
 error deep in some test. It only compiles in memory (no __pycache__ is written, so a frozen snapshot stays as it
-is) and takes a few seconds. Run it with the hicagent environment's Python (3.12): an older system Python would
-reject newer syntax that is valid here.
+is) and takes a few seconds. Run it with the hicagent environment's Python (3.12) on the whole checkout; tier.sh runs
+it again on src/ and assets/ with the Python bin/hic runs (/usr/bin/python3 unless HICRUN_PYTHON), which may be
+older: the runtime has to parse there too.
 
     python scripts/test/syntax_check.py <directory>     exit 0 when every file parses, 1 otherwise
 """

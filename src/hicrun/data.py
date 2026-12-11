@@ -365,6 +365,12 @@ class Dataset:
                 found[name] = str(self.path.parent.absolute() / path)
         return found
 
+    def pipeline_outputs(self, sample):
+        """{folder name: path} of the pipeline's own analyses registered beside a sample's map (pipeline_outputs:
+        CustardPy's Eigen/, InsulationScore/, TAD/): the lab's results, read as files; no measure reads them."""
+        found = sample.record.get('pipeline_outputs') or {}
+        return {k: str(v) for k, v in found.items() if v} if isinstance(found, dict) else {}
+
     def features(self, sample):
         """{role: file record} of a sample's registered feature files (files.features: a loop list, peaks ...): results of
         another run, given to the measures that read such a file."""

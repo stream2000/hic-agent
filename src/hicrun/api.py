@@ -664,6 +664,33 @@ def _redone(value):
             and value.record.get('equal_depth_branch') != 'as_given')
 
 
+def _given_lists(record, inputs_given, ds):
+    """{input: (samples, the library call that makes the same calls at equal depth or None, whether this measure reads
+    that call's result at both depths)} of the inputs given as files named after registered samples ({sample: file}:
+    a caller's lists, each made on that sample's own map, read as they are), when the measure's readings follow depth
+    (it names the depth note): the lists whose maps' depth the call reads and sets beside each other."""
+    if ds is None or rs.DEPTH_NOTE not in (record.get('methods') or []):
+        return {}
+    from hicrun.register import feature_kind
+    samples = {s.name: s for s in ds.samples()}
+    both = bool((record.get('depth_sensitive') or {}).get('draws'))
+    out = {}
+    for key, value in inputs_given.items():
+        if not isinstance(value, dict) or isinstance(value, MeasureResult):
+            continue
+        names = [k for k, v in value.items() if k in samples and isinstance(v, (str, Path))]
+        if len(names) < 2:
+            continue
+        # a registered list says which caller made it (its role); another list, what makes this input when not given
+        roles = {next((r for r, rec in ds.features(samples[n]).items()
+                       if os.path.realpath(rec['path']) == os.path.realpath(str(value[n]))), None) for n in names}
+        agains = {feature_kind(r)[1] for r in roles if r is not None}
+        again = agains.pop() if None not in roles and len(agains) == 1 else \
+            ((record.get('made_by') or {}).get(key) or {}).get('measure')
+        out[key] = (names, again, both and again is not None)
+    return out
+
+
 def _again(name, ds, call, **kw):
     """`name` run on the samples, cores and units of `call` (a result's call record) at full depth, keywords over the
     call's label: an input made again (_redo_inputs, _remade, _beside_at) or made (_made)."""
@@ -908,6 +935,8 @@ def _logged(kind, name, label, run, plan_call, logged_name=None):
             more = {'forks': out.forks, 'readings': out.records if isinstance(out, MeasureResult) else out.readings}
             out.entry = runlog.write(kind, logged_name(out) if logged_name else name, out.status, out.result_path,
                                      label=label, problems=out.gates, choices=out.choices, **more)
+            from hicrun import figures
+            figures.add_to_call(out, out.entry)         # the library's figures of the call, named on its page
             runlog.show(out.text)
         return out
 
@@ -1248,6 +1277,21 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
             for k, v in value.depth.items():
                 depth.setdefault(k, v)
             read_resolution = read_resolution or value.params.get('resolution')
+    # calls given as they are, one list a registered sample, to a measure that reads no map: each list was called on
+    # its own sample's map, so the depth of those maps is read (map_depth, as hic samples --depth) for the depth problem
+    given = _given_lists(record, inputs_given, ds) if _draw is None and not reads_maps else {}
+    named = list(dict.fromkeys(n for names, _, _ in given.values() for n in names))
+    if len(named) >= 2 and not all(n in depth for n in named):
+        try:
+            got = measure('map_depth', ds, samples=named)
+        except MeasureError as exc:
+            notes.append(f'the depth of the maps the given lists were called on was not read (map_depth: '
+                         f'{str(exc).splitlines()[0]})')
+        else:
+            for n, job in got.jobs.items():
+                row = maps.depth_rows(job)
+                if row is not None:
+                    depth.setdefault(n, row)
     # the result folder is named by everything that changes the numbers: inputs, parameters and references
     key = hashlib.sha256(json.dumps([j['inputs'] for j in jobs] + [params, {k: str(v) for k, v in references.items()},
                                                                    units, depth_draws] + ([nuclear] if nuclear else [])
@@ -1288,6 +1332,9 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
             result.equal_gaps = maps.equal_gaps(rows, cols, unpaired)
             card['equal'] = maps.drawn_line(spec, draws, compared, targets, cols, result.equal_depth,
                                             result.equal_gaps)
+        elif given and fixed:
+            card['equal'] = ('Equal depth: not drawn: the given lists were called elsewhere, each on its own map at '
+                             'that map\'s depth, and are read as they are.')
         elif spec and fixed:
             card['equal'] = ('Equal depth: not drawn: the given set was made once, so it is read at the depth the '
                              'given set was called at.')
@@ -1308,7 +1355,7 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
                                       **({'heavy_store': r.extra.get('heavy_store', '')} if stored else {}),
                                       **{f'table:{k}': v for k, v in r.tables.items()}} for r in results])
     _findings(result, rows, problems, run_choices, why, inputs_given, unit_samples or sample_objs,
-              read_resolution, order, spec, draws, units, drawn=_draw is not None, fixed=fixed)
+              read_resolution, order, spec, draws, units, drawn=_draw is not None, fixed=fixed, given=given)
     _write_card(result, rows)
     result.text = _measure_text(result, rows, read_resolution, label)
     _atomic_text(result.result_path, result.text)
@@ -1327,7 +1374,7 @@ measure.__doc__ = _measure.__doc__ + '''
 
 
 def _findings(result, rows, problems, run_choices, why, inputs_given, unit_samples, resolution, order, spec,
-              draws, units, drawn=False, fixed=False):
+              draws, units, drawn=False, fixed=False, given=None):
     """Sets result.problems, result.choices and result.readings: what this call found, kept as structure where it is
     found (hicrun.result). Nothing here enters a job, a job key or the result folder's name. An equal-depth branch
     (`drawn`) reads maps already drawn to equal depth: it reports no depth problem of its own."""
@@ -1352,7 +1399,12 @@ def _findings(result, rows, problems, run_choices, why, inputs_given, unit_sampl
         problems.append(maps.resolution_problem(result.depth, finer, resolution,
                                             result.dataset.name if result.dataset else '<dataset>', equal=equal,
                                             pooled=pooled))
-    ratio_text = (f'depth ratio {rs.g(ratio["value"])}, cis contacts {ratio["low"]} to {ratio["high"]}' if ratio else '')
+    ratio_text = maps.ratio_text(ratio)
+    # lists given as they are, each called on its own sample's map (_given_lists): the ratio of those maps
+    given_ratios = {k: (v, maps.depth_status(result.depth, None, v[0])[1]) for k, v in (given or {}).items()}
+    for key, ((lists, again, both), r) in given_ratios.items():
+        if r and not drawn:
+            problems.append(maps.given_calls_problem(name, key, lists, r, again, both))
     if drawn:
         pass
     elif result.equal_depth:
@@ -1360,10 +1412,12 @@ def _findings(result, rows, problems, run_choices, why, inputs_given, unit_sampl
                             'text': f'equal depth: redone on maps drawn to the lowest cis contacts ({ratio_text}; '
                                     f'depth_draws={draws}); columns <name>_equal_depth in values.tsv'})
     elif ratio and spec and fixed:
-        # a fixed set (a given table, or a set made once): nothing to redo on drawn maps; said, not a problem
-        run_choices.append({'param': 'depth_draws', 'value': 0, 'how': 'hicrun', 'default': None,
-                            'text': f'equal depth: not redone, read at the depth the given set was called at '
-                                    f'({ratio_text}): the set was made once and nothing in this call reads a map'})
+        # a fixed set (a given table, or a set made once): nothing to redo on drawn maps; said, not a problem, unless
+        # it is lists called each on its own map, whose problem is above
+        if not any(r for _, r in given_ratios.values()):
+            run_choices.append({'param': 'depth_draws', 'value': 0, 'how': 'hicrun', 'default': None,
+                                'text': f'equal depth: not redone, read at the depth the given set was called at '
+                                        f'({ratio_text}): the set was made once and nothing in this call reads a map'})
     elif ratio and spec and not draws and spec.get('why_off') \
             and not spec.get('draws'):
         # the measure says why depth leaves its expected value alone: the library decided, a choice and not a problem
@@ -1790,6 +1844,7 @@ class CompareResult:
     readings: list = field(default_factory=list)     # the Result as records (hicrun.page)
     forks: list = field(default_factory=list)        # the open forks among them (_compare_records)
     text: str = ''                                   # the call's result file (RESULT.md)
+    measured: object = None                          # the MeasureResult it compared (its figures are the call's)
 
     @property
     def path(self):
@@ -2159,9 +2214,12 @@ EFFECT_KINDS = ('difference', 'log2_ratio')     # compare.py's effect: the condi
 
 def compare(values, ds, value=None, reference=None, conditions=None, strata='auto', effect_kind='difference',
             samples=None, label=None, units='registry', within=None, level=None, pair_by=None, weight=None, where=None):
-    return _logged('compare', value or 'value', label,
-                   lambda: _compare(values, ds, value, reference, conditions, strata, effect_kind, samples, label,
-                                    units, within, level, pair_by=pair_by, weight=weight, where=where),
+    def run_():
+        out = _compare(values, ds, value, reference, conditions, strata, effect_kind, samples, label, units, within,
+                       level, pair_by=pair_by, weight=weight, where=where)
+        out.measured = values if isinstance(values, MeasureResult) else None
+        return out
+    return _logged('compare', value or 'value', label, run_,
                    lambda stop: {'values': str(getattr(values, 'name', None) or values)[:300],
                                  'dataset': getattr(ds, 'name', ds), 'value': value, 'reference': reference,
                                  'conditions': conditions, 'strata': strata, 'effect_kind': effect_kind, 'units': units,
@@ -2615,6 +2673,8 @@ def _compare_findings(out, values, ds, column, args, strata, field_name, default
             f'compare inside a {field} that holds both conditions{mates}, or say that the difference is the condition '
             f'and the {field} together', n=len(separated), of=len(design.get('conditions') or []) or None,
             unit='contrasts', items=list(separated), measure='compare'))
+    if not (isinstance(values, MeasureResult) and values.name == 'library_batches'):
+        problems += study_design.library_problems(design, compared)
     if design.get('not_in_registry'):
         problems.append(rs.problem(
             'left out', 'values', f'{len(design["not_in_registry"])} rows name samples the registry does not have: '

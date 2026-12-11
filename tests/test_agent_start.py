@@ -1,7 +1,6 @@
-"""An agent's run starts here or says what the person does (hicrun.setup.start): the program a launcher script runs is
-what the sandbox binds (npm's Codex), "logged in" is what the agent says, a profile that cannot start is refused at
+"""An agent's run starts here or says what the person does (hicrun.setup.start): "logged in" is what the agent says, a profile that cannot start is refused at
 submit with the reason and the fix, a run that ends at its start needs action, and the models offered come from the
-agent and its configuration. The tests fake the agents; they start no sandbox."""
+agent and its configuration. The tests fake the agents."""
 import http.server
 import json
 import shutil
@@ -11,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from hicrun import config, sandbox
+from hicrun import config
 from hicrun.serve import jobs, mcp_http, profiles
 from hicrun.setup import agents, start
 
@@ -23,29 +22,6 @@ def _script(path, text):
     path.write_text(text)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
     return path
-
-
-def test_a_launcher_script_is_followed_to_the_program_it_runs(tmp_path, monkeypatch):
-    # npm's Codex: bin/codex.js execs the native program of its platform package (12-10: exit 127)
-    package = tmp_path / 'lib' / 'node_modules' / '@openai' / 'codex'
-    (package / 'package.json').parent.mkdir(parents=True)
-    (package / 'package.json').write_text('{}')
-    launcher = _script(package / 'bin' / 'codex.js', '#!/usr/bin/env node\n')
-    native = package / 'node_modules' / '@openai' / 'codex-linux' / 'vendor' / 'triple' / 'bin' / 'codex'
-    native.parent.mkdir(parents=True)
-    shutil.copy2(TRUE, native)
-    assert sandbox.launched(launcher, 'codex') == native
-    binds, inside = sandbox.agent_launch('codex', launcher)
-    assert binds == [(native.parent, sandbox.AGENT_DIR, 'ro')] and inside == ['/opt/agent/codex']
-    binds, inside = sandbox.agent_launch('claude', TRUE)                # a program: bound as it is
-    assert binds == [(TRUE, '/opt/agent/claude', 'ro')] and inside == ['/opt/agent/claude']
-    plain = _script(tmp_path / 'stand-in' / 'agent', '')               # not a Node script: bound as it is too
-    assert sandbox.agent_launch('claude', plain)[0] == [(plain, '/opt/agent/claude', 'ro')]
-    shutil.rmtree(native.parent.parent.parent.parent)                   # no program beside it: node runs the script
-    monkeypatch.setattr(sandbox.shutil, 'which', lambda name: str(TRUE) if name == 'node' else None)
-    binds, inside = sandbox.agent_launch('codex', launcher)
-    assert binds == [(TRUE, '/opt/agent/node', 'ro'), (package, str(package), 'ro')]
-    assert inside == ['/opt/agent/node', str(launcher)]
 
 
 def test_logged_in_is_what_the_agent_says(tmp_path, monkeypatch):
@@ -76,7 +52,6 @@ def _queue(work, monkeypatch, logged_in='yes'):
                                                               'login_command': 'x'}])
     from hicrun.setup import ask
     monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
-    monkeypatch.setattr(sandbox, 'available', lambda: True)
 
 
 def test_a_profile_that_cannot_start_is_refused_at_submit_with_the_reason_and_the_fix(tmp_path, monkeypatch):
@@ -92,23 +67,26 @@ def test_a_profile_that_cannot_start_is_refused_at_submit_with_the_reason_and_th
     assert '- Claude Code (claude); unavailable: Claude Code is not logged in' in text
 
 
-def test_the_start_check_starts_the_agent_once_and_names_the_failing_step(tmp_path, monkeypatch):
+def test_the_start_check_names_the_failing_step_and_is_kept_for_a_while(tmp_path, monkeypatch):
     _queue(tmp_path, monkeypatch)
     started = []
-    monkeypatch.setattr(start, '_start_in_sandbox', lambda agent, env: started.append(agent) or 'apptainer: no fuse')
+    said = {'version': ''}
+    monkeypatch.setattr(agents, 'detect', lambda: started.append(1) or [{'name': 'claude', 'logged_in': 'yes',
+                                                                         'login_command': 'x', 'path': '/x/claude',
+                                                                         **said}])
     found = start.check('claude', max_age=300)
-    assert [b.kind for b in found] == ['start'] and 'does not start in the Apptainer sandbox (apptainer: no fuse)' in \
-        found[0].reason
-    assert start.check('claude', max_age=300) == found and started == ['claude']                # kept for a while
-    assert start.check('claude', max_age=0) == found and started == ['claude', 'claude']
+    assert [b.kind for b in found] == ['start'] and 'does not start on this server (/x/claude --version printed ' \
+        'nothing)' in found[0].reason
+    assert start.check('claude', max_age=300) == found and len(started) == 1                  # kept for a while
+    assert start.check('claude', max_age=0) == found and len(started) == 2
     from hicrun.setup import doctor               # hic doctor's Own code: not 'ok' when the agent does not start
     monkeypatch.setattr(doctor, 'engine_info', lambda: {'name': 'apptainer'})
     monkeypatch.setattr(start, '_CACHE', {})
     rows = doctor.check_own_code()
     assert ('warn', 'Own code') == rows[-1][:2] and rows[-1][2].startswith('headless Claude Code: Claude Code does not '
-                                                                            'start in the Apptainer sandbox')
+                                                                            'start on this server')
     assert rows[-1][3].endswith('then run hic doctor again')
-    monkeypatch.setattr(start, '_start_in_sandbox', lambda agent, env: '')
+    said['version'] = '2.1 (Claude Code)'
     assert start.check('claude') == []
 
 

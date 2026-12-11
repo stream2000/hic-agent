@@ -34,7 +34,7 @@ Options:
                        prefer_light_images. light (a new install's default): a small image registered as giving the
                        same outputs stands in where one is registered (custardpy-slim-3.6.1, 1.4 GB, for 71 analyses
                        and the comparison step of custardpy-3.6.1, 27.6 GB), so a first result takes minutes. full:
-                       every analysis runs in the image it names, the configuration the evaluation ran. A rerun
+                       every analysis runs in the image it names. A rerun
                        without it keeps the config as it is; `hic settings set prefer_light_images false --reason ...`
                        switches later
   --no-agents          do not link the HiCAgent skill into your coding agents
@@ -181,6 +181,10 @@ get_code() {   # into $PREFIX/hic-agent
             target=$(git -C "$into" rev-parse -q --verify "$VERSION^{commit}") \
                 || die "--version $VERSION: no branch, tag or commit of that name in $SOURCE"
         fi
+        # eval/ (the lab's evaluation questions and judging sheets) is never checked out: a lab repository has it, a
+        # public one does not, and an install is the same either way
+        run git -C "$into" config core.sparseCheckout true
+        [ "$DRY" = 1 ] || { mkdir -p "$into/.git/info" && printf '/*\n!/eval/\n' > "$into/.git/info/sparse-checkout"; }
         run git -C "$into" checkout -q -f --detach "$target"
         if [ -n "$ASSETS_SOURCE" ]; then
             run git -C "$into" config submodule.assets.url "$ASSETS_SOURCE"

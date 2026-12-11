@@ -24,7 +24,7 @@ from hicrun import config, session_folder
 from hicrun.mcp import FOLDER
 from hicrun.setup import ask as asked
 
-ALLOWED = ('query', 'measure', 'compare', 'register')
+ALLOWED = ('query', 'measure', 'compare', 'register', 'figure')
 LIMIT = 3000
 PAGE_LIMIT = 24000          # a result page is read whole: the length of a definition page (hicrun.describe.PAGES_BUDGET)
 COMMAND = [sys.executable, '-m', 'hicrun']        # what runs `hic` here; a test swaps it
@@ -117,7 +117,7 @@ def start(sid, argv):
     runs.mkdir(exist_ok=True)
     with _LOCK:
         number = len(list(runs.glob('*.log'))) + 1
-        env = {**os.environ, 'HICRUN_WORK': str(config.work().expanduser().resolve()), 'HICRUN_MODE': 'interactive',
+        env = {**os.environ, 'HICRUN_WORK': str(config.work().expanduser().resolve()),
                'HICRUN_SESSION_ID': sid}
         with open(runs / f'{number}.log', 'w') as log:
             proc = subprocess.Popen([*COMMAND, *argv], env=env, cwd=folder, stdin=subprocess.DEVNULL, stdout=log,
@@ -168,7 +168,7 @@ def output(sid, number, wait=0):
     page = page_of(text)
     if page is not None:             # the steps' progress lines are in the log; the agent reads the page
         body = cut(page, PAGE_LIMIT, 'hic_result has the rest of the page')
-    elif proc is not None and proc.returncode == 0:      # a registration: the samples it read, to check
+    elif proc is not None and proc.returncode == 0:      # a registration (the samples it read, to check) or a figure
         body = cut(text, PAGE_LIMIT, 'hic_samples has them all')
     else:                            # a refusal or a failure: the end of the output says why
         body = text if len(text) <= LIMIT else '…' + text[-LIMIT:]
@@ -226,9 +226,10 @@ You are not on the server: the guide below is written for an agent with a shell 
 | `hic datasets`, `hic samples <dataset>` | `hic_datasets`, `hic_samples dataset=<name>` |
 | `hic query`, `measure`, `compare`, `register` ... | `hic_run argv=["query", "<name>", "<dataset>", "key=value", ...]`; a first call takes `question=` (the user's words) and opens a session: give `session=<id>` with the next calls |
 | `hic wait <call>` | `hic_run session=<id> run=<n> wait=50`, again until it ends |
-| `RESULT.md`, `REPORT.md`, a call's tables and figures | `hic_result call=<n>` (`page=card`, `report` or `files`; `file=<name>`, `from_row=`) |
+| `RESULT.md`, `REPORT.md`, a call's tables and figures | `hic_result call=<n>` (`page=card`, `report` or `files`; `file=<name>`, `from_row=`; `file=figures/<figure>.png` the figure its page names) |
+| `hic figure render <name> <call>...` | `hic_run argv=["figure", "render", "<name>", "<n>", ...]`; `hic_job id=<session> figure=N` shows it |
 | `RUNLOG.md`, `PROBLEMS.md`, `hic methods` | `hic_history`, `hic_problems`, `hic_methods` |
-| `hic session answer` | `hic_run session=<id> answer=<your answer>`: recorded beside the calls, with the session's report |
+| `hic session answer` | `hic_run session=<id> answer=<your answer>`: recorded beside the calls, with the session's report; `hic_run argv=["session", "answer", "--help"]` says how to write it |
 | `hic export` | the zip link a finished call gives |
 
 - Register the user's maps with the server's paths (or public URLs, downloaded on the server). Check the conditions and
@@ -239,6 +240,8 @@ You are not on the server: the guide below is written for an agent with a shell 
   whether each runs code of its own there), then `hic_job id=<id> wait=50`.
 - Paths in the replies are relative to the server's work folder. Each finished call gives the link to its result
   page: give it to the user to open in their browser.
+- When a tool fails and its reply does not settle it:
+  https://hicagent.japaneast.cloudapp.azure.com/docs/faq.html#troubleshooting
 
 """
 
@@ -260,11 +263,17 @@ def record_answer(sid, text):
     if not (folder / 'session.json').is_file():
         raise ValueError(f'no session {sid!r}')
     record = json.loads((folder / 'session.json').read_text())
+    work = config.work().expanduser().resolve()
+    from hicrun.setup import session as chat
+    cited_calls, files = chat.missing(text, work, folder, here=work.parent)
+    if cited_calls or files:
+        raise ValueError('nothing recorded; the answer cites ' + '; '.join(filter(None, [
+            f'calls {", ".join(map(str, cited_calls))} that the run log does not have' if cited_calls else '',
+            'files that are not there: ' + ', '.join(files) if files else ''])) + '. Correct them and record it again.')
     turn = record['turns'][-1]
     (folder / turn['answer']).write_text(text + '\n')
     (folder / 'answer.md').write_text(text + '\n')
     turn['answered'] = asked.now()
-    work = config.work().expanduser().resolve()
     record.update(status='done', ended=asked.now(), calls=asked.session_folders(work, sid))
     asked.write_session(folder, record)
     record = session_folder.finish(work, sid, report=True)
@@ -285,6 +294,9 @@ def run(args):
     argv = [str(a) for a in args.get('argv') or []]
     if argv == ['guide']:
         return guide()
+    if argv == ['session', 'answer', '--help']:
+        from hicrun.setup.session import WRITING
+        return WRITING
     if not argv or argv[0] not in ALLOWED:           # refused before a session is opened for it
         raise ValueError(f'hic_run runs {", ".join(ALLOWED)} (argv starts with one of them), or argv=["guide"]; '
                          'the other tools read')

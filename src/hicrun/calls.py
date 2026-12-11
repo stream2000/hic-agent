@@ -323,7 +323,37 @@ def items(work=None):
     return sorted(out, key=lambda x: x[0] or floor)
 
 
-def history_text(n=20, work=None):
+def scope(session=None, everything=False):
+    """The session `hic history` and `hic problems` show: the one given; else, unless everything is asked for, the
+    caller's own (HICRUN_SESSION_ID in a run of hic ask or hic serve, else the open question of a chat); else None,
+    which is every session and call of the work folder."""
+    if everything:
+        return None
+    return session or runlog.session_id()
+
+
+def session_history_text(session_id, work=None):
+    """One session's line, then one line per call of it (the numbers hic_result takes) and its calls running now."""
+    from hicrun.ui.history import History
+    h = History(Path(work or config.work()))
+    found = next((s for s in h.sessions if s['id'] == session_id), None)
+    if not found:
+        return (f'No session {session_id} in {Path(work or config.work())}: hic history --all (hic_history all=true) '
+                'lists every session.')
+    head = [line for _, line in items(work) if f'  session {session_id} (' in line]
+    lines = []
+    for c in found['items']:
+        data = (c.get('record') or {}).get('dataset')
+        lines.append(f'  call {c["number"]}: {c["kind"]} {c["name"]}' + (f' {data}' if data else '')
+                     + f': {c["status"]} — {c.get("result")}')
+    now = [f'running now: [{r.get("id")}] {_who(r)}, {_span(_elapsed(r))} (hic wait {r.get("id")})'
+           for r in records(work) if state(r) == 'running' and r.get('session_id') == session_id]
+    return '\n'.join(head + lines + now + ['Every session of this work folder: hic history --all'])
+
+
+def history_text(n=20, work=None, session=None):
+    if session:
+        return session_history_text(session, work)
     found = items(work)
     running = [r for r in records(work) if state(r) == 'running']
     now = [f'running now: [{r.get("id")}] {_who(r)}, {_span(_elapsed(r))} (hic wait {r.get("id")})' for r in running]
@@ -368,6 +398,53 @@ def ledger_rows(kind=None, work=None):
     return rows
 
 
+# ---- the trial of serve_resume_on_wait: a headless agent under hic serve hands its wait over to the server
+
+HAND_OVER_ENV = 'HICRUN_HAND_OVER_WAIT'      # set by hic ask for a question hic serve runs with the setting on
+HAND_OVER_AFTER = 60                          # hic wait waits this long itself first: a short call costs no resume
+
+
+def waiting_file(session_id, work=None):
+    """<work>/sessions/<id>/log/waiting.json: the calls a session's agent handed over (hic wait writes it, hic ask reads it)."""
+    from hicrun import session_folder
+    return session_folder.log(Path(work or config.work()) / 'sessions' / session_id, 'waiting.json')
+
+
+def hand_over(key=None, every=WAIT_EVERY, work=None, out=None, **kw):
+    """`hic wait` in a question hic serve runs (HAND_OVER_ENV): wait up to HAND_OVER_AFTER as usual; a call still
+    running then is handed over: its id goes to waiting_file() and the agent is told to end its turn, as hic serve
+    resumes it when the calls end. Returns wait()'s code (3 when handed over)."""
+    out = out or (lambda line: print(line, flush=True))
+    code = wait(key, HAND_OVER_AFTER, every, work, out, **kw)
+    if code != 3:
+        return code
+    keys = list(key) if isinstance(key, (list, tuple)) else [] if key is None else [key]
+    found = [r for k in keys or [None] for r in _find(k, work)[0]]
+    ids = sorted({r['id'] for r in found if state(record(r['id'], work) or r) == 'running'})
+    if not ids:
+        return wait(key, HAND_OVER_AFTER, every, work, out, **kw)
+    waiting_file(os.environ[runlog.SESSION_ENV], work).write_text(json.dumps({'calls': ids, 'at': time.time()}) + '\n')
+    said = ' '.join(ids)
+    out(f'hic wait: hic serve takes this wait over. End your turn now: say in one line that you wait on call {said}, and '
+        'run nothing else. hic serve resumes this conversation when the call ends, with its status and the RESULT.md '
+        'to read; then go on from there (do not start the call again).')
+    return 3
+
+
+def woken_text(ids, work=None):
+    """The message that resumes an agent that handed its wait over: each call's end line and its page."""
+    lines = ['hic serve: the call(s) you waited on ended.']
+    for i in ids:
+        rec = record(i, work)
+        if rec is None:
+            lines.append(f'[{i}]: no record of it is left; `hic history` lists the calls')
+            continue
+        lines.append(end_line(rec)[len('hic wait: '):])
+        if state(rec) == 'ended' and rec.get('status') != 'failed' and str(rec.get('result', '')).endswith('.md'):
+            lines.append(f'Read it whole: {rec["result"]}')
+    return '\n'.join(lines + ['Go on with the question from here.'])
+
+
 def main(argv):
     """`hic wait` and `hic history` (cli.py hands them over)."""
     import argparse
@@ -384,6 +461,8 @@ def main(argv):
         p.add_argument('--every', default=every, help=f'a line this often (default {every}: wait_every)')
         args = p.parse_args(rest)
         try:
+            if os.environ.get(HAND_OVER_ENV) and os.environ.get(runlog.SESSION_ENV):
+                return hand_over(args.call or None, seconds(args.every))
             return wait(args.call or None, seconds(args.max), seconds(args.every))
         except ValueError as exc:
             print(f'hic wait: {exc}', file=sys.stderr)
@@ -392,6 +471,8 @@ def main(argv):
     lines = settings.get('history_lines')
     p.add_argument('-n', type=int, default=lines, help=f'the last N (default {lines}: the history_lines setting, hic '
                    'settings; 0: all)')
+    p.add_argument('--session', help='this session only (default: your own session, when you are in one)')
+    p.add_argument('--all', action='store_true', help='every session and call of the work folder')
     args = p.parse_args(rest)
-    print(history_text(args.n))
+    print(history_text(args.n, session=scope(args.session, args.all)))
     return 0

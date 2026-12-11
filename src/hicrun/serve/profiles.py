@@ -19,10 +19,9 @@ The profiles are listed in `profiles.yaml` beside the config file (the folder of
         ANTHROPIC_BASE_URL: http://127.0.0.1:8001
         ANTHROPIC_AUTH_TOKEN: file:~/.hicagent/secrets/qwen
 
-How a Claude Code or Codex profile runs code of its own, `own_code:` (hicrun.setup.ask.decide): `sandbox`, the
-default, in an Apptainer sandbox where Apptainer runs the jobs (the agent the evaluation measures), else off; `off`,
-Claude Code with hic's analysis and reading commands only, Codex in its own workspace sandbox (Docker or Podman);
-`host`, permissions skipped (Codex: full access) with no sandbox, at the operator's risk. agy keeps its own sandbox.
+How a Claude Code or Codex profile runs code of its own, `own_code:` (hicrun.setup.ask.decide): `host`, the default,
+as the account's own agent with permissions skipped (Codex: full access); `off`, Claude Code with hic's analysis and
+reading commands only, Codex in its own workspace sandbox (Docker or Podman). agy keeps its own sandbox.
 
 With no such file, each of Claude Code and Codex that is on PATH and logged in is a profile of its default model. agy is
 a profile only when the file names it (its headless mode is experimental)."""

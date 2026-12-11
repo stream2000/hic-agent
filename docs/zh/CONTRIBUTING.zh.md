@@ -1,10 +1,10 @@
 ---
 title: "为 HiCAgent 做贡献"
 status: current
-source: "CONTRIBUTING.md (git blob 2ce9aac8cdb1)"
+source: "CONTRIBUTING.md (git blob 14f3398dea6d)"
 ---
 
-> 中文镜像，以英文原文 `CONTRIBUTING.md` 为准（git blob 2ce9aac8cdb1，2026-12-04 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `CONTRIBUTING.md` 为准（git blob 14f3398dea6d，2026-12-04 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 为 HiCAgent 做贡献
 
@@ -18,7 +18,7 @@ source: "CONTRIBUTING.md (git blob 2ce9aac8cdb1)"
 | MCP 端点：连接说明、一个工具或指南前面那段说明；`hic serve` 打印什么 | `src/hicrun/serve/mcp_http.py`（说明、`GUIDE`、服务的工具）、`src/hicrun/mcp.py`（只读工具）、`src/hicrun/serve/remote.py`（`links`：跑完的回复最后那几行：页面、zip 和文件夹）、`src/hicrun/serve/__init__.py`（`start_text`、`laptop_text`，以及指向「From your laptop's app」那一节的 `DOCS`）→ `docs/serve.md`（工具表、「Start it」、「From your laptop's app」，`hic_submit` 的选项在「Hand the question over」，「Take the results home」） |
 | `hic ui` 和 `hic serve` 的页面：每页的外框、一页的内容、提交页、Files 视图 | `src/hicrun/ui/shell.py` 及 `console.css`、`console.js`（外框：顶栏、标题和状态、摘要卡、左边本页的列表、标签页）、`src/hicrun/ui/__init__.py`（每页放什么）、`src/hicrun/serve/web.py`（提交页）、`src/hicrun/ui/files.py`（Files 视图）→ `docs/serve.md`（「The pages」）和 `docs/results.md`（「The session page」和它的截图 `docs/images/session-page.png`；「Looking at the files of a session」和 `docs/images/files-view.png`） |
 | session 文件夹的布局或它的 README | `src/hicrun/session_folder.py`（模块说明就是布局）→ `src/hicrun/setup/ask.py` 的 `prompt_text`（把布局告诉 agent 的那两行）→ `docs/serve.md`（「What is recorded」） |
-| `hic ask` 和 `hic serve` 的无头 agent（它的提示词、它自己的代码、它的沙箱） | `src/hicrun/setup/ask.py`（`prompt_text`、`own_code`、`sandbox_command`，以及 `hic ask --help` 打印的模块说明）→ `src/hicrun/sandbox.py`，和评测的启动器共用（`eval/run.py`：确认它的命令没变）→ `docs/serve.md`（「The headless agent's own code」） |
+| `hic ask` 和 `hic serve` 的无头 agent（它的提示词、它自己的代码） | `src/hicrun/setup/ask.py`（`prompt_text`、`decide`、`agent_command`，以及 `hic ask --help` 打印的模块说明）→ `docs/serve.md`（「The headless agent's own code」） |
 | 装完之后的下一步、从哪里用、每条路上 agent 能做什么 | `src/hicrun/setup/doctor.py` 的 `start_lines`（安装器最后一屏和 `hic doctor --next`）→ `docs/install.md`（开头的表，含 agent 能做什么，以及示例输出；quickstart 和 serve.md 指向它）→ `README.md` 的 “Use it” → 项目网站的 `root/index.html` 和 `root/install/index.html`（`docs/install.md` 的短版） |
 | 一项设置 | `src/hicrun/settings.py` 或 `config.py` → `CONFIG.md` |
 | 一个登记字段，或 `hic register` 写什么 | `src/hicrun/register.py` → `data/registry/FIELDS.md` |

@@ -144,23 +144,77 @@ tbody tr:last-child td{border-bottom:0}
 table.sessions .q{font-weight:500}
 table.sessions td:first-child{width:5.5rem}
 
-/* the answer, what it rests on, the figures */
-.answer{max-width:var(--measure)}
-.answer > :first-child,.answer > .prose > :first-child{margin-top:0}
-.answer > .prose > :last-child{margin-bottom:0}
-.answer details.rest{margin:var(--sp-3) 0 0}
-.answer details.rest > summary{font-weight:500;color:var(--accent)}
+/* the answer as a person reads it (ui.reading): per question the conclusion, the figure with what was done and what
+   it depends on beside it, then the records behind it; a marker (a call's number) opens its record in place */
 mark.n{background:var(--mark);color:var(--ink);border-radius:3px;padding:0 3px;font-weight:600}
-table.rests{max-width:1100px}
-table.rests td:first-child{width:9rem}
-table.rests td:last-child{width:8rem}
-.folds{margin-top:var(--sp-3)}
-.folds details{border-top:1px solid var(--line);padding:var(--sp-2) 0 0}
+.short ol{margin:var(--sp-2) 0 0;padding-left:22px}
+.short li{margin:0 0 var(--sp-2);max-width:var(--measure)}
+.short a.go{font-size:var(--fs-second);margin-left:var(--sp-1);white-space:nowrap}
+.qsec h2{margin:0 0 var(--sp-1)}
+.qsec .asked{color:var(--muted);font-size:var(--fs-second);max-width:var(--measure);margin:0 0 var(--sp-3)}
+.qsec .asked b{font-weight:600;color:var(--ink)}
+.qsec .conclusion{font-size:16px;max-width:var(--measure);margin:0 0 var(--sp-4)}
+.qsec .conclusion p{margin:0}
+.qsec h3{font-size:var(--fs-small);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;
+  margin:var(--sp-4) 0 var(--sp-2)}
+.qsec .side > h3:first-child{margin-top:0}
+.qsec p,.qsec ul,.qsec ol{max-width:var(--measure)}
+.reading{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:28px;align-items:start;margin:0 0 var(--sp-3)}
+.reading .side,.side.wide{font-size:14.5px}
+.side.wide{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:0 28px;align-items:start;
+  margin:var(--sp-3) 0}
+.qsec figure{margin:0 0 var(--sp-3)}
+.qsec > figure{max-width:820px}
+.qsec figure img{border-radius:6px}
+.qsec figcaption{font-size:var(--fs-second)}
+p.computed{font-size:var(--fs-small);color:var(--muted);margin:var(--sp-1) 0 var(--sp-3);max-width:none;
+  border-left:2px solid var(--line);padding-left:var(--sp-2)}
+p.computed .lab,.recs .lab{font-size:var(--fs-small);font-weight:600;color:var(--muted);text-transform:uppercase;
+  letter-spacing:.04em;margin-right:var(--sp-2)}
+.agent{color:var(--ink)}
+a.m{display:inline-block;font-size:11.5px;line-height:16px;min-width:18px;padding:0 4px;margin:0 1px;border-radius:8px;
+  background:var(--mark);color:var(--accent);text-align:center;vertical-align:1px;font-variant-numeric:tabular-nums;
+  text-decoration:none}
+a.m:hover{background:#cfe5df}
+.m.gone{font-size:11.5px;padding:0 4px;border-radius:8px;background:#fbe9e7;color:var(--fail)}
+.recs{margin:var(--sp-5) 0 0;padding:var(--sp-3) 0 0;border-top:1px solid var(--line)}
+.rchip{display:inline-block;font-size:var(--fs-small);padding:2px 9px;margin:var(--sp-1) 6px 0 0;border:1px solid var(--line);
+  border-radius:12px;color:var(--ink);background:var(--surface)}
+.rchip:hover{border-color:var(--accent);text-decoration:none}
+.rchip .no{color:var(--muted);margin-right:var(--sp-1);font-variant-numeric:tabular-nums}
+.rchip .ok{color:var(--muted)}
+.recs .shared{font-size:var(--fs-second);color:var(--muted);margin:var(--sp-2) 0 0;max-width:110ch}
+.rec{display:none;margin:var(--sp-3) 0 0;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:6px;
+  padding:var(--sp-3) var(--sp-4);background:#fcfcfa}
+.rec:target{display:block}
+.rec h4{margin:0 0 6px;font-size:var(--fs-body)}
+.rec h4 .what{font-weight:400;color:var(--muted);font-size:var(--fs-second)}
+.rec dl{display:grid;grid-template-columns:150px 1fr;gap:var(--sp-1) 14px;margin:0;font-size:var(--fs-second)}
+.rec dt{color:var(--muted)}
+.rec dd{margin:0;max-width:110ch;overflow-wrap:anywhere}
+.rec .close{float:right;font-size:var(--fs-small)}
+.rec .meaning{color:var(--muted);font-size:var(--fs-small)}
+.tablefold > summary{font-weight:500;color:var(--accent)}
+.qsec .process,.qsec .depends{max-width:110ch}
+.qsec .steps{margin:var(--sp-3) 0}
+.qsec .steps .lab{font-size:var(--fs-small);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;
+  margin:0 0 var(--sp-1)}
+.callsteps{padding-left:22px;font-size:var(--fs-second)}
+.callsteps li{margin:0 0 var(--sp-2)}
+.figfold > summary{font-weight:500;color:var(--accent)}
+.methods details > summary{font-weight:500}
+.rest > details{border-top:1px solid var(--line);padding:var(--sp-2) 0 0}
+.runlines{padding-left:20px;max-width:110ch}
+.runlines li{margin:0 0 var(--sp-1)}
 details{margin:var(--sp-2) 0}
 summary{cursor:pointer;font-weight:600}
 details[open] > summary{margin-bottom:var(--sp-2)}
 .figgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-5);align-items:start}
 .figgrid figure{margin:0;min-width:0}
+.figgrid figure.wide,.figgrid .fighead{grid-column:1/-1}
+.fighead{font-size:var(--fs-second);color:var(--muted)}
+.fighead strong{color:var(--ink);font-weight:600}
+.fighead .look{display:block;color:var(--ink);padding-top:var(--sp-1)}
 .figgrid img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff}
 .figgrid figcaption{font-size:var(--fs-second);color:var(--muted);padding-top:var(--sp-2);overflow-wrap:anywhere}
 .figgrid figcaption strong{color:var(--ink);font-weight:600;display:block}
@@ -179,7 +233,10 @@ figure img{display:block;width:100%;height:auto;border:1px solid var(--line);bac
 figcaption{font-size:var(--fs-small);color:var(--muted);padding-top:var(--sp-2);overflow-wrap:anywhere}
 figure.seen{margin:var(--sp-4) 0 var(--sp-5);max-width:960px}
 img{max-width:100%}
-.prose{max-width:var(--measure)}
+/* prose stops at the measure line by line (p, lists above; headings and quotes here); a table in it (an answer's
+   table) takes the whole column and scrolls inside it when wider */
+.prose > :is(h1,h2,h3,h4,h5,h6,blockquote,dl){max-width:var(--measure)}
+.prose td:first-child{white-space:nowrap}       /* a row's name (a sample, a library) on one line */
 .prose h1,.prose h2,.prose h3,.prose h4{font-size:var(--fs-body);line-height:var(--lh-tight);color:var(--ink);
   margin:var(--sp-5) 0 var(--sp-2);font-weight:650}
 .prose h1,.prose h2{font-size:var(--fs-section)}

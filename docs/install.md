@@ -159,13 +159,25 @@ question pulls two more images, and with the light image the three came to about
 
 /// details | Codex in its sandbox
 
-On the first route the skill lets Claude Code run hic's analysis commands without asking and restricts nothing else.
-If you run Codex yourself in its default sandbox, approve running `hic` outside the sandbox when it asks (an analysis
-starts containers, which the sandbox does not allow); on a machine where that sandbox cannot start at all (no user
-namespaces, as on Ubuntu 24.04), Codex does not ask, so start it with `--sandbox danger-full-access`: the installer's
-last line and `hic doctor` say so there. This is only
-about your own interactive Codex: `hic ask`, `hic serve` and the evaluation run Codex with full access inside an
-Apptainer sandbox.
+On the first route Claude Code and Codex both run hic's analysis commands without asking (`hic list`, `describe`,
+`samples`, `query`, `measure`, `compare`, `register`, `wait` and the other read and run commands) and restrict nothing
+else. For Claude Code the skill says so; for Codex, `hic setup agents` (the installer runs it) writes a rules file of
+Codex's own, `~/.codex/rules/hicagent.rules`, with the same list: Codex runs those commands outside its sandbox,
+because they write the work folder `./hic` in your project folder and start containers, which the sandbox does not
+allow. Your Codex sandbox mode and approval setting are not changed: `hic python`, `hic ask`, `hic clean`,
+`hic setup`, `hic export` and every other command go through them as before. `hic setup agents --remove` removes the
+file.
+
+Codex without a terminal (`codex exec`, in a script) needs one more word in a folder that is not a git repository:
+
+```sh
+codex exec --skip-git-repo-check "Register my maps in /data/project/maps as project and check their quality"
+```
+
+On a machine where Codex's sandbox cannot start at all (no user namespaces, as on Ubuntu 24.04), hic's commands still
+run, but every other command fails (`bwrap: Creating new namespace failed`), reading a result file included: start
+Codex there with `--sandbox danger-full-access` (the installer's last line and `hic doctor` say so on such a machine).
+This is about your own Codex: `hic ask` and `hic serve` run Codex with full access.
 
 ///
 

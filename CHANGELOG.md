@@ -85,6 +85,12 @@ a colleague.
   classes are also pooled without each reference unit in turn (a pair's two maps read on the same classes): that
   number stands beside the fixed-classes reading, and where the two have opposite signs a validity problem says so.
   The depth ratio is given by batch (by pair).
+- **The class transition table.** `compartment_quartile_classes reference=<E1 track>` counts every bin by its
+  quartile class on the reference and on the map (Strong A, Weak A, Weak B, Strong B; and A/B as the median split),
+  as the lab's CompartmentSwitching figure does (`transitions.tsv`, `same_class_share`); it equals that notebook's
+  cross-tab on CustardPy's own class files. `compartment_switching` and `compartment_comparison` run it for every map
+  against the reference's pooled map: the switching section gives the share in the same class per condition (the
+  reference's own maps first) and where each reference class went, and the figure `compartment_transitions` draws it.
 - **Loops and boundaries.** `loop_retention` gives the same share among the other maps of the set's condition in the
   value's sentence, and the boundary retention readings give what two replicates of one condition miss of each other
   the same way; `loop_strength`'s two denominators (centre O/E and scaled contacts) open a fork on a comparison where
@@ -113,6 +119,18 @@ a colleague.
 
 ### For people who use the engine
 
+- **From a trial with CustardPy users.** Codex runs hic's analysis commands without asking and outside its sandbox:
+  `hic setup agents` writes `~/.codex/rules/hicagent.rules` from the same list the Claude Code skill allows (the
+  sandbox mode and approval setting are not changed); an agent whose own sandbox stops `hic` says what access it needs
+  instead of redoing the analysis. `hic serve` runs as many questions at a time as the machine has 16-core shares (at
+  least 2; `serve_max_jobs` still wins), a queued question's reply and page say what it waits behind, and the links
+  in its replies use the address the agent reached it at, so a tunnel on another port needs no `serve_public_url`.
+  `hic register` prints a proposed `--condition … --replicate …` line when sample names read as replicates
+  (`Hap1-A/B/C`, `Control_1/3`), lists the sample names when a `--condition` names none, and records Arrowhead's
+  contact domains beside the loop calls. `hic samples` folds the feature files to one line a kind (`--detail` gives
+  each path). Maps handed over with a question reuse the dataset that holds exactly them, and a new one is named after
+  its folder, not `ask-<session>`. A wide answer table on the session page uses the whole column. The FAQ's
+  Troubleshooting part says what is going on before what to do, and what to tell the agent.
 - **HiCAgent is now under the MIT License** (it was Apache-2.0), the runtime and the asset set alike: `LICENSE`,
   `NOTICE`, the package metadata and the agent plugins say MIT. The third-party resources listed in `NOTICE` keep
   their own terms.
@@ -135,6 +153,59 @@ a colleague.
   and `hic serve` do; `hic report --public` cuts absolute paths in the question, the answer and the problem lines; a
   failed call no longer costs a figure its map; `hic methods` leaves out failed calls and settings a call did not
   read.
+- **One session at a time on a shared server.** `hic history` and `hic problems` read your own session by default (a
+  headless run's, or the open question of a chat; `--session ID`, `--all` for the whole work folder), and the MCP
+  `hic_history` and `hic_problems` take `session=` (the id `hic_run` or `hic_submit` gave) or `all=true`, refusing to
+  mix users' calls when the server holds several sessions and neither is given. A session's figures are numbered in
+  one list, the pictures its answer names first in its order: `hic_job`'s list and `figure=N`, the session page and
+  the report all use it. A `<br>` an agent writes in a table cell is a line break, not text. The session zip also
+  holds the tables the answer and the result pages of its cited calls name (a query step's per-chromosome table),
+  not every job file.
+- **Interactive or headless, chosen at submit.** A question handed to `hic serve` (Submit page, Advanced: How it
+  runs; `hic_submit run=`) or `hic ask` (`--headless`) runs **interactive** (the default: the person comes back, the agent
+  may stop with "Question for you:" under `hic serve` and draws figures that help a reader) or **headless** (it runs to
+  the end with no questions, takes the reasonable default where it is unsure and writes it under "What it depends on").
+  The choice is recorded (`run` in the session record). The prompts differ in a few lines only, and the library does
+  the same either way. A headless session's page leads with the conclusion, then the analysis process (the agent's
+  steps in order, then the section's calls in order from the records: what each computed on, library rules, what to
+  keep in mind), then what it depends on, figures folded; `hic session answer --help` says how to write it.
+- **A report a bioinformatician reads.** The session page and the report are the agent's answer, laid out by
+  question, joined to the run's records: the conclusion first, the figure it rests on beside what was done and what it
+  depends on, and each number the agent cites, "(call 9)", a marker that opens that call's record in place (what it
+  computed on, the choices set by the agent or a library rule, what to keep in mind, its main reading, a link to its
+  page). Under each figure and table a line says, from the records, what its calls computed on (maps, chromosomes,
+  resolution, depth, the settings the agent changed). A call that failed and was run again is the earlier try of the
+  call that ran it, out of every count; a caveat of the design several calls share is said once; what no answer
+  cites (other calls, other figures, the run as a whole) is folded at the end; "In short" lists each question's
+  conclusion. `hic session answer --help` says how to write the answer (the start and ask lines, the `hic ask`
+  prompt, the skill, USAGE and the MCP guide point to it, and `hic_run argv=["session", "answer", "--help"]` gives it
+  remotely); `hic session answer` and `hic_run answer=` refuse an answer that cites a call the run log does not have
+  or a file that is not there. Settings and counts read as a person writes them (500 kb, chr21:24–32 Mb, 9,632, ~9,630
+  for a count stored to three figures). The "What it rests on" table and its folded tables are gone.
+- **Replicates side by side, differential contacts drawn.** `contact_map` and `contact_correlation_map` with
+  `units='samples'` draw one map per library (before, the replicates were merged whatever the units), and
+  `region_tracks` gives each library its own row with its own loops. A new `differential_overview` figure draws a
+  `differential_contacts` call: its MA plot and a genome overview of the fold change with the calls marked. On the
+  pages, figures of one kind share one caption and a wide figure takes the whole row.
+- **Figures as the call ends.** A call whose analysis has a library figure draws it when it ends, into its folder
+  (`figures/<figure>.png`), and its result page names it under Figures (a query those of its steps, a comparison
+  those of the measure it compared); the call's web page shows it under the result, and the session's report takes it
+  as drawn. A figure is drawn in the analysis image when hicrun's own Python has no matplotlib (the installer's
+  holds PyYAML only; before, such an install drew no figure at all). There is one behaviour: `HICRUN_MODE` and the batch/interactive distinction are gone, and every finished
+  session gets its report. `hic figure render <figure> <call>...` takes calls (run log numbers, ids, folders) as well
+  as job folders, writes into the session's `figures/` in a session, and its help lists what each figure draws from;
+  `hic_run` runs it for a remote agent. `region_tracks` draws several regions side by side (one column each: the calls
+  of one setup at other loci), rings the registered loop calls (HiCCUPS, Mustache) and their anchors, and draws the
+  ratio readable by default (empty pixels blank, at most 100 bins across, a 3x3 median; parameters turn each off).
+  `loop_pileup` and `domain_pileup` take up to eight conditions (the ratios in a second row). `compartment_saddle`
+  draws one saddle a condition (its maps' mean), each map's strength as a dot and each chromosome's strength under
+  them (an empty saddle cell no longer costs the figure). `decay_curve` draws each condition's mean with its maps'
+  range and the ratio to the control (each map to its registered paired control where there is one). Two new
+  figures: `library_qc`, the per-sample QC (read pairs, duplicates, valid pairs, cis and trans, cis by distance) of
+  `library_batches`, and `boundary_profile`, the insulation around the reference boundaries per condition with the
+  boundary counts by map (`boundary_comparison`). A job two calls share is drawn once, and the report names the call
+  and analysis of each picture a call made itself and leaves out the line of a figure that could not be drawn. The
+  `--detail` page of a measure or query names its figure.
 - **Pipeline QC.** Juicer's statistics beside a `.hic` in `aligned/` are a map's pipeline QC, and `library_batches`
   reads pair orientation by distance from pairtools stats (`orientation.tsv`, the FR share below 2 kb).
 - **Defaults on fewer layers.** Where the maps do not all store a layer of `loop_calls`' default `dots_resolutions`

@@ -82,8 +82,6 @@ def _work_under_tmp_path(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_agent_start(monkeypatch):
-    """An agent is not started in a real sandbox to check it starts (hicrun.setup.start): tests fake their agents; the
-    tests of that check set start._start_in_sandbox themselves. Nothing is reused from another test's check."""
+    """Nothing is reused from another test's start check (hicrun.setup.start)."""
     from hicrun.setup import start
-    monkeypatch.setattr(start, '_start_in_sandbox', lambda agent, env: '')
     monkeypatch.setattr(start, '_CACHE', {})

@@ -452,6 +452,40 @@ def _session_folder(bundle, session, target):
                                         lambda call: f'{pages}call-{call["number"]}.html'))
 
 
+TABLE_PATH = re.compile(r'(?<![\w])(?:/|\.{0,2}/?)[\w@+.-]*(?:/[\w@+.-]+)*\.(?:tsv|csv|bed|bedpe)\b')
+
+
+def cited_tables(work, session):
+    """[(name in results/files/, path)] of the tables the session's answer names and those named on the result pages of
+    the calls it cites (all its calls when it cites none): a query step's job table (by_chrom.tsv) that a call's
+    Tables tab does not reach is one of them. Only tables a text names, so the zip stays small."""
+    from hicrun.ui import Pages
+    from hicrun.ui.reading import cited
+    answer = read_text(session['directory'] / (session.get('answer') or 'answer.md'))
+    numbers = set(cited(answer)) & {c['number'] for c in session['items']}
+    calls = [c for c in session['items'] if not numbers or c['number'] in numbers]
+    project = work.parent if work.name == 'hic' else None
+    out = {}
+
+    def found(text, roots):
+        for match in TABLE_PATH.finditer(text):
+            raw = Path(match[0])
+            for root in roots:
+                path = local(root, raw if raw.is_absolute() else root / raw, moved=raw.is_absolute())
+                if path and path.is_file():
+                    yield path
+                    break
+
+    for call in calls:
+        if call.get('path'):
+            for path in found(read_text(call['path']), [work]):
+                out.setdefault(path, Pages.table_name(None, call, path))
+    for path in found(answer, [r for r in (session['directory'], work, project) if r]):
+        owner = next((c for c in session['items'] if c.get('path') and path.is_relative_to(c['path'].parent)), None)
+        out.setdefault(path, Pages.table_name(None, owner, path) if owner else f'answer-{path.name}')
+    return [(name, path) for path, name in out.items()]
+
+
 def _scripts(bundle):
     prefix = """#!/bin/sh
 set -eu
@@ -483,7 +517,9 @@ def _readme(bundle, environment, session=''):
     text = (session + '\n## The bundle\n\n' if session else '# HiCAgent run bundle\n\n') + f"""\
 Open [results/index.html](results/index.html) for questions, answers, calls, flagged problems, tables and figures.
 The calls' tables are in `results/files/`, each named `call-<number>-<analysis>-<sample>-<table>` (a table of the
-call's own folder: `call-<number>-<its name>`), as on the call's Tables tab (`results/call-<number>-tables.html`).
+call's own folder: `call-<number>-<its name>`), as on the call's Tables tab (`results/call-<number>-tables.html`);
+for a session, also each table its answer names (`answer-<name>` when no call made it) or the result pages of the
+calls it cites name (a query step's table among them).
 Replay reruns only registered recipe jobs. The result pages, agent answers and scripts document the original run. Local paths and recognizable
 credentials are masked in exported text.
 
@@ -577,6 +613,11 @@ def create(source, destination, *, zipped=False, quiet=False):
         results = staging / 'results'
         results.mkdir()
         ui.build(history, results, sessions, selected_calls, registry, transform=redact, export_instructions=False)
+        if session_id is not None:          # the tables the answer and its calls name, beside the Tables tabs' copies
+            (results / 'files').mkdir(exist_ok=True)
+            for name, path in cited_tables(work, sessions[0]):
+                if not (results / 'files' / name).exists():
+                    (results / 'files' / name).write_text(redact(read_text(path)), encoding='utf-8')
         environment = _environment(bundle, rows)
         dump(staging / 'environment.json', environment)
         dump(staging / 'calls.json', [{

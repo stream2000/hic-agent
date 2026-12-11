@@ -36,8 +36,8 @@
   prefer_light_images: default off (`prefer_light_images: true`, or HICRUN_PREFER_LIGHT_IMAGES=1; the environment
                wins either way). On, a job runs in a lighter image registered as giving the same outputs as its own
                (images.yaml `same_results_as`; custardpy-slim-3.6.1, 1.4 GB, for most custardpy-3.6.1 measures, 27.6
-               GB) instead of the image its measure names. Off, every job runs in the image its measure names: the
-               configuration the evaluations ran. `install.sh` and `hic setup config` write it on for a new install.
+               GB) instead of the image its measure names. Off, every job runs in the image its measure names.
+               `install.sh` and `hic setup config` write it on for a new install.
 """
 import contextlib
 import contextvars

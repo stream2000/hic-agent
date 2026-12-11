@@ -230,7 +230,8 @@ def _labels(files, assignments, name, conversion, names=()):
             matches = [path for path, sample in zip(files, names) if sample == item] or \
                 [path for path in files if path.name == item]
         if len(matches) != 1:
-            raise ValueError(f'{name} assignment {item!r} must identify one supplied file (its path or its sample name)')
+            raise ValueError(f'{name} assignment {item!r} must identify one supplied file (its path or its sample name)'
+                             + (f'; the sample names: {", ".join(names)}' if names else ''))
         if matches[0] in labels:
             raise ValueError(f'duplicate {name} assignment for {item}')
         labels[matches[0]] = conversion(label)
@@ -264,6 +265,34 @@ def conditions_from_names(names):
     return {name: (m['condition'], int(m['number'])) for name, m in zip(names, found)} if all(found) else {}
 
 
+# a trailing replicate-like part: a separator and one letter or a number up to two digits (Hap1-A, Control_1), or
+# rep and a number (WT.rep2); what is left is the proposed condition
+REPLICATE_SUFFIX = re.compile(r'(?P<condition>.+?)(?:[-_.](?P<letter>[A-Za-z])|[-_.](?P<number>\d{1,2})|[-_.]?'
+                              r'(?:rep|replicate)(?P<rep>\d+))', re.I)
+
+
+def replicate_proposal(name, names):
+    """The `hic register <name> --condition ... --replicate ...` line that groups samples whose names differ only in a
+    trailing replicate-like part (Hap1-A/B/C, Control_1/3, WT.rep1 beside WT-B), or ''. Proposed, never applied: the person (or
+    the agent with the user) accepts it, and says what the replicates are (--replicates)."""
+    found = [REPLICATE_SUFFIX.fullmatch(n) for n in names]
+    if not all(found):
+        return ''
+    groups = {}
+    for n, m in zip(names, found):
+        groups.setdefault(m['condition'], []).append((n, m))
+    if len(groups) == len(names):            # no two samples share a stem: nothing to group
+        return ''
+    number = {n: ord(m['letter'].upper()) - ord('A') + 1 if m['letter'] else int(m['number'] or m['rep'])
+              for n, m in zip(names, found)}           # A 1, B 2, C 3: the letter's place, as a number keeps its own
+    for members in groups.values():
+        taken = [number[n] for n, _ in members]
+        if len(set(taken)) != len(taken) or min(taken) < 1:
+            return ''
+    return (f'hic register {name} ' + ' '.join(f'--condition {n}={m["condition"]}' for n, m in zip(names, found))
+            + ' ' + ' '.join(f'--replicate {n}={number[n]}' for n in names))
+
+
 MAP_SUFFIXES = ('.mcool', '.cool', '.hic')
 
 # the folders a pipeline writes a sample's map into, below the sample's own folder (CustardPy: <sample>/cool/*.mcool,
@@ -278,6 +307,9 @@ QC_FILES = ('qc_report/pairtools_dedup.stats.txt', 'qc_report/mapping_stats.txt'
 
 
 PREFERRED = {'.mcool': 0, '.cool': 1, '.hic': 2}       # one map a sample: the first of these a sample has
+# Juicer writes two maps in a sample's aligned/: inter.hic (every unique pair) and inter_30.hic (MAPQ >= 30,
+# juicer.sh:516-518), which CustardPy's Juicer branch and its downstream steps read: a folder gives inter_30.hic
+JUICER_MAP = 'inter_30.hic'
 
 
 def maps_under(folder):
@@ -331,18 +363,65 @@ def expand(items, out=None):
         took, left = [], []
         for paths in by_sample.values():
             best = min(PREFERRED[p.suffix] for p in paths)
-            took += [p for p in paths if PREFERRED[p.suffix] == best]
-            left += [p for p in paths if PREFERRED[p.suffix] != best]
+            chosen = [p for p in paths if PREFERRED[p.suffix] == best]
+            if len(chosen) > 1 and any(p.name == JUICER_MAP for p in chosen):
+                chosen = [p for p in chosen if p.name == JUICER_MAP]
+            took += chosen
+            left += [p for p in paths if p not in chosen]
         def shown(paths):
             return ', '.join(p.relative_to(folder).as_posix() for p in paths)
         out(f'{folder}: took {len(took)} map(s): {shown(took)}')
         if left:
             out(f'{folder}: left {len(left)} other map(s) of the same samples (one map a sample: .mcool, else .cool, '
-                f'else .hic): {shown(left)}')
+                f'else .hic; of Juicer\'s, inter_30.hic): {shown(left)}')
         if others:
             out(f'{folder}: left {others} file(s) that are not contact maps')
         files += [str(p) for p in took]
     return files
+
+
+def registered_as(paths):
+    """The name of a registered dataset whose maps are exactly these files (resolved), or None."""
+    wanted = {Path(p).resolve() for p in paths}
+    for name, record in data.datasets().items():
+        try:
+            dataset = data.Dataset(name, record)
+            held = {(dataset.path.parent / path).resolve() for path in _paths(dataset)}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if held == wanted:
+            return name
+    return None
+
+
+# folder names a pipeline gives its output, which say nothing of the study (CustardPyResults_3.5.1/Cooler_hg38/...)
+GENERIC_FOLDER = re.compile(r'(?:custardpyresults.*|cooler_.*|juicer_.*|hi-?c|micro-?c|results?|output|data|maps|'
+                            r'cool|hic|aligned|mcool)', re.I)
+
+
+def readable_name(paths, prefix='maps'):
+    """A dataset name for these map files, unused here: the nearest folder above every sample that is not a pipeline's
+    output folder, else the common start of the sample names, else `prefix`; -2, -3 ... when the name is taken."""
+    paths = [Path(p) for p in paths]
+    folders = [Path(_sample_key(p)) if p.parent.name in MAP_FOLDERS else p.parent for p in paths]
+    common = Path(os.path.commonpath([str(f) for f in folders]))
+    base = ''
+    for part in [common, *common.parents][:4]:
+        if part.name and not GENERIC_FOLDER.fullmatch(part.name) and part != Path.home():
+            base = part.name
+            break
+    if not base:
+        try:
+            names = sample_names(paths)
+        except ValueError:
+            names = [prefix]
+        base = os.path.commonprefix(names).rstrip('-_.') if len(names) > 1 else names[0]
+    base = re.sub(r'[^\w.-]+', '_', base).strip('._-') or prefix
+    taken, name, n = data.datasets(), base, 1
+    while name in taken:
+        n += 1
+        name = f'{base}-{n}'
+    return name
 
 
 def _file_record(path):
@@ -350,13 +429,33 @@ def _file_record(path):
     return {'path': str(path), 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'sha256': sha256(path)}
 
 
+# the kinds of calls beside() records, by the start of their role: what they are, and the library call that makes the
+# same kind of calls on maps drawn to equal depth (none for Fit-Hi-C's significant contacts)
+FEATURE_KINDS = (('arrowhead', 'contact domains (Arrowhead)', 'arrowhead_domains'),
+                 ('fithic', 'significant contacts (Fit-Hi-C)', None),
+                 ('hiccups', 'loop calls', 'loop_calls caller=hiccups'),
+                 ('', 'loop calls', 'loop_calls'))
+
+
+def _kind_order(role):
+    """Loop calls first, then domains, then significant contacts (the order the registration names them in)."""
+    return {'loop calls': 0, 'contact domains (Arrowhead)': 1}.get(feature_kind(role)[0], 2)
+
+
+def feature_kind(role):
+    """(what the calls of a registered feature role are, the library call that makes them at equal depth or None)."""
+    return next((words, again) for start, words, again in FEATURE_KINDS if str(role).startswith(start))
+
+
 def beside(path):
     """(folder, alignment_stats, {role: feature record}) found in the sample folder of a pipeline that writes one
     folder a sample (CustardPy; the map in its cool/, hic/ or aligned/): its pipeline QC (pairtools stats, or Juicer's
     statistics beside a map in aligned/), the loop calls it made
     (HiCCUPS merged_loops.bedpe per normalization, Mustache loops) and Fit-Hi-C's significant contacts per bin size
-    (bin pairs, many a few bins from the diagonal: not loop calls, and named apart).
-    Nothing for a map outside such a folder. The files are recorded, not read: the measures read them
+    (bin pairs, many a few bins from the diagonal: not loop calls, and named apart), and Arrowhead's contact domains
+    (TAD/<norm>/<bin size>_blocks.bedpe), which reference_loops domains= and the domain measures read. The pipeline's
+    compartment tracks (Eigen/) and insulation scores and boundaries (InsulationScore/) are per chromosome, and no
+    measure reads such a set, so they are not recorded. Nothing for a map outside such a folder. The files are recorded, not read: the measures read them
     (library_batches the QC, the loop measures a list given to them)."""
     path = Path(path)
     if path.parent.name not in MAP_FOLDERS:
@@ -386,8 +485,32 @@ def beside(path):
             algorithm='Mustache loops' + (f' at {scale[1]}' if scale else '') + ' (as CustardPy\'s QuickStart runs '
                       'Mustache: weight normalization, p threshold 0.05; the settings are not read from the file)',
             file=tsv)
+    for blocks in sorted(filter(written, folder.glob('TAD/*/*_blocks.bedpe'))):
+        norm, size = blocks.parent.name, blocks.name[:-len('_blocks.bedpe')]
+        found[f'arrowhead_{norm}_{size}'] = dict(
+            algorithm=f'Juicer Arrowhead contact domains at {size} bp, {norm} normalization (CustardPy '
+                      'juicer_callTAD.sh, juicer_tools arrowhead -m 2000)', normalization=norm,
+            **({'resolution': int(size)} if size.isdigit() else {}), file=blocks)
     features = {role: {**_file_record(spec.pop('file')), **spec} for role, spec in found.items()}
     return folder, (_file_record(qc) if qc else None), features
+
+
+# the folders of the pipeline's own analyses in a sample folder (CustardPy, cooler and Juicer branches alike):
+# compartments (Eigen/<bin>/), insulation scores and boundaries (InsulationScore/<norm>/<bin>/), Arrowhead domains
+# (TAD/<norm>/)
+PIPELINE_OUTPUTS = ('Eigen', 'InsulationScore', 'TAD')
+
+
+def pipeline_outputs(path):
+    """{folder name: path} of the pipeline's own analyses beside a map in a pipeline's sample folder (PIPELINE_OUTPUTS
+    that exist and hold a file), {} elsewhere. Recorded so that the agent and the person find the lab's own results
+    and set them beside the library's; no measure reads them."""
+    path = Path(path)
+    if path.parent.name not in MAP_FOLDERS:
+        return {}
+    folder = path.parent.parent
+    return {name: str(folder / name) for name in PIPELINE_OUTPUTS
+            if (folder / name).is_dir() and next((folder / name).iterdir(), None) is not None}
 
 
 def download_map(name, url):
@@ -615,17 +738,19 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
         if path in batches:
             samples[name_in_study]['batch'] = batches[path]
         folder, qc, features = beside(path)
+        outputs = pipeline_outputs(path)
         if qc:
             samples[name_in_study]['alignment_stats'] = qc
         if features:
             samples[name_in_study]['files']['features'] = features
-        if qc or features:
+        if outputs:
+            samples[name_in_study]['pipeline_outputs'] = outputs
+        if qc or features or outputs:
             found.append((folder, f'{name_in_study}: ' + '; '.join(
                 ([f'pipeline QC {Path(qc["path"]).relative_to(folder)}'] if qc else [])
-                + ([f'loop calls {", ".join(loops)}'] if (loops := [r for r in features if not r.startswith('fithic')])
-                   else [])
-                + ([f'significant contacts (Fit-Hi-C) {", ".join(sig)}']
-                   if (sig := [r for r in features if r.startswith('fithic')]) else []))))
+                + [f'{kind} {", ".join(r for r in features if feature_kind(r)[0] == kind)}'
+                   for kind in dict.fromkeys(feature_kind(r)[0] for r in sorted(features, key=_kind_order))]
+                + ([f'the pipeline\'s own results {", ".join(f"{k}/" for k in outputs)}'] if outputs else []))))
         if replicate is not None and replicate_kind:
             # what the replicates are is the user's fact: biological ones are each a unit, technical ones share one
             samples[name_in_study]['biological_unit'] = name_in_study if replicate_kind == 'biological' else condition
@@ -633,11 +758,17 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
         messages += [f'found in the sample folders under {os.path.commonpath([str(f) for f, _ in found])}, '
                      'registered with the maps:', *[line for _, line in found]]
         if any(r['files'].get('features') for r in samples.values()):
-            messages.append(f'these lists are registered as feature files (hic samples {name} gives their paths); give '
-                            'a loop list to reference_loops calls={name: path} or loop_strength loops=')
+            messages.append(f'these lists are registered as feature files (hic samples {name} --detail gives their '
+                            'paths); give a loop list to reference_loops calls={name: path} or loop_strength loops=, a '
+                            'domain list to reference_loops domains= or compartment_quartile_classes domains=')
+        if any(r.get('pipeline_outputs') for r in samples.values()):
+            messages.append(f'the pipeline\'s own results (compartments, insulation, domains) are recorded as folders '
+                            f'(hic samples {name} --detail gives their paths): read them as files to set the lab\'s '
+                            'results beside the library\'s')
         if any(r.get('alignment_stats') for r in samples.values()):
             messages.append('library_batches prints the pipeline QC (mapping, duplicates, valid pairs; pair orientation '
                             'by distance where pairtools stats carry it) beside the composition it reads from the maps')
+    proposal = '' if any(r['condition'] != s for s, r in samples.items()) else replicate_proposal(name, list(samples))
     numbered = [s for s, r in samples.items() if r['replicate'] is not None]
     if numbered and replicate_kind:
         messages.append(f'the numbered replicates are registered as {replicate_kind} (biological_unit: '
@@ -660,6 +791,10 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
                 samples[sample] = {**old_entry, **entry, 'files': files_now}
         record = {**kept, **record, 'samples': samples}
         messages = [_changes(kept, record)]          # exactly what changed, nothing printed as if new
+    if proposal:
+        messages.append('the sample names read as replicates of fewer conditions; each sample is its own condition now. '
+                        'If that grouping is right, register again with (add --replicates biological or technical when '
+                        f'the user says which): {proposal}')
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.hic-register-', dir=target.parent) as scratch:
         staging = Path(scratch) / target.name
@@ -676,15 +811,17 @@ def register(name, files, assembly=None, conditions=None, replicates=None, *, re
 
 def _changes(old, new):
     """What registering the same files again changed: the assembly and each sample's condition, replicate, unit,
-    paired control, batch, feature files and pipeline QC."""
+    paired control, batch, the pipeline's own results, feature files and pipeline QC."""
     said = []
     if old.get('assembly') != new.get('assembly'):
         said.append(f'assembly {old.get("assembly")} -> {new.get("assembly")}')
     for sample, entry in new['samples'].items():
         before = (old.get('samples') or {}).get(sample, {})
-        for field in ('condition', 'replicate', 'biological_unit', 'paired_control', 'batch'):
+        for field in ('condition', 'replicate', 'biological_unit', 'paired_control', 'batch', 'pipeline_outputs'):
             if before.get(field) != entry.get(field):
-                said.append(f'{sample} {field} {before.get(field)} -> {entry.get(field)}')
+                was, now = ((', '.join(f'{k}/' for k in v) if isinstance(v, dict) else v)
+                            for v in (before.get(field), entry.get(field)))
+                said.append(f'{sample} {field} {was} -> {now}')
         for field, now, was in (('feature files', sorted(entry['files'].get('features') or {}),
                                  sorted(before.get('files', {}).get('features') or {})),
                                 ('pipeline QC', (entry.get('alignment_stats') or {}).get('path'),

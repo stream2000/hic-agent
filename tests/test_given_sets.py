@@ -199,12 +199,15 @@ def test_samples_lists_registered_feature_files(tmp_path, monkeypatch, capsys):
     _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
     real = hicrun.dataset
     monkeypatch.setattr(hicrun, 'dataset', lambda name: real(str(tmp_path / 'd.yaml')))
-    try:
-        cli.main(['samples', 'd'])
-    except SystemExit:
-        pass
-    out = capsys.readouterr().out
-    assert f'{tmp_path}/a.bedpe' in out and 'Juicer HiCCUPS' in out
+    for argv in (['samples', 'd'], ['samples', 'd', '--detail']):
+        try:
+            cli.main(argv)
+        except SystemExit:
+            pass
+    folded, detail = capsys.readouterr().out.split('Dataset(')[1:]
+    # by default one line a kind, with how many samples have one; --detail gives each sample's path
+    assert 'of 2 samples (Juicer HiCCUPS' in folded and f'{tmp_path}/a.bedpe' not in folded and '--detail' in folded
+    assert f'{tmp_path}/a.bedpe' in detail and 'Juicer HiCCUPS' in detail
 
 
 def test_samples_shows_the_registration_s_notes_defaults_and_files_without_their_digests(tmp_path):

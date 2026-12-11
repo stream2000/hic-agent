@@ -144,8 +144,8 @@ def substitute(measure, name):
 
 def substitute_text(name, stands_for):
     """How a page says that a substitute ran (the result card, hic methods)."""
-    return (f'ran in {name}, registered as giving the same outputs as {stands_for} (the evaluated configuration; '
-            'prefer_light_images: false runs that image)')
+    return (f'ran in {name}, registered as giving the same outputs as {stands_for} (prefer_light_images: false runs '
+            f'{stands_for} itself)')
 
 
 def identity(name):

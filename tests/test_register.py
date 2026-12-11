@@ -214,6 +214,23 @@ def test_a_custardpy_sample_folder_s_qc_and_loop_calls_are_registered_with_its_m
     assert hiccups['resolution'] == [5000, 25000] and hiccups['normalization'] == 'SCALE'
     assert len(hiccups['sha256']) == 64
     assert data.dataset('lab').features(wt)['fithic_contacts_25000']['resolution'] == 25000
+    # such lists given as they are, one a sample: a measure whose readings follow depth reads their maps' depth, and
+    # where the maps differ it says the ratio and the library call that makes the same calls at equal depth
+    from hicrun import api, maps
+    from hicrun.cli import features_text
+    ds = data.dataset('lab')
+    calls = {s: ds.features(ds.sample(s))['hiccups_SCALE']['path'] for s in ('WT_rep1', 'KO_rep1')}
+    record = {'methods': ['depth_dependent_readings'], 'depth_sensitive': {'draws': 1}}
+    given = api._given_lists(record, {'calls': calls, 'loops': 'set.bedpe'}, ds)
+    assert given == {'calls': (['WT_rep1', 'KO_rep1'], 'loop_calls caller=hiccups', True)}
+    assert api._given_lists({'methods': []}, {'calls': calls}, ds) == {}          # a reading that does not follow depth
+    depth = {'WT_rep1': {'cis_contacts': '100'}, 'KO_rep1': {'cis_contacts': '150'}}
+    problem = maps.given_calls_problem('loop_retention', 'calls', *given['calls'][:1],
+                                       maps.depth_status(depth, None, ['WT_rep1', 'KO_rep1'])[1], *given['calls'][1:])
+    assert problem['kind'] == 'depth' and 'depth ratio 1.5' in problem['text']
+    assert 'loop_calls caller=hiccups' in problem['action'] and problem['items'] == ['WT_rep1', 'KO_rep1']
+    assert 'depth ratio 1.5' in features_text(ds, depth=depth) and 'depth ratio' not in features_text(ds)
+    assert 'depth ratio' not in features_text(ds, depth={n: {'cis_contacts': '100'} for n in depth})   # equal depth
     # a map outside a pipeline's map folder has nothing beside it, whatever sits in its folder
     (tmp_path / 'loose').mkdir()
     (tmp_path / 'loose' / 'qc_report').mkdir()
@@ -360,7 +377,7 @@ def test_a_folder_is_the_maps_under_it_one_a_sample_and_says_what_it_took(tmp_pa
     assert main(['register', 'huvec', str(root)]) == 0
     said = capsys.readouterr().err
     assert f'{root}: took 3 map(s): Control_rep1/cool/contact.bwa.q30.mcool, Control_rep2/cool/' in said
-    assert 'left 6 other map(s) of the same samples (one map a sample: .mcool, else .cool, else .hic)' in said
+    assert 'left 6 other map(s) of the same samples (one map a sample: .mcool, else .cool, else .hic' in said
     assert 'left 3 file(s) that are not contact maps' in said
     dataset = data.dataset('huvec')
     assert [s.name for s in dataset.samples()] == ['Control_rep1', 'Control_rep2', 'TNF_1h_rep1']
@@ -374,3 +391,37 @@ def test_a_folder_is_the_maps_under_it_one_a_sample_and_says_what_it_took(tmp_pa
     with pytest.raises(ValueError, match=f'{tmp_path / "empty"}: no .mcool, .cool or .hic file in it or under it'):
         register.expand([str(tmp_path / 'empty')])
     config.config.cache_clear()
+
+
+def test_names_that_read_as_replicates_get_a_proposed_line_never_applied():
+    line = register.replicate_proposal('h', ['Hap1-A', 'Hap1-C', 'WaplKO_3.3-A', 'WaplKO_3.3-B', 'SCC4KO-A'])
+    assert '--condition Hap1-A=Hap1' in line and '--condition WaplKO_3.3-B=WaplKO_3.3' in line
+    assert '--replicate Hap1-C=3' in line and '--replicate SCC4KO-A=1' in line       # a letter keeps its place
+    assert 'Control_3=3' in register.replicate_proposal('r', ['Control_1', 'Control_3', 'KD_1'])
+    assert register.replicate_proposal('x', ['WT', 'KO']) == ''                       # nothing to group
+    assert register.replicate_proposal('x', ['A_1', 'B_2']) == ''                     # no two share a stem
+    assert register.replicate_proposal('x', ['Control_1', 'CTCFKD_72h']) == ''        # one name reads no replicate
+
+
+def test_a_readable_name_from_the_study_folder_made_unique(tmp_path, monkeypatch):
+    study = tmp_path / 'GSE1_Study' / 'Hi-C' / 'CustardPyResults_3.5' / 'Cooler_hg38'
+    maps = [study / s / 'cool' / 'contact.mcool' for s in ('WT_1', 'KO_1')]
+    monkeypatch.setattr(register.data, 'datasets', lambda: {})
+    assert register.readable_name(maps) == 'GSE1_Study'
+    monkeypatch.setattr(register.data, 'datasets', lambda: {'GSE1_Study': 'x', 'GSE1_Study-2': 'y'})
+    assert register.readable_name(maps) == 'GSE1_Study-3'
+
+
+def test_a_juicer_sample_folder_gives_its_mapq30_map_and_the_pipeline_s_own_results(tmp_path):
+    sample = tmp_path / 'Juicer_hg38' / 'Hap1-A'
+    (sample / 'aligned').mkdir(parents=True)
+    for name in ('inter.hic', 'inter_30.hic'):
+        (sample / 'aligned' / name).write_bytes(b'x')
+    for folder in ('Eigen/25000', 'TAD/SCALE'):
+        (sample / folder).mkdir(parents=True)
+        (sample / folder / 'x.bed').write_text('chr1\t0\t1\n')
+    (sample / 'InsulationScore').mkdir()                   # empty: not recorded
+    assert register.expand([str(sample)], out=lambda line: None) == [str(sample / 'aligned' / 'inter_30.hic')]
+    assert register.pipeline_outputs(sample / 'aligned' / 'inter_30.hic') == {'Eigen': str(sample / 'Eigen'),
+                                                                             'TAD': str(sample / 'TAD')}
+    assert register.pipeline_outputs(tmp_path / 'loose.hic') == {}

@@ -49,7 +49,8 @@ def form_from(session_id):
             'files': ' '.join(i for i in items if i not in names), 'profile': (spec.get('profile') or {}).get('name', ''),
             'model': (spec.get('profile') or {}).get('model') or '', 'own_code': spec.get('own_code') or '',
             'assets': '' if (spec.get('assets') or {}).get('ref') in (None, 'default') else spec['assets']['ref'],
-            'parameters': '\n'.join(f'{x["target"]}.{x["param"]}={x["value"]}' for x in spec.get('parameters') or [])}
+            'parameters': '\n'.join(f'{x["target"]}.{x["param"]}={x["value"]}' for x in spec.get('parameters') or []),
+            'cores': str(spec.get('cores') or ''), 'run': spec.get('run') or 'interactive'}
 
 
 def submit_page(pages, notice='', form=None):
@@ -103,8 +104,19 @@ def submit_page(pages, notice='', form=None):
         f'<option value="{escape(v["ref"])}"' + (' selected' if form.get('assets') == v['ref'] else '') +
         f'>{escape(v["ref"])} · {v["sha"][:7]} · {escape(v["date"])}</option>' for v in offered)
     # Advanced is folded and empty by default: nothing is fixed unless a person writes it here
-    advanced = ('<details' + (' open' if form.get('parameters') or form.get('assets') or form.get('own_code') else '')
-                + '><summary>Advanced: own code, asset version, fixed parameters</summary>'
+    from hicrun import config
+    headless = form.get('run') == 'headless'
+    advanced = ('<details' + (' open' if form.get('parameters') or form.get('assets') or form.get('own_code')
+                              or form.get('cores') or headless else '')
+                + '><summary>Advanced: how it runs, cores, own code, asset version, fixed parameters</summary>'
+                + '<label>How it runs<select name="run"><option value="interactive">interactive: you come back to it; the '
+                'agent may stop to ask you, and draws figures for a reader</option><option value="headless"'
+                + (' selected' if headless else '') + '>headless: it runs to the end with no questions, writes down what '
+                'it assumed; the page puts the analysis process first</option></select></label>'
+                + f'<label>Cores<input name="cores" inputmode="numeric" value="{escape(str(form.get("cores") or ""))}" '
+                f'placeholder="empty: the server\'s default ({config.cores()})"></label>'
+                '<p class="meta">What the agent\'s analyses and its own scripts may use on this server (1 to '
+                f'{config.cores()}).</p>'
                 + '<label>Own code<select name="own_code" id="own-code"><option value="">the profile\'s setting</option>'
                 + modes + '</select></label>'
                 + (f'<label>Asset version<select name="assets">{versions}</select></label>' if offered else '')
@@ -125,8 +137,22 @@ def submit_page(pages, notice='', form=None):
 <button type="submit" class="primary">Submit</button> <span class="meta">opens the run's page; it refreshes while the run goes on</span>
 </form>'''
     head = Head('Ask a question about your Hi-C data', nav='submit',
-                attrs=('A headless agent on this server answers it with HiCAgent\'s verified analyses',))
+                attrs=('An agent on this server answers it with HiCAgent\'s verified analyses',))
     return pages.html(head, body)
+
+
+def follow_up_page(pages, form, notice=''):
+    """The Submit form for a follow-up to a finished job (`form['session']`): the question only."""
+    record = jobs.read_record(form.get('session', '')) or {}
+    notice_html = f'<p class="fail">{escape(notice)}</p>' if notice else ''
+    body = f'''{notice_html}<form method="post" action="/submit" class="form">
+<input type="hidden" name="session" value="{escape(form.get("session", ""))}">
+<p class="meta">A follow-up to <a href="session-{quote(form.get("session", ""))}.html">{escape(record.get("question") or form.get("session", ""))}</a>:
+the same agent goes on from where it ended, with the same data, and the answer joins that session's page.</p>
+<label>Question<textarea name="question" required rows="5">{escape(form.get("question", ""))}</textarea></label>
+<button type="submit" class="primary">Submit</button>
+</form>'''
+    return pages.html(Head('Ask a follow-up', nav='submit'), body)
 
 
 EXPORT_PATH = re.compile(r'^/export-([A-Za-z0-9][A-Za-z0-9_.-]*)\.zip$')
@@ -153,8 +179,10 @@ class App:
     def get(self, handler):
         path = urlsplit(handler.path).path
         if path == '/submit':
-            again = parse_qs(urlsplit(handler.path).query).get('again', [''])[-1]
-            self._send(handler, 200, submit_page(self.pages(), form=form_from(again) if again else None))
+            query = parse_qs(urlsplit(handler.path).query)
+            again, after = query.get('again', [''])[-1], query.get('session', [''])[-1]
+            self._send(handler, 200, follow_up_page(self.pages(), {'session': after}) if after else
+                       submit_page(self.pages(), form=form_from(again) if again else None))
             return True
         if path == '/api/jobs':
             self._send(handler, 200, json.dumps(jobs.listing(), indent=1), 'application/json')
@@ -192,8 +220,9 @@ class App:
             return True
         body = handler.rfile.read(length).decode('utf-8', 'replace')
         if path == '/mcp':
-            from hicrun.serve import mcp_http
-            reply = mcp_http.handle_body(body)
+            from hicrun.serve import mcp_http, request_host
+            with request_host(handler.headers.get('Host') or ''):      # links on the address the caller reached
+                reply = mcp_http.handle_body(body)
             if reply is None:
                 self._send(handler, 202, '')
             else:
@@ -209,11 +238,20 @@ class App:
             self._send(handler, 303, '', headers=[('Location', f'/session-{quote(form.get("id", ""))}.html')])
             return True
         items = [form.get('data', '')] + form.get('files', '').split()
+        if form.get('session'):         # a follow-up to a finished job: the same conversation, the same page
+            try:
+                sid = jobs.submit(form.get('question', ''), via='web', session=form['session'])
+            except ValueError as exc:
+                self._send(handler, 400, follow_up_page(self.pages(), form, str(exc)))
+                return True
+            self._send(handler, 303, '', headers=[('Location', f'/session-{quote(sid)}.html')])
+            return True
         try:
             sid = jobs.submit(form.get('question', ''), items, form.get('profile') or None, via='web',
                               assets=form.get('assets') or None, parameters=form.get('parameters', ''),
                               model=(form.get('model_other') if form.get('model') == 'other' else form.get('model'))
-                              or None, own_code=form.get('own_code') or None)
+                              or None, own_code=form.get('own_code') or None, cores=form.get('cores') or None,
+                              run=form.get('run') or None)
         except ValueError as exc:
             self._send(handler, 400, submit_page(self.pages(), str(exc), form))
             return True

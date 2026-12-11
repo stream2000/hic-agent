@@ -2,14 +2,16 @@
 
   hic report SESSION [--public] [--out DIR]
 
-The report is made from the run's records (the run log, the ledger, .problems.json, the answer): the answer, what it
-rests on (what ran, the choices and who set each, what to be careful about, the forks left open), the pictures, and how
-to reproduce it. It is made after the agent has finished and read by people; no agent sees it, and none of its text is
-written by a model: the same records give the same page.
+The report is two parts on one page (hicrun.ui.reading): the answer the agent wrote, one section per question (the
+conclusion first, the figure it rests on, what was done, what it depends on; `hic session answer --help` is what the
+agent is told), and the run's records joined to it: each call the answer cites opens its record in place (what it
+read and how, the choices, what to keep in mind, its main reading), each figure and table says what its calls computed
+on, and what no answer uses (other calls, other figures, the run as a whole) is folded at the end. The records part is
+made from the records only: the same records give the same lines. Its figures are the library's (hicrun.figures), the
+ones the calls drew when they ended taken as they are.
 
-A session gets its report when an interactive run ends it (`hic serve`, `hic ask`) and each time an agent records
-its answer in its own chat (`hic session answer`). A batch run (HICRUN_MODE unset or `batch`, which is every
-evaluation) makes none. `--public` leaves out what only the lab needs: the agent's steps, the cost, the paths, which
+A session gets its report when a headless run ends it (`hic serve`, `hic ask`) and each time an agent records
+its answer in its own chat (`hic session answer`). `--public` leaves out what only the lab needs: the agent's steps, the cost, the paths, which
 it cuts to their file names in the question, the answer and the problems."""
 import argparse
 import shutil
@@ -17,18 +19,6 @@ import sys
 from pathlib import Path
 
 from hicrun import config
-
-MODES = ('batch', 'interactive')
-
-
-def mode():
-    """The run mode: HICRUN_MODE, `batch` when unset. Batch is the way the library has always worked."""
-    import os
-    value = os.environ.get('HICRUN_MODE', '') or 'batch'
-    if value not in MODES:
-        raise ValueError(f'HICRUN_MODE is {value!r}: one of {", ".join(MODES)}')
-    return value
-
 
 def build(work, session_id, audience='internal', out=None):
     """Write the report of a session; returns the path of report.html. `out` is the folder to write (default

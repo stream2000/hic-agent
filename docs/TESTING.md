@@ -31,8 +31,9 @@ scripts/test/clean_env.sh                                  # the tier in an offl
 
 `tier.sh` uses the active Conda environment (`environment.yml`). In order it:
 
-1. compiles every `.py` file of the checkout (`scripts/test/syntax_check.py`) and stops with exit 4 naming the file
-   that does not parse; checks the environment (Python 3.12, PyYAML, pytest, pytest-timeout, pytest-xdist) and stops
+1. compiles every `.py` file of the checkout (`scripts/test/syntax_check.py`), and `src/` and `assets/` again under
+   the Python `bin/hic` runs (`HICRUN_PYTHON`, else `/usr/bin/python3`, often older), and stops with exit 4 naming the
+   file that does not parse; checks the environment (Python 3.12, PyYAML, pytest, pytest-timeout, pytest-xdist) and stops
    with exit 3 and the reason when something is missing;
 2. copies the checkout to a private scratch directory (`HICAGENT_TEST_SCRATCH`, default `~/.cache/hicagent/tests`)
    and runs there, so a test never writes into the directory it was started from. It uses `PYTEST_WORKERS` if set

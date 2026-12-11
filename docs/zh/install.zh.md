@@ -1,10 +1,10 @@
 ---
 title: "安装"
 status: current
-source: "docs/install.md (git blob c7c3f7465d5f)"
+source: "docs/install.md (git blob 7246c21ec44b)"
 ---
 
-> 中文镜像，以英文原文 `docs/install.md` 为准（git blob c7c3f7465d5f，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 7246c21ec44b，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 安装
 
@@ -136,7 +136,15 @@ colima start --vm-type vz --vz-rosetta
 
 /// details | Codex 在它的沙箱里
 
-第一条路上，技能让 Claude Code 不经询问就能运行 hic 的分析命令，别的什么都不限制。如果你自己在 Codex 的默认沙箱里运行它，它要求时批准在沙箱外运行 `hic`（分析要启动容器，沙箱不允许）；在沙箱根本起不来的机器上（不允许用户命名空间，比如 Ubuntu 24.04），Codex 不会询问，这时用 `--sandbox danger-full-access` 启动它：安装程序的最后一行和 `hic doctor` 会在那种机器上这么说。这只关系到你自己交互使用的 Codex：`hic ask`、`hic serve` 和评测都让 Codex 在 Apptainer 沙箱里以完全访问运行。
+第一条路上，Claude Code 和 Codex 都不经询问就运行 hic 的分析命令（`hic list`、`describe`、`samples`、`query`、`measure`、`compare`、`register`、`wait` 等读和跑的命令），别的什么都不限制。Claude Code 由技能说明这一点；对 Codex，`hic setup agents`（安装程序会运行它）写一个 Codex 自己的规则文件 `~/.codex/rules/hicagent.rules`，列的是同一组命令：Codex 在沙箱外运行这些命令，因为它们要在项目文件夹里写工作文件夹 `./hic`、要启动容器，沙箱不允许。你的 Codex 沙箱模式和批准设置不变：`hic python`、`hic ask`、`hic clean`、`hic setup`、`hic export` 以及其他所有命令照旧经过它们。`hic setup agents --remove` 会删掉这个文件。
+
+不在终端里用 Codex（`codex exec`，写在脚本里）时，在不是 git 仓库的文件夹里要多加一个选项：
+
+```sh
+codex exec --skip-git-repo-check "Register my maps in /data/project/maps as project and check their quality"
+```
+
+在 Codex 的沙箱根本起不来的机器上（不允许用户命名空间，比如 Ubuntu 24.04），hic 的命令照样能跑，但其他所有命令都会失败（`bwrap: Creating new namespace failed`），包括读结果文件：在那里用 `--sandbox danger-full-access` 启动 Codex（安装程序的最后一行和 `hic doctor` 会在那种机器上这么说）。这只关系到你自己的 Codex：`hic ask` 和 `hic serve` 让 Codex 以完全访问运行。
 
 ///
 

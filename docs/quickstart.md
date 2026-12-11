@@ -76,7 +76,8 @@ records makes the session's page, with its figures; reload for later answers.
 <figure markdown>
 ![The session's page: the question, the agent's answer, what the answer rests on, with the problems and the choices opened](img/quickstart/walk-result-page.png)
 <figcaption markdown>**1** the agent's answer; **2** the problems that limit it; **3** the choices it depends on and who
-made each. Everything under "What this answer rests on" comes from the run's records, not from the agent.</figcaption>
+made each. The answer is the agent's; what it rests on comes from the run's records, each record opened from the call
+number beside a claim.</figcaption>
 </figure>
 
 ## 4. Ask a follow-up

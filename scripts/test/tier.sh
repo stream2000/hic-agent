@@ -8,7 +8,8 @@
 #   Paths given: only they run; a path that does not exist stops the run (exit 2) before anything else.
 #
 # What it does, in order:
-#   1. uses the active Conda environment; compiles every .py file of the checkout (scripts/test/syntax_check.py)
+#   1. uses the active Conda environment; compiles every .py file of the checkout (scripts/test/syntax_check.py),
+#      and src/ and assets/ again under the Python bin/hic runs (HICRUN_PYTHON, else /usr/bin/python3)
 #      and stops with exit 4 naming the file that does not parse; checks this host's environment (Python 3.12,
 #      PyYAML, pytest, xdist, ...) and stops with exit 3 and the reason when something is missing;
 #   2. copies the checkout to a private scratch directory and runs there, so a test never writes into the
@@ -49,6 +50,17 @@ claim_run "$tier" || exit 3
 if ! python "$src/scripts/test/syntax_check.py" "$src" > "$out/SYNTAX.txt" 2>&1; then
     cat "$out/SYNTAX.txt"; echo "not run: syntax errors (record: $out/SYNTAX.txt)"
     rm -rf "$work"; exit 4
+fi
+# the runtime and the asset set also under the Python bin/hic runs (HICRUN_PYTHON, else /usr/bin/python3, often older
+# than the environment's): a construct only a newer Python parses breaks hic there
+launcher_python=${HICRUN_PYTHON:-/usr/bin/python3}
+if [[ -x "$launcher_python" ]]; then
+    for part in src assets; do
+        if [[ -d "$src/$part" ]] && ! "$launcher_python" "$src/scripts/test/syntax_check.py" "$src/$part" >> "$out/SYNTAX.txt" 2>&1; then
+            cat "$out/SYNTAX.txt"; echo "not run: $part does not parse under $launcher_python, which bin/hic runs (record: $out/SYNTAX.txt)"
+            rm -rf "$work"; exit 4
+        fi
+    done
 fi
 if ! python "$src/scripts/test/summary.py" preflight > "$out/PREFLIGHT.txt" 2>&1; then
     cat "$out/PREFLIGHT.txt"; echo "not run: $host is not fit for tests (see above); record: $out/PREFLIGHT.txt"

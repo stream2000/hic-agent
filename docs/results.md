@@ -18,16 +18,20 @@ data, the number of calls and of problems (coloured only when there are some), t
 session's folder on the server, to copy into a shell. The list on the **left** holds the page's sections in the order
 you read them, then each call with a dot for its state and its time:
 
-- **Overview**: the answer, what it rests on and the figures.
-    - **Answer**: what the agent wrote, word for word. Its opening is shown, up to its first sub-heading; the rest
-      opens under *Read the whole answer*. The values in the first paragraph, the conclusion, are marked.
-    - **What it rests on**: made from the run's records, not by the agent. A short table lists each failed call, each
-      problem, each choice the agent, the lab or the data made, and each open fork, with the call it comes from. Folded
-      under it: **What was run** (each call, its data and the settings that differ from the default), **Choices the
-      answer depends on** (each analysis choice with its value and who set it: the agent, a library default with
-      its reason, or the data), **What to be careful about** (each problem once, with the calls that raised it) and
-      **Where the data did not settle it** (the open forks).
-    - **Figures**: two a row, each with where it came from; a figure drawn from the calls' tables says what to look for.
+- **Overview**: the answer the agent wrote, laid out by question and joined to the run's records.
+    - **In short** (when there are several questions): the conclusion of each, as the agent wrote it, with a link.
+    - **One section per question**: the conclusion first (its values marked), the figure it rests on with *What was
+      done* and *What it depends on* beside it, then the agent's tables. Each number the agent cites carries a small
+      marker, the number of the call it comes from: click it and that call's **record** opens in place. Under each
+      figure and table, *Computed on* says, from the records, on which maps, chromosomes, resolution and depth its
+      calls computed, and which settings the agent changed.
+    - **Records behind this answer**, at the foot of each section: one chip per call the section cites. A record gives
+      what the call computed on, the choices set by the agent or by a library rule (the rest counted as defaults),
+      what to keep in mind, its main reading and a link to its page. A call that failed and was run again is the
+      *Earlier try* of the call that ran it again, and neither is counted as failed; a caveat of the design several
+      calls share (one unit a condition) is said once.
+    - **Calls no answer uses, and the run as a whole**, folded at the end: the other calls' records, questions stopped
+      before an answer, the figures the answer does not show, the run in a few lines, how to take it home.
 - **Figures**: every figure of the session: those drawn from the calls' tables, the agent's own, the calls' own.
 - **Calls**: each call with its analysis, data, result and time.
 - **Files**: the session's folder ([below](#looking-at-the-files-of-a-session)); on the pages of `hic ui` and `hic serve`,
@@ -35,7 +39,7 @@ you read them, then each call with a dot for its state and its time:
 - **Log**: the agent's steps, a list on the left and the step you choose on the right: a command with what it printed,
   or a message as the agent wrote it. A command that ran a hic call shows the call's dot and links to it.
 
-![A session page: the question with its state, the summary card, the list of sections and calls on the left, the answer's opening, what it rests on and the figures](images/session-page.png)
+![A session page: the title with its state, the summary card, the list of sections and calls on the left, and the answer by question with the records behind it](images/session-page.png)
 
 Each call opens on its own page, with the session's list still on the left: its result page (below), its tables and
 figures, its files.
@@ -120,8 +124,8 @@ Each form has one place where you see it. All four occur in the compartment comp
     question:
 
     ```text
-    | saddle strength, own E1 classes (log2 change) | +1.06 (A +0.547, B +0.516) | no test |
-    | saddle strength, fixed UT classes (log2 change) | +0.805 | no test |
+    | saddle strength, own E1 classes (main: how strongly each map segregates on its own layout; log2 change) | +1.06 (A +0.547, B +0.516) | no test |
+    | saddle strength, fixed UT classes (how much of the UT layout is left; log2 change) | +0.805 | no test |
     ```
 
 </div>

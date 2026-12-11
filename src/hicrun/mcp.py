@@ -22,6 +22,7 @@ SUPPORTED = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 NAME = 'hicagent'
 
 _STRING = {'type': 'string'}
+_SESSION = {'type': 'string', 'description': 'the session id hic_run or hic_submit gave'}
 TOOLS = [
     {'name': 'hic_list', 'title': 'hic list',
      'description': 'Every verified query, measure and method note, one line each, grouped by analysis (hic list '
@@ -39,13 +40,17 @@ TOOLS = [
     {'name': 'hic_datasets', 'title': 'hic datasets', 'description': 'The registered datasets: name and registration.',
      'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'hic_samples', 'title': 'hic samples',
-     'description': 'A dataset\'s samples: condition, unit, cohort, pairs, resolutions, registered feature files, notes '
-                    'and defaults (hic samples <dataset>).',
-     'inputSchema': {'type': 'object', 'properties': {'dataset': _STRING}, 'required': ['dataset']}},
+     'description': 'A dataset\'s samples: condition, unit, cohort, pairs, resolutions, registered feature files and the '
+                    'pipeline\'s own results (one line a kind; detail=true: each path), notes and defaults (hic samples '
+                    '<dataset>); depth=true adds each map\'s contacts and resolution (hic samples --depth).',
+     'inputSchema': {'type': 'object', 'properties': {'dataset': _STRING, 'detail': {'type': 'boolean', 'default': False},
+                                                      'depth': {'type': 'boolean', 'default': False}},
+                     'required': ['dataset']}},
     {'name': 'hic_history', 'title': 'hic history',
-     'description': 'One line per session and call of the work folder, newest last: the call numbers hic_result '
-                    'takes (hic history -n N).',
-     'inputSchema': {'type': 'object', 'properties': {'n': {'type': 'integer', 'description': 'the last N; 0: all'}}}},
+     'description': 'The sessions and one line per call: the call numbers hic_result takes. session=<the id hic_run '
+                    'or hic_submit gave> shows that one.',
+     'inputSchema': {'type': 'object', 'properties': {'session': _SESSION, 'all': {'type': 'boolean', 'default': False},
+                                                      'n': {'type': 'integer', 'description': 'with all: the last N; 0: all'}}}},
     {'name': 'hic_result', 'title': "a call's result page",
      'description': "A call's result page (RESULT.md; page=card or report beside it). page=files lists what the call "
                     "wrote, its jobs' tables and figures included; file=<name> reads a table a page of rows at a time "
@@ -57,9 +62,10 @@ TOOLS = [
          'from_row': {'type': 'integer', 'default': 1}},
          'required': ['call']}},
     {'name': 'hic_problems', 'title': 'hic problems',
-     'description': "Every problem of this work folder's calls, once, with the open forks and the decisions the calls "
-                    'used (PROBLEMS.md): read it before answering.',
-     'inputSchema': {'type': 'object', 'properties': {}}},
+     'description': "Every problem of your session's calls, once, with the open forks and the decisions the calls "
+                    'used (PROBLEMS.md): read it before answering. session=<the id hic_run or hic_submit gave> '
+                    'keeps to that session.',
+     'inputSchema': {'type': 'object', 'properties': {'session': _SESSION, 'all': {'type': 'boolean', 'default': False}}}},
     {'name': 'hic_methods', 'title': 'hic methods',
      'description': 'A methods section drafted from a run\'s ledger: commits, images, parameters and sources (hic '
                     'methods [<session>|<number>] [--bib]).',
@@ -71,6 +77,11 @@ TOOLS = [
 
 class ToolError(ValueError):
     pass
+
+
+def _session(given):
+    """The session hic_history and hic_problems read: the one given, else None (every call of the server)."""
+    return str(given) if given else None
 
 
 def _argv(name, args):
@@ -91,11 +102,13 @@ def _argv(name, args):
     if name == 'hic_samples':
         if not args.get('dataset'):
             raise ToolError('give dataset (hic_datasets lists them)')
-        return ['samples', str(args['dataset'])]
-    if name == 'hic_history':
-        return ['history'] + (['-n', str(int(args['n']))] if args.get('n') is not None else [])
-    if name == 'hic_problems':
-        return ['problems']
+        return ['samples', str(args['dataset'])] + (['--detail'] if args.get('detail') else []) + (
+            ['--depth'] if args.get('depth') else [])
+    if name in ('hic_history', 'hic_problems'):
+        one = None if args.get('all') else _session(args.get('session'))
+        scope = ['--session', one] if one else ['--all']
+        return (['history'] + (['-n', str(int(args['n']))] if args.get('n') is not None else []) + scope
+                if name == 'hic_history' else ['problems'] + scope)
     if name == 'hic_methods':
         return ['methods'] + ([str(args['run'])] if args.get('run') else []) + (['--bib'] if args.get('bib') else [])
     raise ToolError(f'no tool {name!r}; tools: {", ".join(t["name"] for t in TOOLS)}')

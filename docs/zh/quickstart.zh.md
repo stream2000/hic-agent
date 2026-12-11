@@ -1,10 +1,10 @@
 ---
 title: "快速开始"
 status: current
-source: "docs/quickstart.md (git blob 3da3de1163c4)"
+source: "docs/quickstart.md (git blob 8de0841062ae)"
 ---
 
-> 中文镜像，以英文原文 `docs/quickstart.md` 为准（git blob 3da3de1163c4，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。图在英文页上。
+> 中文镜像，以英文原文 `docs/quickstart.md` 为准（git blob 8de0841062ae，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。图在英文页上。
 
 # 快速开始
 
@@ -58,7 +58,7 @@ I registered both maps as demo_rad21, with conditions UT and IAA on mm10. [...]
 hic ui
 ```
 
-打开 `http://127.0.0.1:8765`（从笔记本上要先 `ssh -L 8765:127.0.0.1:8765 <host>`）。agent 记下的每个回答都会生成 session 的页面和图；后来的回答刷新即可看到。英文页上的截图标出三块：**1** agent 的回答；**2** 限制它的问题；**3** 它依赖的选择以及每个由谁定。"What it rests on" 下的内容来自运行记录，不是 agent 写的。
+打开 `http://127.0.0.1:8765`（从笔记本上要先 `ssh -L 8765:127.0.0.1:8765 <host>`）。agent 记下的每个回答都会生成 session 的页面和图；后来的回答刷新即可看到。英文页上的截图标出三块：**1** agent 的回答；**2** 限制它的问题；**3** 它依赖的选择以及每个由谁定。回答是 agent 写的；它依据的东西来自运行记录，点结论旁的调用编号就打开那次调用的记录。
 
 ## 4. 追问
 

@@ -1,0 +1,155 @@
+"""The serve_resume_on_wait trial: under hic serve, `hic wait` hands a long call over, the agent ends its turn, and the
+queue resumes the agent's conversation when the call ends (hicrun.calls.hand_over, hicrun.setup.ask, jobs.Queue)."""
+import json
+import os
+from pathlib import Path
+
+from hicrun import calls, config, runlog, settings
+from hicrun.serve import jobs
+from hicrun.setup import ask
+
+from test_serve import queue_env, work  # noqa: F401  (fixtures)
+
+
+def _call(work, call_id, running=True, sid='s1'):
+    folder = work / runlog.CALLS
+    folder.mkdir(exist_ok=True)
+    rec = {'id': call_id, 'pid': os.getpid(), 'host': os.uname().nodename, 'kind': 'measure', 'name': 'm',
+           'label': None, 'started': '2026-12-11T05:00:00+09:00', 'state': 'running' if running else 'ended',
+           'session_id': sid, 'jobs_total': 4, 'jobs_done': 1}
+    if not running:
+        result = work / 'm' / 'RESULT.md'
+        result.parent.mkdir(exist_ok=True)
+        result.write_text('page\n')
+        rec.update(status='ok', number=3, result=str(result))
+    (folder / f'{call_id}.json').write_text(json.dumps(rec))
+    return rec
+
+
+def test_the_setting_is_off_by_default_and_hic_wait_hands_over_only_under_its_variable(monkeypatch):
+    assert settings.BY_KEY['serve_resume_on_wait'].default is False
+    seen = []
+    monkeypatch.setattr(calls, 'wait', lambda key, most, every: seen.append('wait') or 0)
+    monkeypatch.setattr(calls, 'hand_over', lambda key, every: seen.append('hand_over') or 3)
+    monkeypatch.delenv(calls.HAND_OVER_ENV, raising=False)
+    monkeypatch.setenv(runlog.SESSION_ENV, 's1')
+    assert calls.main(['wait', 'abc123']) == 0 and seen == ['wait']        # hic ask on the command line, an own agent
+    monkeypatch.setenv(calls.HAND_OVER_ENV, '1')
+    assert calls.main(['wait', 'abc123']) == 3 and seen == ['wait', 'hand_over']
+
+
+def test_a_call_still_running_after_a_minute_is_handed_over_and_one_that_ends_is_waited_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'work', lambda: tmp_path)
+    monkeypatch.setenv(runlog.SESSION_ENV, 's1')
+    (tmp_path / 'sessions' / 's1').mkdir(parents=True)
+    _call(tmp_path, 'abc123')
+    now, lines = [0.0], []
+    clock = dict(sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
+    assert calls.hand_over('abc123', out=lines.append, **clock) == 3
+    assert now[0] >= calls.HAND_OVER_AFTER                         # it waited its minute first
+    assert json.loads(calls.waiting_file('s1').read_text())['calls'] == ['abc123']
+    assert 'End your turn now' in lines[-1] and 'abc123' in lines[-1]
+    assert ask.handed_over('s1', tmp_path) == ['abc123']
+    _call(tmp_path, 'abc123', running=False)
+    assert ask.handed_over('s1', tmp_path) == []                   # ended: nothing to hold for
+    calls.waiting_file('s1').unlink()
+    assert calls.hand_over('abc123', out=lines.append, **clock) == 0 and not calls.waiting_file('s1').exists()
+    text = calls.woken_text(['abc123'])
+    assert '[abc123] measure m: ok (run log line 3)' in text and 'Read it whole:' in text
+
+
+def test_the_agents_resume_a_conversation_by_its_id():
+    first = ask.agent_command('claude', 'claude', Path('/s'), Path('/w'), None, 'off')
+    again = ask.agent_command('claude', 'claude', Path('/s'), Path('/w'), None, 'off', 'u-1')
+    assert '--resume' not in first and again == first + ['--resume', 'u-1']
+    codex = ask.agent_command('codex', 'codex', Path('/s'), Path('/w'), 'm', 'host')
+    resumed = ask.agent_command('codex', 'codex', Path('/s'), Path('/w'), 'm', 'host', 't-1')
+    assert resumed == codex[:-1] + ['resume', 't-1', '-']           # exec's options, then `resume <id> -`
+
+
+def test_a_paused_job_is_resumed_when_its_calls_end_and_a_cancel_stops_them(queue_env, monkeypatch):  # noqa: F811
+    sid = jobs.submit('q', [], None)
+    folder = queue_env / 'sessions' / sid
+    record = json.loads((folder / 'session.json').read_text())
+    record.update(status='paused', waiting_on=['abc123'], agent_session='u-1', pid=None)
+    ask.write_session(folder, record)
+    _call(queue_env, 'abc123', sid=sid)
+    started = []
+
+    class Child:
+        def poll(self):
+            return 1                     # it ended at once: a paused record is not a failure
+    monkeypatch.setattr(jobs.subprocess, 'Popen', lambda argv, **kw: started.append(argv[-1]) or Child())
+    queue = jobs.Queue()
+    queue.tick()
+    assert started == [] and jobs.status(sid)['status'] == 'paused'
+    assert jobs.paused_text(jobs.status(sid)).startswith('Paused until call abc123 (m, jobs 1/4) ends')
+    _call(queue_env, 'abc123', running=False, sid=sid)
+    queue.tick()
+    assert started == [sid]
+    queue.tick()
+    assert jobs.status(sid)['status'] == 'paused'                   # the child's end did not fail it
+    _call(queue_env, 'abc123', sid=sid)
+    stopped = []
+    monkeypatch.setattr('hicrun.detach.stop', lambda s, w: stopped.append(s) or ['abc123'])
+    monkeypatch.setattr(jobs.session_folder, 'finish', lambda *a, **k: None)
+    assert jobs.cancel(sid) == 'stopped' and stopped == [sid]
+    assert jobs.status(sid)['stopped_calls'] == ['abc123']
+
+
+def test_a_running_job_lists_what_each_finished_call_found(queue_env, monkeypatch):  # noqa: F811
+    page = queue_env / 'm' / 'RESULT.md'
+    page.parent.mkdir()
+    page.write_text('# measure m: ok\n\n## Result\n### readings\n| reading | value |\n|---|---|\n'
+                    '| n_called (boundaries called) | UT 881, IAA 964 |\n| other | 1 |\n')
+    rows = [{'call': 4, 'kind': 'measure', 'name': 'm', 'status': 'ok', 'session_id': 's1', 'result': str(page)},
+            {'call': 5, 'kind': 'measure', 'name': 'x', 'status': 'failed', 'session_id': 's1', 'result': 'ValueError: no'},
+            {'call': 6, 'kind': 'measure', 'name': 'm', 'status': 'ok', 'session_id': 's2', 'result': str(page)}]
+    monkeypatch.setattr(jobs.runlog, 'calls_of', lambda work=None: rows)
+    assert jobs.finished('s1') == ['4. measure m: ok — n_called: UT 881, IAA 964', '5. measure x: failed']
+
+
+def test_a_follow_up_queues_the_next_turn_of_a_finished_job_and_keeps_the_first_answer(queue_env):  # noqa: F811
+    sid = jobs.submit('Do boundaries weaken?', [], None)
+    folder = queue_env / 'sessions' / sid
+    record = json.loads((folder / 'session.json').read_text())
+    try:
+        jobs.submit('And at 10 kb?', session=sid)
+        raise AssertionError('a queued job took a follow-up')
+    except ValueError as exc:
+        assert 'when it has ended' in str(exc)
+    record.update(status='done', ended='2026-12-11T13:00:00+09:00')
+    ask.write_session(folder, record)
+    try:
+        jobs.submit('And at 10 kb?', session=sid)
+        raise AssertionError('a job without its conversation took a follow-up')
+    except ValueError as exc:
+        assert 'new job' in str(exc)
+    record['agent_session'] = 'u-1'
+    ask.write_session(folder, record)
+    (folder / 'answer.md').write_text('They weaken.\n')
+    assert jobs.submit('And at 10 kb?', session=sid) == sid
+    record = json.loads((folder / 'session.json').read_text())
+    assert record['status'] == 'queued' and [t['question'] for t in record['turns']] == ['Do boundaries weaken?',
+                                                                                        'And at 10 kb?']
+    assert (folder / 'answer-1.md').read_text() == 'They weaken.\n' and record['turns'][1]['answer'] == 'answer-2.md'
+
+
+def test_a_job_whose_agent_asks_the_person_takes_their_reply_and_queues_it(queue_env):  # noqa: F811
+    from hicrun.serve import mcp_http
+    sid = jobs.submit('Do compartments change?', [], None)
+    folder = queue_env / 'sessions' / sid
+    record = json.loads((folder / 'session.json').read_text())
+    record.update(status='asking', asks='Are the two replicates biological or technical?', agent_session='u-1', pid=None)
+    ask.write_session(folder, record)
+    text = mcp_http.job_text(sid)
+    assert 'The agent asks: Are the two replicates biological or technical?' in text and f'session="{sid}"' in text
+    assert jobs.submit('Biological: two cultures.', session=sid) == sid      # a reply, not a follow-up
+    record = json.loads((folder / 'session.json').read_text())
+    assert record['status'] == 'queued' and record['reply'] == 'Biological: two cultures.' and 'turns' not in record
+    assert record['exchanges'][0]['asks'].startswith('Are the two') and 'asks' not in record
+    try:
+        jobs.reply(sid, 'again')
+        raise AssertionError('a job that asks nothing took a reply')
+    except ValueError as exc:
+        assert 'asks nothing' in str(exc)

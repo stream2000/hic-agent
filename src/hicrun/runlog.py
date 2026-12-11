@@ -393,9 +393,15 @@ def _record(work, call):
     _replace(work / PROBLEMS_PAGE, result.problems_page(calls))
 
 
-def problems_text(work=None):
-    """PROBLEMS.md, or a line saying that no call of this work folder has ended yet."""
+def problems_text(work=None, session=None):
+    """PROBLEMS.md, or a line saying that no call of this work folder has ended yet. With `session`: the same page made
+    from that session's calls only (a shared server holds every user's calls in one work folder)."""
     p = problems_path(work)
+    if session:
+        mine = [c for c in calls_of(work) if c.get('session_id') == session]
+        if not mine:
+            return f'No call of session {session} has ended yet.\n'
+        return result.problems_page(mine).replace('# Problems of this run', f'# Problems of session {session}', 1)
     return p.read_text() if p.exists() else f'No call has ended in {p.parent} yet: {p.name} is written when one does.\n'
 
 

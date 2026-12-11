@@ -23,20 +23,26 @@ A **session** is one question with its calls and answer: from `hic ask`, `hic se
 chat that ran `hic session start`. A bare `hic` names the last one. `hic ui` shows the same history in the browser:
 each question with its answer, each call with its result page, problems and figures. A session also gets a
 **report** when it ends in `hic ask` or `hic serve`, and each time an agent records its answer in its own chat
-(`hic session answer`). It is `report/report.html` in the session folder: the answer beside the
-calls, which rule or setting settled each analysis choice, each problem once, the choices left open (open forks)
-and figures drawn from the output
-tables. No model writes any of it.
+(`hic session answer`). It is `report/report.html` in the session folder: the answer the agent wrote, by
+question, joined to the run's records: each number it cites opens the record of its call (what it computed on, which
+rule or setting settled each analysis choice, what to keep in mind), each figure and table says what its calls computed
+on, and what no answer uses is folded at the end. The agent writes the answer (`hic session answer --help` says how);
+the records part is made from the records only.
 
 ## Write the methods
 
-`hic methods <session>` drafts a methods section from the call log of that run, not from what a model remembers:
+`hic methods <session>` drafts a methods section from the call log of that run, not from what a model remembers.
+It opens with a paragraph a paper can take (the data, the analyses by what they measure, the tools and their
+versions, the settings the run gave), then the details it is drawn from:
 
 ```text
-# Methods: Do the A/B compartments change when cohesin is removed (IAA) compared with untreated cells (UT)?
+# Methods
 
-Contact maps of dataset demo_rad21 (mm10, IAA 1 map, UT 1 map) were analysed with hicrun 0.9.0 (HiCAgent; commit c40c0b2084) and its asset set (commit fbcfa65ec9, content edab2bfebee6). The registered query compartment_comparison ran with reference=UT, condition=IAA (the other parameters at their defaults: others=all, samples=all, resolution=100000, chroms=autosomes, …). It ran the measures map_weights, map_depth, compartment_eigenvector, …: 100 jobs (64 computed, 36 reused from earlier identical jobs), each the measure's registered recipe in a container image (custardpy-slim-3.6.1: Python 3.10.13, cooler 0.9.3, cooltools 0.7.0, …). …
+Hi-C contact maps of dataset demo_rad21 (mm10, IAA 1 map, UT 1 map) were analysed with HiCAgent (hicrun 0.9.0, commit c40c0b2084; asset set commit fbcfa65ec9). The analyses measured A/B compartments and subcompartments (compartment_eigenvector, compartment_strength, …) and map depth, preparation and reproducibility (map_weights, map_depth), through the registered query compartment_comparison. Each analysis ran its registered recipe in a container image: custardpy-slim-3.6.1 (Python 3.10.13, cooler 0.9.3, cooltools 0.7.0, …). Settings given in the run: compartment_comparison reference=UT, condition=IAA; every other parameter took the asset set's documented default, listed below with its source.
 
+Drafted from the records of session 20261210-095925-b6d8, 2026-12-10, which asked: "Do the A/B compartments change when cohesin is removed (IAA) compared with untreated cells (UT)?" The details below are what the paragraph is drawn from; the readings and what they mean are on the result pages.
+
+## Calls
 ## Parameters as run
 ## Software
 ## References

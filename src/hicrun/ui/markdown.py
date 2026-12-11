@@ -13,8 +13,10 @@ TOKEN = re.compile(
     r'|\*\*(?P<bold>.+?)\*\*|(?<!\w)\*(?P<emphasis>[^*]+)\*|(?<!\w)_(?P<underscore>[^_]+)_(?!\w)'
 )
 LIST = re.compile(r'^\s*([-+*]|\d+[.)])\s+(.+)')
+BREAK = re.compile(r'<br\s*/?>', re.I)
 DIVIDER = re.compile(r'\s*:?-{3,}:?\s*$')
-LOCAL_PATH = re.compile(r'(?<![\w/])(?:\.{1,2})?/(?!/)[^\s<>"`|]+|\b[\w.-]+\.(?:md|tsv|csv|txt|json)\b')
+LOCAL_PATH = re.compile(r'(?<![\w/])(?:\.{1,2})?/(?!/)[^\s<>"`|]+'
+                        r'|\b[\w.-]+(?:/[\w.@+-]+)*\.(?:md|tsv|csv|txt|json|png|svg|jpe?g|pdf)\b')
 
 
 def _destination(text, start):
@@ -122,6 +124,10 @@ def render(text, resolve=None, *, autolink=None, prepare_table=None):
     def inline_text(text):
         return inline(text, resolve, autolink)
 
+    def cell_text(text):
+        # a line break written in a table cell (`<br>`, the one way Markdown has): kept as one, everything else escaped
+        return '<br>'.join(inline_text(part) for part in BREAK.split(text))
+
     def flush():
         if paragraph:
             blocks.append(f'<p>{inline_text(" ".join(paragraph))}</p>')
@@ -166,7 +172,7 @@ def render(text, resolve=None, *, autolink=None, prepare_table=None):
             header = cells(line)
             if prepare_table:
                 header, rows = prepare_table(section, header, rows)
-            blocks.append(table(header, rows, inline_text))
+            blocks.append(table(header, rows, cell_text))
         elif re.fullmatch(r'\s*(?:-{3,}|\*{3,}|_{3,})\s*', line):
             flush()
             blocks.append('<hr>')

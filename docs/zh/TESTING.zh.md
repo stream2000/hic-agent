@@ -1,10 +1,10 @@
 ---
 title: "测试"
 status: current
-source: "docs/TESTING.md (git blob 1eba9176bab9)"
+source: "docs/TESTING.md (git blob 12ebac505a51)"
 ---
 
-> 中文镜像，以英文原文 `docs/TESTING.md` 为准（git blob 1eba9176bab9，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/TESTING.md` 为准（git blob 12ebac505a51，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 测试
 
@@ -36,7 +36,7 @@ scripts/test/clean_env.sh                                  # 在没有实验室�
 
 `tier.sh` 使用当前激活的 Conda 环境（`environment.yml`）。它依次：
 
-1. 编译检出里的每个 `.py` 文件（`scripts/test/syntax_check.py`），遇到解析不了的文件就以退出码 4 停下并指名该文件；检查环境（Python 3.12、PyYAML、pytest、pytest-timeout、pytest-xdist），缺什么就以退出码 3 停下并说明原因；
+1. 编译检出里的每个 `.py` 文件（`scripts/test/syntax_check.py`），再用 `bin/hic` 所用的 Python（`HICRUN_PYTHON`，否则 `/usr/bin/python3`，版本常常更旧）编译一遍 `src/` 和 `assets/`，遇到解析不了的文件就以退出码 4 停下并指名该文件；检查环境（Python 3.12、PyYAML、pytest、pytest-timeout、pytest-xdist），缺什么就以退出码 3 停下并说明原因；
 2. 把检出复制到一个私有的临时目录（`HICAGENT_TEST_SCRATCH`，默认 `~/.cache/hicagent/tests`）并在那里运行，所以测试从不写进启动它的目录。它使用 `PYTEST_WORKERS`（若设置；`0` 表示串行），其次 `HICAGENT_MAX_PROCS`，再其次取 `nproc` 和 32 中较小的；
 3. 在 `<runs>/tests/<date-time-host-tier-pid>/` 下写出 `SUMMARY.md`、`junit.xml` 和 `pytest.log`（`runs` 来自 `hicagent_config`，默认 `~/.local/share/hicagent/runs`），并打印摘要。超过 20 秒的测试会在摘要里点名。
 

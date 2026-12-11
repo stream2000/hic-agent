@@ -81,26 +81,30 @@ def _stem(word):
     return w[:-3] + 'y' if w.endswith('ies') else w[:-1] if w.endswith('s') and not w.endswith('ss') else w
 
 
-def _words(text):
-    return {_stem(w) for w in re.findall(r'[A-Za-z0-9]+', str(text or ''))}
+def _has(given, text):
+    """Whether every word of `given` is part of a word of `text`, case aside: a prefix or any part of it (`boundar`,
+    `insul`, `compartment` in `subcompartments`), a plural or singular (`boundary` in `boundaries`)."""
+    words = re.findall(r'[a-z0-9]+', str(text or '').lower())
+    words += [_stem(w) for w in words]
+    return all(any(part in w or _stem(part) in w for w in words)
+               for part in re.findall(r'[a-z0-9]+', str(given).lower()))
 
 
 def list_groups(keyword=None):
     """(keyword, heading, entries) in catalog order, with (name, kind, title) for each entry. A word that is not a
-    keyword (`TAD`, `boundary`, `insulation`) picks the keyword whose title or id has it, else the entries whose name
-    or title has it."""
+    keyword (`TAD`, `boundar`, `insulation`) picks the keyword whose title or id has it (_has: as a part of a word,
+    case aside), else the entries whose name or title has it."""
     kws = keywords()
     words = None
     if keyword is not None:
         try:
             keyword = resolve_keyword(keyword, [*kws, METHODS])
         except KeyError:
-            stem = _stem(keyword)
-            hits = [k for k, title in kws.items() if stem in _words(title) | _words(k.replace('_', ' '))]
+            hits = [k for k, title in kws.items() if _has(keyword, title) or _has(keyword, k.replace('_', ' '))]
             if len(hits) == 1:
                 keyword = hits[0]
             else:
-                words, keyword = stem, None
+                words, keyword = keyword, None
     groups = {k: [] for k in kws}
     for kind, records in (('query', queries()), ('measure', measures())):
         for name, record in sorted(records.items()):
@@ -111,10 +115,10 @@ def list_groups(keyword=None):
                            for name, record in sorted(methods().items())]
     titles = {**kws, METHODS: 'Method notes (a decision that applies across measures)'}
     if words is not None:
-        groups = {k: [e for e in entries if words in _words(e[0].replace('_', ' ')) | _words(e[2])]
+        groups = {k: [e for e in entries if _has(words, e[0].replace('_', ' ')) or _has(words, e[2])]
                   for k, entries in groups.items()}
         if not any(groups.values()):
-            raise KeyError(f'no keyword or asset has the word {words!r}; keywords: {", ".join([*kws, METHODS])}')
+            raise KeyError(f'no keyword, asset name or title has {words!r}; keywords: {", ".join([*kws, METHODS])}')
     return [(key, titles.get(key, key), entries) for key, entries in groups.items()
             if entries and keyword in (None, key)]
 
@@ -172,6 +176,44 @@ def shared_parameters():
     a name that means the same in every measure; describe uses them where a measure has no text of its own."""
     path = config.assets() / 'parameters.yaml'
     return (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
+
+
+@lru_cache(maxsize=None)
+def shared_columns():
+    """The set's shared column meanings (`columns.yaml`): {key: text}, a key naming one column or several joined by
+    '/', `<x>` standing for any column name; describe prints them for the columns a table does not describe itself."""
+    path = config.assets() / 'columns.yaml'
+    return (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
+
+
+def _column_names(key):
+    """The column names a `columns:` key gives: one, or several joined by '/', where a part with no underscore after a
+    first part with one replaces its last piece (gc_rho_E1/E2/E3 = gc_rho_E1, gc_rho_E2, gc_rho_E3)."""
+    parts = [p.strip() for p in str(key).split('/')]
+    stem = parts[0].rsplit('_', 1)[0] + '_' if '_' in parts[0] else ''
+    return [parts[0]] + [p if '_' in p or not stem else stem + p for p in parts[1:]]
+
+
+def column_meaning(column, own=None, record=None):
+    """The meaning of `column`: its table's own text (`own`: the table's `columns:`, keys read by _column_names), else
+    the text the name has in another table of the measure (`record`), else the shared one (shared_columns), else None.
+    A name is matched exactly first, then as a pattern (`<...>` or `*` for any text; `<x>` in the text is filled in)."""
+    import re
+    others = [spec.get('columns') or {} for spec in ((record or {}).get('outputs') or {}).values() if isinstance(spec, dict)]
+    tables = [t for t in (own or {}, *others, shared_columns()) if t]
+    for table in tables:
+        for key, text in table.items():
+            if text is not None and column in _column_names(key):
+                return str(text)
+    for table in tables:
+        for key, text in table.items():
+            for one in _column_names(key):
+                if text is None or not ('<' in one or '*' in one):
+                    continue
+                found = re.fullmatch(re.sub(r'<[^>]+>|\\\*', '(.+)', re.escape(one)), column)
+                if found:
+                    return str(text).replace('<x>', found.group(1)) if '<x>' in one else str(text)
+    return None
 
 
 def param_entry(key, entry):

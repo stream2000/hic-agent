@@ -23,7 +23,6 @@ def work(tmp_path, monkeypatch):
     (tmp_path / 'config.yaml').write_text('cores: 2\n')
     config.config.cache_clear()
     monkeypatch.delenv(runlog.SESSION_ENV, raising=False)
-    monkeypatch.delenv('HICRUN_MODE', raising=False)
     yield tmp_path
     config.config.cache_clear()
 
@@ -94,15 +93,11 @@ def test_the_session_page_uses_the_answer_html_the_run_wrote_without_its_scripts
     assert 'call-1.html' in (site / 'session-20261209-000000-abcd-calls.html').read_text()
 
 
-def test_the_answer_opens_with_its_conclusion_marked_and_folds_the_rest_at_its_first_sub_heading():
-    answer = ('<div class="prose"><p>The slope is \u22121.12 in UT, 0.7% pass, 2.5e7 bp, call 3, between 0.1\u20131 Mb, '
-              'gpt-6.2-astra, 0.9.0 <code>-1.5</code> <a href="x">0.5</a></p><p>Also 0.039.</p>'
-              '<p><strong>What I made</strong></p><p>A table of 1.07.</p></div>')
-    lead, rest = ui.answer_parts(answer)
-    marks = lambda html: [part.split('</mark>')[0] for part in html.split('<mark class="n">')[1:]]
-    assert marks(lead) == ['\u22121.12', '0.7%', '2.5e7'] and 'Also 0.039.' in lead      # the conclusion only
-    assert rest == '<p><strong>What I made</strong></p><p>A table of 1.07.</p>'           # folded from its sub-heading
-    assert ui.answer_parts('<div class="prose"><p>Short.</p></div>')[1] == ''
+def test_the_conclusion_has_its_values_marked_and_nothing_else():
+    html = ('<p>The slope is \u22121.12 in UT, 0.7% pass, 2.5e7 bp, call 3, between 0.1\u20131 Mb, gpt-6.2-astra, 0.9.0 '
+            '<code>-1.5</code> <a href="x">0.5</a></p>')
+    marks = [part.split('</mark>')[0] for part in ui.highlight(html).split('<mark class="n">')[1:]]
+    assert marks == ['\u22121.12', '0.7%', '2.5e7']
 
 
 def test_the_log_pairs_each_command_with_what_it_printed(tmp_path):
@@ -165,18 +160,6 @@ def test_the_report_is_one_standalone_page_and_the_public_one_leaves_out_the_age
         report.build(work, 'nope')
 
 
-def test_the_run_mode_is_batch_unless_said_and_a_batch_session_gets_no_report(work, monkeypatch):
-    assert report.mode() == 'batch'
-    monkeypatch.setenv('HICRUN_MODE', 'interactive')
-    assert report.mode() == 'interactive'
-    monkeypatch.setenv('HICRUN_MODE', 'bogus')
-    with pytest.raises(ValueError, match='one of batch, interactive'):
-        report.mode()
-    folder = _session(work, mode='batch')
-    session_folder.finish(work, '20261209-000000-abcd', report=True)
-    assert not (folder / 'report').exists() and (folder / 'README.md').is_file()
-
-
 @pytest.fixture
 def queue_env(work, monkeypatch):
     monkeypatch.setattr(profiles, 'load', lambda: [{'name': 'Claude Code', 'harness': 'claude', 'model': '', 'env': {},
@@ -190,7 +173,7 @@ def queue_env(work, monkeypatch):
 def test_submit_records_a_queued_session_with_its_spec_and_refuses_what_cannot_run(queue_env):
     sid = jobs.submit('Do boundaries weaken?', ['demo'], 'Claude Code', via='web', user='lab')
     record = json.loads((queue_env / 'sessions' / sid / 'session.json').read_text())
-    assert record['status'] == 'queued' and record['mode'] == 'interactive'
+    assert record['status'] == 'queued' and 'mode' not in record
     assert record['spec']['submitted_by'] == 'lab' and record['spec']['via'] == 'web'
     assert record['spec']['profile'] == {'name': 'Claude Code', 'harness': 'claude', 'model': ''}
     assert 'env' not in json.dumps(record)
@@ -221,6 +204,40 @@ def test_the_queue_starts_the_oldest_first_and_no_more_than_the_limit(queue_env,
     monkeypatch.setenv('HICRUN_SERVE_MAX_JOBS', '3')
     queue.tick()
     assert started == ids
+
+
+def test_no_limit_unless_the_owner_sets_one_and_a_queued_job_says_what_it_waits_behind(queue_env, monkeypatch):
+    monkeypatch.delenv('HICRUN_SERVE_MAX_JOBS', raising=False)
+    monkeypatch.setattr(jobs.config, 'cores', lambda: 40)
+    assert jobs.max_jobs() is None                               # unset: every question starts when submitted
+    monkeypatch.setenv('HICRUN_SERVE_MAX_JOBS', '1')            # a setting the person gives wins
+    assert jobs.max_jobs() == 1
+    first, second = jobs.submit('q1', [], None), jobs.submit('q2', [], None)
+    assert jobs.waiting(first) is None                           # the place is free: it starts at once
+    assert jobs.waiting(second)['ahead'] == 1
+    assert jobs.waiting_text(jobs.waiting(second)).startswith('Waiting in the queue: 1 queued question(s) before it')
+    monkeypatch.setenv('HICRUN_SERVE_MAX_JOBS', '3')
+    assert jobs.waiting(second) is None                          # a place is free: it starts at once
+    monkeypatch.delenv('HICRUN_SERVE_MAX_JOBS')
+    assert jobs.waiting(second) is None                          # no limit: nothing waits
+    with pytest.raises(ValueError, match='whole number from 1'):
+        jobs.submit('q3', [], None, cores=10 ** 6)
+    sid = jobs.submit('q4', [], None, cores='4')
+    assert json.loads((queue_env / 'sessions' / sid / 'session.json').read_text())['spec']['cores'] == 4
+
+
+def test_links_follow_the_address_the_request_came_to(monkeypatch):
+    from hicrun import serve, settings
+    monkeypatch.setattr(settings, 'get', lambda key: '')
+    monkeypatch.setitem(serve.PORT, 'value', 8790)
+    assert serve.base_url() == 'http://127.0.0.1:8790'
+    with serve.request_host('127.0.0.1:18791'):                  # an ssh tunnel on another local port
+        assert serve.base_url() == 'http://127.0.0.1:18791'
+    with serve.request_host('evil/"><script>'):                  # not a host[:port]: ignored
+        assert serve.base_url() == 'http://127.0.0.1:8790'
+    monkeypatch.setattr(settings, 'get', lambda key: 'https://lab.example.org/hic/')
+    with serve.request_host('127.0.0.1:18791'):                  # serve_public_url wins
+        assert serve.base_url() == 'https://lab.example.org/hic'
 
 
 def test_a_child_that_ends_without_a_record_fails_its_session(queue_env, monkeypatch):
@@ -278,7 +295,8 @@ def test_the_mcp_endpoint_adds_the_job_tools_and_a_submitted_question_can_be_rea
 def test_a_finished_job_reads_back_with_its_answer_and_what_it_rests_on(queue_env, monkeypatch):
     _two_calls(queue_env, monkeypatch)
     text = mcp_http.job_text('20261209-000000-abcd')
-    assert 'Boundaries weaken.' in text and 'callers=insulation' in text and '/session-20261209-000000-abcd' in text
+    assert 'Boundaries weaken.' in text and 'Set by the agent: window 3 (1, 2)' in text
+    assert '/session-20261209-000000-abcd' in text
 
 
 def test_the_server_serves_the_submit_page_and_refuses_a_bad_submission(queue_env, monkeypatch):
@@ -448,17 +466,18 @@ def test_a_figure_of_several_measures_gets_its_tracks_from_the_session_and_rende
     assert figures.main(['render', 'both', str(tmp_path / 'work' / 'jobs' / 'm2' / 'g-0'),
                          str(tmp_path / 'work' / 'jobs' / 't1' / 's1-0'), '--out', str(tmp_path / 'cli')]) == 0
     made('x9', 'other', ['b.tsv'])                    # a job of a measure the figure does not draw is refused
-    with pytest.raises(SystemExit, match='not these job folders: other'):
+    with pytest.raises(SystemExit, match='not these: other'):
         figures.main(['render', 'both', str(tmp_path / 'work' / 'jobs' / 'm2' / 'g-0'),
                       str(tmp_path / 'work' / 'jobs' / 'x9' / 'other-0'), '--out', str(tmp_path)])
 
 
 def test_the_report_takes_one_of_each_figure_before_a_second_of_any(tmp_path, monkeypatch):
     from hicrun import figures
-    planned = [({'name': n, 'title': n}, [k], None) for k, n in enumerate(['map', 'map', 'map', 'map', 'loops', 'scc'])]
+    planned = [({'name': n, 'title': n}, [figures.Job(k, f'/j/{k}')], None)
+               for k, n in enumerate(['map', 'map', 'map', 'map', 'loops', 'scc'])]
     monkeypatch.setattr(figures, 'plan', lambda *a: planned)
     monkeypatch.setattr(figures, 'layout', lambda assets=None: {'figures': {'max': 4}})
-    monkeypatch.setattr(figures, 'render', lambda figure, jobs, path, tracks=None: {'name': figure['name'], 'job': jobs[0],
+    monkeypatch.setattr(figures, 'render', lambda figure, jobs, path, tracks=None: {'name': figure['name'], 'job': jobs[0].label,
                                                                                      'file': path.name})
     entries = figures.render_session(None, [], None, tmp_path)
     assert [(e['name'], e['job']) for e in entries] == [('map', 0), ('map', 1), ('loops', 4), ('scc', 5)]
@@ -733,8 +752,6 @@ def test_the_remote_agent_gets_the_skills_guide_and_each_profiles_own_code_rule(
                                                     'note': '', 'own_code': 'off'}])
     monkeypatch.setattr(ask, 'engine_name', lambda: 'apptainer')
     monkeypatch.setattr(serve.assets, 'refs', lambda: [], raising=False)
-    from hicrun import sandbox
-    monkeypatch.setattr(sandbox, 'available', lambda: True)
     text, _ = mcp_http.call('hic_profiles', {})            # the own-code clause is said per profile, where one is chosen
     assert f'- Boxed (claude); {mcp_http.OWN_CODE[True]}' in text and f'- Kept (claude); {mcp_http.OWN_CODE[False]}' in text
     assert not (config.work() / 'sessions').exists() or not any((config.work() / 'sessions').iterdir())

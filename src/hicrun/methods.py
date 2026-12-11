@@ -153,15 +153,13 @@ def methods(key=None, work=None, bib=False):
         if r.get('kind') == 'measure':
             changed.setdefault(r.get('measure'), set()).update((r.get('changed') or {}).keys())
     queries = [r for r in rows if r.get('kind') == 'query']
+    date = min((str(t.get('time'))[:10] for t in tops if t.get('time')), default='')
     measures = list(dict.fromkeys(j.get('measure') for j in jobs if j.get('measure')))
     commit = prov.get('assets_commit')
     known = catalog.images() if images else {}
 
-    out = [f'# Methods: {question or title}', '']
-    if question:
-        out += [f'From {title} of {config.work()}.', '']
-    # the paragraph
-    words = []
+    # the paragraph a paper takes (data, the analyses by what they measure, the tools and their versions, the settings
+    # the run set), then the details it is drawn from; every word from the records of the run
     datasets = {}
     for row in rows:
         if name := row.get('dataset'):
@@ -178,27 +176,47 @@ def methods(key=None, work=None, bib=False):
             details.extend(f'{condition} {count} map{"s" if count != 1 else ""}'
                            for condition, count in sorted(counts.items()))
         data.append(f'{name} ({", ".join(details)})' if details else name)
-    words.append(f'Contact maps of dataset{"s" * (len(data) > 1)} {"; ".join(data) or "(not recorded)"} were '
-                 'analysed with hicrun '
-                 f'{prov.get("hicrun_version") or ""} (HiCAgent; commit {_short(prov.get("core_commit"))}) and its '
-                 f'asset set (commit {_short(commit)}'
-                 + (f', content {prov["assets_digest"]}' if prov.get('assets_digest') else '') + ').')
-    for q in queries:
-        spec = (_record_at('query', q.get('query'), commit)[0].get('parameters') or {})
-        default = {k: (v or {}).get('default') if isinstance(v, dict) else v for k, v in spec.items()}
-        values = {k: v for k, v in (q.get('params') or {}).items() if v not in (None, '')}
-        given = ', '.join(f'{k}={_value(v)}' for k, v in values.items() if k not in default or v != default[k])
-        rest = ', '.join(f'{k}={_value(v)}' for k, v in values.items() if k in default and v == default[k])
-        words.append(f'The registered query {q.get("query")} ran with {given or "its defaults"}'
-                     + (f' (the other parameters at their defaults: {rest})' if given and rest else '') + '.')
+    words = [f'Hi-C contact maps of dataset{"s" * (len(data) > 1)} {"; ".join(data) or "(not recorded)"} were analysed '
+             f'with HiCAgent (hicrun {prov.get("hicrun_version") or "(version not recorded)"}, commit '
+             f'{_short(prov.get("core_commit"))}; asset set commit {_short(commit)}).']
+    if measures:
+        kinds = {}
+        for m in measures:
+            # by the analysis keyword the measure names first; hicrun's own steps (compare) are no asset
+            kw = (_record_at('measure', m, commit)[0].get('keywords') or [None])[0]
+            kinds.setdefault(kw or ('comparisons between conditions' if m == 'compare' else 'other steps'), []).append(m)
+        titles = catalog.keywords()
+        compared = [r for r in rows if r.get('kind') == 'compare']
+        against = [x for x in dict.fromkeys((r.get('design') or {}).get('reference') for r in compared) if x]
+        said = {'compare': 'compare: ' + ', '.join(dict.fromkeys(str(r.get('value')) for r in compared if r.get('value')))
+                + (f' against {_joined(against)}' if against else '')} if compared else {}
+        what = [f'{_lower(titles.get(kw, kw))} ({", ".join(said.get(m, m) for m in ms)})' for kw, ms in kinds.items()]
+        words.append('The analyses measured ' + _joined(what)
+                     + (f', through the registered quer{"ies" if len(queries) > 1 else "y"} '
+                        + _joined(list(dict.fromkeys(q.get("query") for q in queries))) if queries else '') + '.')
+    if images:
+        words.append('Each analysis ran its registered recipe in a container image: '
+                     + '; '.join(f'{n} ({_tools(known.get(n))})' for n in images) + '.')
+    settings = [f'{q.get("query")} {s}' for q in queries for s in [_query_given(q, commit)[0]] if s]
+    settings += [f'{m} ' + ', '.join(f'{k}={"|".join(params[m][k])}' for k in params.get(m, {}) if k in changed.get(m, ()))
+                 for m in measures if changed.get(m, set()) & set(params.get(m, {}))]
+    words.append((f'Settings given in the run: {"; ".join(settings)}; every other parameter' if settings
+                  else 'Every parameter') + ' took the asset set\'s documented default, listed below with its source.')
+    out = ['# Methods', '', ' '.join(' '.join(w.split()) for w in words), '']
+    out += [f'Drafted from the records of {title}' + (f', {date}' if date else '')
+            + (f', which asked: "{asked}"' + ('' if asked[-1:] in '.?!' else '.') if (asked := ' '.join(
+                str(question or '').split())) else '.')
+            + ' The details below are what the paragraph is drawn from; the readings and what they mean are on the '
+            'result pages.', '']
+    ran = [f'The registered query {q.get("query")} ran with {given or "its defaults"}'
+           + (f' (the other parameters at their defaults: {rest})' if given and rest else '') + '.'
+           for q in queries for given, rest in [_query_given(q, commit)]]
     if measures:
         new, reused = sum(1 for j in jobs if not j.get('reused')), sum(1 for j in jobs if j.get('reused'))
-        words.append(f'It ran the measures {", ".join(measures)}: {len(jobs)} jobs ({new} computed, {reused} reused '
-                     'from earlier identical jobs), each the measure\'s registered recipe in a container image')
-        words[-1] += (' (' + '; '.join(f'{n}: {_tools(known.get(n))}' for n in images) + ').') if images else '.'
-    words.append('Parameters not set by the call took the defaults recorded in the asset set, with the sources given '
-                 'below.')
-    out += [' '.join(' '.join(w.split()) for w in words), '']
+        ran.append(f'It ran the measures {", ".join(measures)}: {len(jobs)} jobs ({new} computed, {reused} reused '
+                   'from earlier identical jobs).')
+    if ran:
+        out += ['## Calls', '', ' '.join(ran), '']
     if params:
         out += ['## Parameters as run', '', '`*`: set by the call; the others are the measure\'s defaults.', '']
         for m in measures:
@@ -244,6 +262,24 @@ def methods(key=None, work=None, bib=False):
         else:
             out.append('No source carries a DOI: the plain list above is what the assets record.')
     return '\n'.join(out).rstrip() + '\n'
+
+
+def _query_given(row, commit):
+    """(the parameters a query call set apart from its defaults, the others it ran with) as 'k=v, ...' each."""
+    spec = (_record_at('query', row.get('query'), commit)[0].get('parameters') or {})
+    default = {k: (v or {}).get('default') if isinstance(v, dict) else v for k, v in spec.items()}
+    values = {k: v for k, v in (row.get('params') or {}).items() if v not in (None, '')}
+    return (', '.join(f'{k}={_value(v)}' for k, v in values.items() if k not in default or v != default[k]),
+            ', '.join(f'{k}={_value(v)}' for k, v in values.items() if k in default and v == default[k]))
+
+
+def _lower(title):
+    """A keyword title inside a sentence: its first letter lower case, unless the word is an acronym (TADs, A/B)."""
+    return title[:1].lower() + title[1:] if title[1:2].islower() else title
+
+
+def _joined(items):
+    return items[0] if len(items) == 1 else ', '.join(items[:-1]) + ' and ' + items[-1] if items else ''
 
 
 WORK = re.compile(r'^(.+?\b(?:19|20)\d\d\b.*?\d+:[\w.-]*\d)(.*)$')

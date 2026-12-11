@@ -20,8 +20,9 @@ From a laptop: https://hicagent.japaneast.cloudapp.azure.com/docs/serve.html#fro
 ```
 
 The port is the `ui_port` setting, 8765, or `--port`; if the port is taken it uses the next free one and prints that
-one. It binds to 127.0.0.1 and has no accounts. If you forward to a different local port, set `serve_public_url` so
-the links in the replies match.
+one. It binds to 127.0.0.1 and has no accounts. The links in the replies use the address your agent reached it at,
+so a forward to a different local port needs nothing more; set `serve_public_url` only when the users reach it at
+another address than their agent does (a proxy).
 
 /// details | A shared machine, a password, opening it to a network, keeping it running
 
@@ -126,36 +127,45 @@ log step by step: [The session page](results.md#the-session-page).
 /// tab | Hand the question over
 
 Click New question at the top of the pages and type the question, or call `hic_submit` from an agent with the
-question as the user asked it. A headless agent on the server (Claude Code or Codex, with the model you choose) answers
+question as the user asked it. An agent on the server (Claude Code or Codex, with the model you choose) answers
 it with HiCAgent. A first run on large maps can take an hour or more (a rerun reuses every finished job). Call
 `hic_job` with `wait=50` again until it ends, or come back to it later: the job goes on either way, and while it runs
 `hic_job` lists the calls made so far. Polling faster only fills the conversation.
 When it ends you get the answer with what it rests on: how each analysis choice was settled, the problems to
 handle, the choices left open (open forks) and the figures worth looking at. A long answer is read in parts (`hic_job id=<id> from=<n>`).
 
-Use this for a whole analysis: the headless agent works on the server as the evaluation runs it, with hic and with
-code of its own (a figure, a table) in a sandbox, and its conversation is recorded.
+Use this for a whole analysis: the headless agent works on the server as your own agent there, with hic and with
+code of its own (a figure, a table), and its conversation is recorded.
 
 **The model and the own code.** The Submit page has a Model list beside Agent: the models the chosen profile's agent
 can use here, the profile's default first, and other… for any full model id (`hic_submit model=`; `hic_profiles` lists
 the same). hic keeps no list of model names: they are read from the agent and its configuration (a profile's own
 gateway, when it answers `/v1/models`; Codex's model catalog, `codex debug models`; Claude Code's aliases, as its
 `--help` names them). A name the agent rejects fails the job at once, with the agent's own message on the page and in
-`hic_job`. A profile whose agent cannot start here (not logged in, its sandbox does not start) is shown as unavailable,
+`hic_job`. A profile whose agent cannot start here (not logged in, or it does not start) is shown as unavailable,
 with the reason and the fix, and `hic_submit` refuses it the same way; a job that could not start shows Needs action
 with the fix, and Run again after it. Under
-Advanced, Own code offers the modes that can run on this machine (`hic_submit own_code=`; empty is the profile's
-setting); what each mode means and who may choose it are in
+Advanced, How it runs chooses between **interactive** (the default: you come back to it, the agent may stop with a
+question for you and goes on from your reply, and it draws figures that help a reader) and **headless** (it runs to the
+end with no questions: where it is unsure it takes the reasonable default and writes it under "What it depends on";
+its page puts the conclusion, then the analysis process step by step, then what it depends on, figures folded). The
+library does the same either way; `hic_submit run=interactive|headless`, `hic ask --headless`. Cores gives the question a core budget (`hic_submit cores=`; empty is the server's default): its calls use
+it, and the agent is told to give its own scripts the same number. Own code offers the modes that can run on this
+machine (`hic_submit own_code=`; empty is the profile's setting); what each mode means and who may choose it are in
 [The headless agent's own code](#the-headless-agents-own-code). The agent, the model and the own-code mode a job ran
 with are recorded and shown in its page's summary card and the line under it, and Run again starts from them. An agent
 working through the tools leaves both out unless you ask for one.
+
+**A follow-up.** When a job has ended, Follow-up on its page, or `hic_submit session=<id>` with the new question, asks
+the same agent to go on. It resumes that job's conversation, with the same data and profile, so it keeps what it read
+and ran. The answer joins the same session page, after the first, as in a chat session.
 
 ///
 
 //// tab | Run the analysis yourself
 
 Your own agent (for example Claude in a desktop app) finds an analysis with `hic_list` and `hic_describe`, runs it
-with `hic_run` and reads the result. `hic_run` runs `hic query`, `hic measure`, `hic compare` and `hic register`
+with `hic_run` and reads the result. `hic_run` runs `hic query`, `hic measure`, `hic compare`, `hic register` and `hic figure`
 only, as an agent with a shell would, so a long call is not ended by your agent's own time limit.
 
 /// details | A whole exchange, call by call
@@ -204,7 +214,7 @@ A follow-up is quick either way: a job that already ran in the same project fold
 |---|---|
 | list what a call wrote | `hic_result` with `page=files`: its files and its jobs' and steps' tables and figures (names, sizes, rows of each table; paths relative to the server's `./hic`, as in every reply) |
 | read a table or a text file | `hic_result` with `file=<name>`: one page at a time, the header with every page, `from_row` to go on |
-| get a figure | `hic_result` with `file=<a .png>`, or `hic_job` with `figure=N` for a finished job |
+| get a figure | `hic_result` with `file=<a .png>` (a call's own figure: `file=figures/<figure>.png`, named on its page), or `hic_job` with `figure=N` for a finished job |
 | see the result page and its figures | the page link that `hic_job` and a finished `hic_run` give, opened in your browser through the tunnel |
 | download the whole run | the link `/export-<session>.zip` that `hic_job`, a finished `hic_run` and the session page (Download) give: the standalone package (the export bundle) `hic export --zip` makes. It unpacks to the session folder's layout with its README on top, beside the result pages, the recorded inputs and the replay recipe |
 | work on the server | the folder each reply ends with ("Folder on the server"), the same folder as "On the server" in the session page's summary card |
@@ -246,9 +256,9 @@ files a call wrote and the dataset files; no other file on the server.
 | Tool | What it does |
 |---|---|
 | `hic_list`, `hic_describe`, `hic_datasets`, `hic_samples` | find and read analyses and datasets (read-only) |
-| `hic_history`, `hic_result`, `hic_problems`, `hic_methods` | read what the calls and jobs did: sessions and calls, result pages, the tables and figures a call wrote, problems, a methods draft |
-| `hic_run` | run `hic query`, `measure`, `compare` or `register` on the server, as a call of a session; `argv=["guide"]` returns the guide |
-| `hic_profiles`, `hic_submit`, `hic_job`, `hic_cancel` | hand a question to a headless agent: profiles, submit, state and answer, cancel (`hic_cancel` with a `hic_run` session stops its calls) |
+| `hic_history`, `hic_result`, `hic_problems`, `hic_methods` | read what the calls and jobs did: sessions and calls, result pages, the tables and figures a call wrote, problems, a methods draft. `session=` (the id `hic_run` or `hic_submit` gave) keeps `hic_history` and `hic_problems` to one session |
+| `hic_run` | run `hic query`, `measure`, `compare`, `register` or `figure` on the server, as a call of a session; `argv=["guide"]` returns the guide |
+| `hic_profiles`, `hic_submit`, `hic_job`, `hic_cancel` | hand a question to an agent on the server (`run=interactive` or `headless`): profiles, submit, state and answer, cancel (`hic_cancel` with a `hic_run` session stops its calls) |
 
 Your agent reads as the local skill does, what it needs when it needs it. In every conversation it gets a few lines
 (what HiCAgent is, that it is not on the server, the guide to read before the first analysis, the page link) and one
@@ -258,38 +268,27 @@ there, how to give an assembly the files do not record, how to wait for a run.
 
 ## The headless agent's own code
 
-The agent that answers a handed-over question is the agent the evaluation measures, Claude Code or Codex as the
-profile says: it runs hic and code of its own, and a sandbox keeps it safe, the same Apptainer sandbox the evaluation
-runs both in. Claude Code runs with its permission prompts skipped, Codex with full access and no approvals, inside a
-private root (a temporary folder only you can read, removed when the run ends). It sees, read-write, the server's `./hic`
-(its session folder is in it), the images and the references (fetched or built on first need, as outside), the
-folder of the dataset files and the download folder (`data`), so it registers maps itself, a public URL included; read-only, hic,
-the asset set and the files the datasets name. A file elsewhere on the server is visible only when it is
-registered or given with the question. Its own Python scripts run in one of the images; the nested job containers
-start inside it as they do outside. A Codex profile's `env` may name a `CODEX_HOME` (a gateway's `config.toml` and
-the model catalog it names): it is bound into the sandbox.
+The agent that answers a handed-over question is your own agent, Claude Code or Codex as the profile says, run on the
+server by the account that runs `hic serve`: it sees and does what that agent does in your shell there, with the same
+files, PATH, tools, Python and network. Claude Code runs with its permission prompts skipped, Codex with full access
+and no approvals. Its prompt asks it to write only in its session folder and the work folder, and never to change the
+input files.
 
-/// details | The sandbox, the login inside it, machines without Apptainer, per-profile modes
+/// details | The login and the trust it needs, per-profile modes
 
-The agent's login is in the sandbox: its credentials file is bound into its home, and a profile's `env` (an API key)
-is in its environment, so whoever may submit a question can have the agent print them. On a lab server with no
-accounts that is the same trust as the shell; bind `hic serve` to a network only for people you would give that login.
-Only hic's, Anthropic's and the shell-timeout variables, the proxies and the profile's own keys go into the sandbox.
+The agent runs with that account's login and rights, and a profile's `env` (an API key) is in its environment (never
+on a command line), so whoever may submit a question can have the agent read or change what that account can. On a lab
+server with no accounts that is the same trust as the shell; bind `hic serve` to a network only for people you would
+give that account, and on a machine you share start it with `--auth` ([Start it](#start-it)).
 
 When the run ends, however it ends, any hic call the agent left running is stopped (the session records which), as
 nobody reads it any more; a rerun reuses its finished jobs.
 
-Where Apptainer does not run the jobs (a Mac, a Docker-only machine), there is no such sandbox: headless Claude Code
-runs hic's analysis commands and the reading commands only, and Codex runs in its own workspace sandbox, from which
-Docker or Podman start the jobs. `hic doctor` (Own code) says which, and so does the `access:` line of each run
-(`own code off (no sandbox here): ...`). On an Apptainer host where no sandbox starts, Codex is refused. The operator can
-change this per profile in `profiles.yaml` (beside the config file), the same for both: `own_code: off` keeps a
-profile to the restricted way everywhere, and `own_code: host` skips the permission prompts (Codex: full access) with
-no sandbox, at the operator's risk. A profile with no `own_code` takes the mode chosen at submit
-([Hand the question over](#two-ways-to-use-it)), and a mode that cannot run on this machine is refused there with the
-reason; a profile with `own_code` set keeps it and refuses another value, which is how an operator removes a mode for
-everyone. With no accounts, anyone who can reach the server can submit a question with `own_code=host`; `--auth`
-([Start it](#start-it)) limits that to those who have the password.
+The operator can set `own_code: off` for a profile in `profiles.yaml` (beside the config file): headless Claude Code
+then runs hic's analysis commands and the reading commands only, and Codex runs in its own workspace sandbox, from which
+Docker or Podman start the jobs (on an Apptainer host it is refused). `hic doctor` (Own code) and the `access:` line of
+each run say which mode ran. A profile with no `own_code` takes the mode chosen at submit
+([Hand the question over](#two-ways-to-use-it)); a profile with `own_code` set keeps it and refuses another value.
 
 ///
 
@@ -299,8 +298,15 @@ Set with `hic settings set <key> <value> --reason "..."` or on the Settings page
 
 | Setting | What it sets |
 |---|---|
-| `serve_max_jobs` | questions run at the same time (default 2) |
+| `serve_max_jobs` | questions run at the same time (default: no limit, each starts when submitted; each question uses the cores given with it, or all); set it to queue the rest, and a queued question's reply and page say how many questions it waits behind |
 | `serve_asset_refs` | library versions the Submit page and `hic_submit` offer besides the running one ([Defaults and the library](customize.md#change-the-library)) |
-| `serve_public_url` | the address put in the links the tools return, when you reach the server through a forward on another port |
+| `serve_public_url` | the address put in the links the tools return (default: the address the agent's request came to) |
+| `serve_resume_on_wait` | trial, off by default: the headless agent hands a long wait over to the server (below) |
+
+**`serve_resume_on_wait` (trial).** When the headless agent runs `hic wait` on a call that still runs after a minute,
+the agent ends its turn, and the server resumes its conversation with the call's result when the call ends. Nothing
+runs the agent while it waits, so shell time limits and a restart of the server do not touch it. Meanwhile the page and
+`hic_job` say "Paused until call X ends", and Cancel stops the call. The answer and the report are those of a run
+that never paused.
 
 **Next:** [Coming back and replaying](reproduce.md).

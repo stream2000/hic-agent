@@ -1,10 +1,10 @@
 ---
 title: "验证过的 Hi-C 分析：`hic` 与 `import hicrun`"
 status: current
-source: "src/hicrun/USAGE.md (git blob 0f313737ae84)"
+source: "src/hicrun/USAGE.md (git blob a84ec1e29426)"
 ---
 
-> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 0f313737ae84，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob a84ec1e29426，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 验证过的 Hi-C 分析：`hic` 与 `import hicrun`
 
@@ -45,29 +45,30 @@ hic list [keyword]                      # 所有查询、量与方法说明（�
 hic describe <name> ...                 # 选资产：回答什么 / 不回答什么
 hic describe <name> --detail            # 参数（默认值、来源）、决策点、局限
 hic datasets                            # 已登记的数据集
-hic samples <dataset> [--depth]         # 条件、单位、队列、配对、分辨率、特征文件、备注、登记文件
+hic samples <dataset> [--depth] [--detail]   # 条件、单位、队列、配对、分辨率、特征文件（--detail：每个文件的路径）、备注
 hic query <name> <dataset> reference='<cond>' condition='<cond>' [key=value ...]
 hic measure <name> <dataset> --samples a,b [key=value ...]   # 读另一次调用的表的输入（loops=、objects= 等）接受一个文件或那次调用：它的文件夹、运行日志编号或调用 id
 hic compare <table.tsv|measure call> <dataset> --value <col> --reference '<cond>' [--units registry|pooled|samples|<field>]   # 给一次量的调用（文件夹、运行日志编号或调用编号），也会给出旁边的读数，和结果对象一样
 hic register <name> <file|folder|URL> ... [--condition <sample>=<label>] [--replicate <sample>=<N>] [--assembly <build>]   # 把用户自己的接触图登记成数据集
 hic wait [<call id>|<number> ...] [--max 9m]   # 在后台跑的调用：有调用往前走时印一行，最后给出它的 RESULT.md
-hic history                             # 本工作目录的会话和调用，本地时间
+hic history [--all]                     # 你的会话及其调用（不在会话里，或加 --all：所有会话和调用），本地时间；hic problems 也接受 --all
 hic session start "<question>" | ask "<follow-up>" | answer [--file F]   # 在你自己的对话里：把问题、调用和你的答案记成一个会话
 hic ledger [kind] [--json]              # 本工作目录已计算的全部记录（接管道时输出 JSON 行）
 hic methods [<session>|<number>] [--bib]   # 从那次运行的记账起草方法段落
 hic python <script> [args]              # 运行你自己的、`import hicrun` 的脚本（hic 自己的 Python：不一定有 numpy 或 pandas）
 hic doctor                              # 哪些已就绪；缺的每一项给出修好它的命令
+                                        # 安装或 hic 出错、它自己的消息没说清时：hic doctor 指出的文件夹里 docs/faq.md#troubleshooting
 hic clean [--dry-run]                   # 腾盘：只删 hic 自己取来、能再取的东西
 ```
 
-- 用户点名、但还没登记的文件或文件夹（`.mcool`、`.cool`、`.hic`，每个一个样本，在本机或在公开网址上；文件夹给出它下面的接触图，每个样本一个：先 .mcool，再 .cool，再 .hic，并打印取了哪些）：`hic register` 把它们登记成一个数据集（组装版本从文件里读；网址会下载一次并记下，和 `--url` 记下本机文件的下载地址一样，导出时可以重新取），然后用它的名字。文件就在原处给：同名的文件（一个样本一个文件夹）按这些文件夹命名，形如 `<条件>_rep<N>` 的名字读出条件和重复号；`--replicates biological`（或 `technical`）只在用户或数据的记录说明了时才给，登记这些重复是什么，比较就按它数单位；用户说明的配对和批次（比如样本表）用 `--paired-control <sample>=<control>` 和 `--batch <sample>=<batch>` 登记。用户没说重复是生物学重复还是技术重复，或者文件里没写基因组版本时，先问用户，再比较条件。从流程的样本文件夹（CustardPy）登记时，它还记下图旁边已有的东西：流程质控（pairtools 统计，或 `.hic` 旁边 Juicer 的统计；`library_batches` 把它和从图里读到的组成并排打印），以及作为特征文件登记的已经做过的环调用（HiCCUPS、Mustache）和 Fit-Hi-C 的显著接触（bin 对，不是环调用）。读到了什么它会打印出来；文件没记下基因组版本时，最后一行说明这一点，并给出补上它的命令（`hic register <name> --assembly <build>`），和接触图染色体长度矛盾的版本会被拒绝。用同一个名字再登记（同样的文件，或不给文件）只改给出的东西，并打印改了什么。
+- 用户点名、但还没登记的文件或文件夹（`.mcool`、`.cool`、`.hic`，每个一个样本，在本机或在公开网址上；文件夹给出它下面的接触图，每个样本一个：先 .mcool，再 .cool，再 .hic，并打印取了哪些）：`hic register` 把它们登记成一个数据集（组装版本从文件里读；网址会下载一次并记下，和 `--url` 记下本机文件的下载地址一样，导出时可以重新取），然后用它的名字。文件就在原处给：同名的文件（一个样本一个文件夹）按这些文件夹命名，形如 `<条件>_rep<N>` 的名字读出条件和重复号；`--replicates biological`（或 `technical`）只在用户或数据的记录说明了时才给，登记这些重复是什么，比较就按它数单位；用户说明的配对和批次（比如样本表）用 `--paired-control <sample>=<control>` 和 `--batch <sample>=<batch>` 登记。用户没说重复是生物学重复还是技术重复，或者文件里没写基因组版本时，先问用户，再比较条件。从流程的样本文件夹（CustardPy）登记时，它还记下图旁边已有的东西：流程质控（pairtools 统计，或 `.hic` 旁边 Juicer 的统计；`library_batches` 把它和从图里读到的组成并排打印），以及作为特征文件登记的已经做过的环调用（HiCCUPS、Mustache）、Fit-Hi-C 的显著接触（bin 对，不是环调用）和 Arrowhead 的接触结构域；还有流程自己的结果所在的文件夹（`Eigen/`、`InsulationScore/`、`TAD/`），没有量会读它们：要把实验室的结果和库的结果并排时，把它们当文件读。读到了什么它会打印出来；样本名看起来是更少几个条件的重复时（`Hap1-A`、`Hap1-B`；`Control_1`、`Control_3`），它把每个样本登记成各自的条件，并打印一行建议的 `hic register <name> --condition … --replicate …`：先和用户核对这样分组对不对，再运行；文件没记下基因组版本时，最后一行说明这一点，并给出补上它的命令（`hic register <name> --assembly <build>`），和接触图染色体长度矛盾的版本会被拒绝。用同一个名字再登记（同样的文件，或不给文件）只改给出的东西，并打印改了什么。
 - 之后再回来：只打 `hic` 会说出上一次会话，`hic history` 列出所有会话，`hic ui` 在浏览器里显示每次调用和结果，`hic export <session> <folder>` 写出一个导出包，不用 agent 就能从记账重跑这次运行的作业并核对输出。`hic methods` 是草稿：要对着结果页核对。
-- 用户要看图或要分享结果时：`hic session answer` 会生成这次会话的报告，里面有各次调用的表画出的图；`hic ui` 里这次会话的页面显示它，`hic report <session> --public` 写出一份不带路径、可以发出去的副本。把这些指给用户，不要自己画图或另写页面。
+- 分析有库内图的调用，结束时就画好这张图；它的结果页在 Figures 下写出文件名，`hic figure render <figure> <call>...` 用几次调用画一张图（几个位点并排）。把这些给用户看，只有它们表达不了的才自己画。这次会话的报告就是你的回答按问题排好、连着运行记录：每个回答按 `hic session answer --help` 说的写（结论在前，它依据的图，每个数标出来自哪次调用）；`hic ui` 里这次会话的页面显示它，`hic report <session> --public` 写出一份不带路径、可以发出去的副本，所以不用自己另做页面。
 
 - `hic query` 只接受其定义页列出的参数（`label=`、`units=`、`cores_per_job=` 属于 `hic measure`；`depth_draws=` 只在查询页列出时才能用）。
-- `hic samples <dataset>` 列出的登记文件需按路径传入。它的 `features` 列和表下面的清单列出每个样本登记的特征文件（发表的环列表、峰）：这是别的运行的结果，没有量会自己去读它们；要用时把它交给接收这类文件的输入（`reference_loops calls={name: path}`、`loop_strength loops=`）。
+- `hic samples <dataset> --detail` 列出的登记文件需按路径传入。它的 `features` 列给出每个样本登记的特征文件个数（发表的环列表、结构域调用、峰），表下面的清单每类一行；`--detail` 给出每个样本的文件和路径，以及流程自己的结果的路径。这是别的运行的结果，没有量会自己去读它们；要用时把它交给接收这类文件的输入（`reference_loops calls={name: path}` 或 `domains=`、`loop_strength loops=`）。
 - 登记里没有的条件名会被拒绝，报错列出每个条件和它的样本。
-- 在宿主机上运行 `hic` 和 `import hicrun`，不要在 `apptainer exec` 里面：每个作业在它自己的镜像里启动，在容器内发起的调用会被拒绝并说明原因。
+- 在宿主机上运行 `hic` 和 `import hicrun`，不要在 `apptainer exec` 里面：每个作业在它自己的镜像里启动，在容器内发起的调用会被拒绝并说明原因。`hic` 因为你自己的沙箱或权限失败时（只读文件系统、你的工具拒绝的命令），停下来告诉用户要给什么权限（`hic` 要在它运行的文件夹里写 `./hic`，并启动容器）；不要用别的办法重做这个分析。
 
 ## Python
 

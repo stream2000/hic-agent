@@ -14,7 +14,10 @@ a handed-over question runs the agents with the operator's logins). There is no 
 
 Batch runs (the evaluation launchers) do not use it."""
 import argparse
+import contextlib
+import contextvars
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,9 +28,28 @@ LOOPBACK = ('127.0.0.1', 'localhost', '::1', '0.0.0.0', '::')
 PORT = {'value': 8765}          # the port the server bound (ui.serve sets it)
 
 
+# the address the request being answered was sent to (its Host header), set while an MCP request is answered: a client
+# behind an ssh tunnel on another local port reached the server there, and so will its user's browser
+REQUEST_HOST = contextvars.ContextVar('hicrun_serve_request_host', default='')
+HOST = re.compile(r'(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?')
+
+
 def base_url():
-    """The address put in the links the tools return: serve_public_url, else this server on 127.0.0.1."""
-    return (settings.get('serve_public_url') or f'http://127.0.0.1:{PORT["value"]}').rstrip('/')
+    """The address put in the links the tools return: serve_public_url, else the address the request came to (its
+    Host header: the port of the caller's tunnel), else this server on 127.0.0.1."""
+    host = REQUEST_HOST.get()
+    return (settings.get('serve_public_url') or (f'http://{host}' if host else f'http://127.0.0.1:{PORT["value"]}')
+            ).rstrip('/')
+
+
+@contextlib.contextmanager
+def request_host(value):
+    """Within it, base_url() builds links on `value` (a request's Host header; one that is no host[:port] is ignored)."""
+    token = REQUEST_HOST.set(value if value and HOST.fullmatch(value) else '')
+    try:
+        yield
+    finally:
+        REQUEST_HOST.reset(token)
 
 
 DOCS = 'https://hicagent.japaneast.cloudapp.azure.com/docs/serve.html#from-your-laptops-app'
@@ -76,7 +98,7 @@ def main(argv=None):
     p.add_argument('--port', type=int, help='port (default the ui_port setting, 8765)')
     p.add_argument('--bind', default='127.0.0.1', help='address to listen on (default 127.0.0.1: this machine only)')
     p.add_argument('--auth', metavar='USER:PASSWORD', help='ask for HTTP basic authentication')
-    p.add_argument('--max-jobs', type=int, help='questions run at the same time (default the serve_max_jobs setting, 2)')
+    p.add_argument('--max-jobs', type=int, help='questions run at the same time (default the serve_max_jobs setting; unset: no limit)')
     p.add_argument('--work', help='the work folder (default: the configured one)')
     p.add_argument('--print-mcp-config', action='store_true', help='print how an agent on your laptop reaches the server '
                    '(the tunnel, the lines that register the MCP endpoint), and exit')

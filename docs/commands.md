@@ -44,7 +44,7 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 
 | Command | What it does | Example |
 |---|---|---|
-| `hic ask "<question>"` | answer with your coding agent, headless, recorded as a session; `--data` takes files or a dataset, `--agent` auto, claude or codex | `hic ask "Do TAD boundaries weaken after auxin?" --data demo_rad21` |
+| `hic ask "<question>" [--headless]` | answer with your coding agent, recorded as a session; `--data` takes files or a dataset, `--agent` auto, claude or codex; `--headless` runs to the end with no questions and puts the analysis process first on the page (default interactive: figures for a reader) | `hic ask "Do TAD boundaries weaken after auxin?" --data demo_rad21` |
 | `hic session start`, `ask`, `answer` | in an agent's own chat: record the question, the calls and the answer as a session | `hic session start "Do loops change?"` |
 | `hic serve` | the service on the machine with the data: Submit page, result pages, queue of headless agents, MCP endpoint for the app on your laptop; `--print-mcp-config` prints the tunnel and the lines that register it | `hic serve --print-mcp-config` |
 
@@ -53,14 +53,14 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 | Command | What it does | Example |
 |---|---|---|
 | `hic` | the last session or call, and the commands to go on | `hic` |
-| `hic history [-n 20]` | one line per session and per call, in local time | `hic history` |
+| `hic history [-n 20] [--session ID \| --all]` | your own session (a headless run's, or the open question of a chat) and one line per call of it; outside a session, or with `--all`, one line per session and call, in local time | `hic history --all` |
 | `hic ui` | the history in the browser: questions, calls, result pages, figures | `hic ui --port 8765` |
-| `hic problems` | every problem of this run's calls, once | `hic problems` |
+| `hic problems [--session ID \| --all]` | every problem of your session's calls, once (outside a session, or with `--all`: the whole work folder's, `PROBLEMS.md`) | `hic problems` |
 | `hic ledger [kind] [--json]` | the call log: everything computed in this project's `./hic` | `hic ledger --json` |
 | `hic methods [<session>] [--bib]` | a methods section drafted from the call log of that run | `hic methods --bib` |
 | `hic report <session> [--public]` | the report of a session as one page; made already when a session ends and each time an agent records its answer | `hic report last --public` |
 | `hic export <session> <folder> [--zip]` | a standalone package (the export bundle) that reruns and verifies the run without the agent | `hic export 20261210-095925-b6d8 bundle --zip` |
-| `hic figure list`, `render` | the figures a report draws from a session's tables | `hic figure list` |
+| `hic figure list`, `render <name> <call>...` | the library's figures: which measure each draws from; draw one from calls (several calls of one measure in one figure, such as six loci side by side). In `hic serve` and `hic ask` each call's figure is drawn when it ends | `hic figure render region_tracks 3 4 5 6 7 8` |
 
 ## Settings and setup
 

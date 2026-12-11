@@ -10,7 +10,8 @@ The analysis (what an agent runs):
   hic describe --api                          the call contract of import hicrun (signatures, argument values, result
                                               fields and methods), generated from the code
   hic datasets                                registered datasets
-  hic samples <dataset> [--depth]             samples with condition, unit, cohort, pairs, resolutions (--depth: contacts, map resolution)
+  hic samples <dataset> [--depth] [--detail]  samples with condition, unit, cohort, pairs, resolutions (--depth: contacts, map
+                                              resolution; --detail: each feature file's path)
   hic register <name> <files or URLs>         maps as a dataset, from where they are (--help: conditions, replicates)
   hic query <name> <dataset> key=value ... [cores=<n>]   run a composite analysis (several analyses answering one kind of question)
   hic measure <name> <dataset> [--samples a,b] [input=path ...] key=value ... [cores=<n>]   run one analysis
@@ -18,7 +19,7 @@ The analysis (what an agent runs):
                                               compare one value between conditions with the dataset's design; a
                                               measure's call (its folder, run log number or call id) gives its readings too
   hic wait [<call id>|<number> ...] [--max 9m]   wait for calls running elsewhere: a line when one moves on, then its RESULT.md
-  hic problems                                every problem of this run's calls, once (<work>/PROBLEMS.md)
+  hic problems [--session ID | --all]       every problem of your session's calls, once (<work>/PROBLEMS.md: --all)
   hic session start "<question>" | ask "<follow-up>" | answer [--file F]   in an agent's own chat: record the
                                               question, the calls and the answer as a session (hic ui, hic export)
   hic python <script> [args]                  run a script that does `import hicrun` with the Python hic uses
@@ -30,8 +31,10 @@ chroms=[chr1,chr6], qrange=[0,1]. A query or measure runs in a process of its ow
 ends the waiting, not the call (`hic wait <call id>` picks it up); Ctrl-C stops it. cores=<n> caps the cores its jobs use.
 
 Looking at the results:
-  hic history [-n 20]                         one line per session and call, in local time, newest last
+  hic history [-n 20] [--session ID | --all] your session and its calls; --all: every session and call, newest last
   hic ui [--port N] [--build DIR]             the run history, pages and figures in the browser
+  hic figure list | render <name> <call>...   the library's figures: which measure each draws from; draw one from
+                                              calls (several calls of one measure in one figure: loci side by side)
   hic ledger [kind] [--json]                  what was computed in this work folder (a table on a terminal; JSON lines
                                               of the raw rows when piped or with --json)
   hic methods [<session>|<number>] [--bib]    a methods section from the ledger of that run (commits, images, sources)
@@ -50,8 +53,7 @@ Setting up and serving (each takes --help):
   hic serve [--bind ADDR] [--auth USER:PASSWORD]   HiCAgent as a service: a Submit page, a queue of headless agents,
                                               an MCP endpoint, the history pages (for the machine with the data)
 
-Used by hic serve and hic ask themselves: hic report <session> (a finished session's report) and hic figure (the
-figures a report draws)."""
+Used by hic serve and hic ask themselves: hic report <session> (a finished session's report)."""
 import argparse
 import json
 import sys
@@ -89,6 +91,46 @@ SHOWN = {'samples', 'schema_version', 'assembly', 'species', 'coordinate_system'
 
 def _file_path(entry):
     return entry.get('path') or (entry.get('file') or {}).get('path') if isinstance(entry, dict) else None
+
+
+def features_text(ds, detail=False, depth=None):
+    """What lies registered beside the maps, below `hic samples`' table: the feature files and the pipeline's own
+    results (folders), one line a kind (how many samples have one, the algorithm), or with `detail` each sample's path;
+    with `depth` ({sample: map_depth row}, hic samples --depth), the depth ratio of the maps the calls were made on
+    when it is not 1 (counts of calls set side by side follow it); '' when there is none."""
+    every, out = len(ds.samples()), []
+
+    def listed(head, found):
+        if not found:
+            return
+        if detail:
+            out.append(head + ':\n' + '\n'.join(f'  {name} {role}: {path}' + (f' ({about})' if about else '')
+                                                for name, role, path, about in found))
+            return
+        kinds = {}
+        for name, role, path, about in found:
+            kinds.setdefault(role, [0, about])[0] += 1
+        out.append(head + f'; hic samples {ds.name} --detail gives each path:\n' + '\n'.join(
+            f'  {role}: {n} of {every} samples' + (f' ({about})' if about else '') for role, (n, about) in kinds.items()))
+
+    listed('\nRegistered feature files (results of another run; give one to an analysis whose input takes such a file, '
+           'by its path; hic describe <name> --detail lists its inputs)',
+           [(s.name, role, rec['path'], rec.get('algorithm') or '') for s in ds.samples()
+            for role, rec in ds.features(s).items()])
+    from hicrun import maps
+    called = {s.name: list(ds.features(s)) for s in ds.samples() if ds.features(s)}
+    ratio = maps.depth_status(depth, None, list(called))[1] if depth and len(called) >= 2 else None
+    if ratio:
+        from hicrun.register import feature_kind
+        again = list(dict.fromkeys(a for roles in called.values() for r in roles for a in [feature_kind(r)[1]] if a))
+        out.append(f'These calls were made on maps that differ in depth ({maps.ratio_text(ratio)}): the number of '
+                   'calls grows with the depth of the map, so counts set side by side differ by depth too'
+                   + (f'; the library calls them at equal depth on these samples with {", ".join(again)}' if again else '')
+                   + '.')
+    listed('\nThe pipeline\'s own results beside the maps (folders; read them as files to set the lab\'s results beside '
+           'the library\'s)', [(s.name, f'{key}/', path, '') for s in ds.samples()
+                                for key, path in ds.pipeline_outputs(s).items()])
+    return '\n'.join(out)
 
 
 def registration_text(ds):
@@ -287,6 +329,7 @@ def _main(argv):
     p.add_argument('--api', action='store_true')
     sub.add_parser('datasets')
     p = sub.add_parser('samples'); p.add_argument('dataset'); p.add_argument('--depth', action='store_true')
+    p.add_argument('--detail', action='store_true', help='each registered feature file of each sample, with its path')
     p = sub.add_parser('query'); p.add_argument('name'); p.add_argument('dataset'); pass
     p = sub.add_parser('measure'); p.add_argument('name'); p.add_argument('dataset')
     p.add_argument('--samples'); pass
@@ -295,7 +338,9 @@ def _main(argv):
     p.add_argument('--strata', default='auto'); p.add_argument('--effect', default='difference')
     p.add_argument('--units', default='registry')
     p = sub.add_parser('ledger'); p.add_argument('kind', nargs='?'); p.add_argument('--json', action='store_true')
-    sub.add_parser('problems')
+    p = sub.add_parser('problems')
+    p.add_argument('--session', help='this session\'s calls only (default: your own session, when you are in one)')
+    p.add_argument('--all', action='store_true', help='every call of the work folder')
     p = sub.add_parser('ui', help='browse the work folder’s run history')
     p.add_argument('--work', help='the work folder to show (default: the configured one, `hic doctor` names it)')
     p.add_argument('--port', type=int, help='local port of the page (default the ui_port setting, 8765 unless hic '
@@ -392,12 +437,11 @@ def _main(argv):
                 for row in rows:
                     d = got.get(row['sample'], {})
                     row.update({k: d.get(k, '') for k in ('total_contacts', 'cis_contacts', 'map_resolution_bp')})
-            print(_table(rows))
-            files = [f'  {s.name} {role}: {rec["path"]}' + (f' ({rec["algorithm"]})' if rec.get('algorithm') else '')
-                     for s in ds.samples() for role, rec in ds.features(s).items()]
-            if files:
-                print('\nRegistered feature files (results of another run; give one to an analysis whose input takes '
-                      'such a file; hic describe <name> --detail lists its inputs):\n' + '\n'.join(files))
+            print(_table(rows if args.detail else [{**r, 'features': len(r['features'].split(',')) if r.get('features')
+                                                    else ''} for r in rows]))
+            features = features_text(ds, args.detail, depth=got if args.depth else None)
+            if features:
+                print(features)
             extra = registration_text(ds)
             if extra:
                 print('\n' + extra)
@@ -446,8 +490,8 @@ def _main(argv):
                 st = fetch.references_status(args.assembly)
                 print(f'{args.assembly}: {root} ({", ".join(st["files"])})')
         elif args.cmd == 'problems':
-            from hicrun import runlog
-            print(runlog.problems_text(), end='')
+            from hicrun import calls, runlog
+            print(runlog.problems_text(session=calls.scope(args.session, args.all)), end='')
         elif args.cmd == 'ledger':
             if args.json or not sys.stdout.isatty():      # piped or redirected: JSON lines, as before the table
                 for row in hic.ledger.read(args.kind):

@@ -86,16 +86,55 @@ def files(folder):
     return {name: path for _, name, path in sorted(listed)}
 
 
+FIGURE = re.compile(r'(!?)\[([^\]\n]*)\]\(([^)\s]+)\)|(?<![\w(])((?:/|\.{0,2}/)?[\w@+.-]+(?:/[\w@+.-]+)*\.(?:png|jpe?g|svg))\b')
+
+
+def answer_figures(folder):
+    """[(title, path)] of the pictures the session's answer names, in the order it names them: an image or a link
+    (title its text), or a bare path (title its name); looked for as given, under the session folder, the work folder
+    and the project folder that holds ./hic (where the agent draws). Pictures that are not there are left out."""
+    from hicrun.ui.history import local, read_text
+    folder = Path(folder)
+    try:
+        record = json.loads((folder / 'session.json').read_text())
+    except (OSError, ValueError):
+        record = {}
+    text = read_text(folder / (record.get('answer') or 'answer.md'))
+    work = folder.parent.parent
+    roots = [folder, work] + ([work.parent] if work.name == 'hic' else [])
+    out = {}
+    for match in FIGURE.finditer(text):
+        target, title = (match[3], match[2]) if match[3] else (match[4], '')
+        raw = Path(target.split('#')[0])
+        if raw.suffix.lower() not in IMAGES:
+            continue
+        for root in roots:
+            path = local(root, raw if raw.is_absolute() else root / raw, moved=raw.is_absolute())
+            if path and path.is_file():
+                out.setdefault(path.resolve(), (title.strip() or path.name, path))
+                break
+    return list(out.values())
+
+
 def figures(folder):
-    """[(title, path)] of the pictures of a session: the figures its report drew (their titles), then the pictures in
-    its folder outside report/ and log/ (figures/ first), from files()."""
+    """[(title, path)] of the pictures of a session, numbered in this order wherever they are numbered (hic_job's list
+    and figure=N, the session page, the report): the pictures its answer names, in its order; then the figures its
+    report drew (their titles); then the other pictures in its folder outside report/ and log/ (figures/ first)."""
     from hicrun import figures as drawn
     listed = files(folder)
     shown = Path(folder) / 'report' / 'figures'
-    out = [(e.get('title') or e['file'], shown / e['file']) for e in drawn.read_entries(shown)
-           if not e.get('error') and f'report/figures/{e.get("file")}' in listed]
-    return out + [(name, path) for name, path in listed.items()
-                  if path.suffix.lower() in IMAGES and name.split('/')[0] != 'report' and not is_log(name)]
+    named = answer_figures(folder)
+    out = named + [(e.get('title') or e['file'], shown / e['file']) for e in drawn.read_entries(shown)
+                   if not e.get('error') and f'report/figures/{e.get("file")}' in listed]
+    out += [(name, path) for name, path in listed.items()
+            if path.suffix.lower() in IMAGES and name.split('/')[0] != 'report' and not is_log(name)]
+    seen, unique = set(), []
+    for title, path in out:
+        key = Path(path).resolve()
+        if key not in seen:
+            seen.add(key)
+            unique.append((title, path))
+    return unique
 
 
 # ---- what a session is: the attribute line of its page, its report and its README ---------------------------------
@@ -129,7 +168,7 @@ def own_code(session):
 
 
 def about(session, public=False):
-    """{agent (and model), profile, own code, data, when, took, cost} of a session, as run: the line under its title on
+    """{agent (and model), profile, own code, data, cores (given at submit), when, took, cost} of a session, as run: the line under its title on
     the pages, the first lines of its README, hic_job's reply. Empty values are left out; `public` leaves out the cost."""
     spec = session.get('spec') or {}
     profile = str((spec.get('profile') or {}).get('name') or '')
@@ -141,6 +180,7 @@ def about(session, public=False):
         'agent': ', '.join(filter(None, [AGENTS.get(agent, agent), str(model)])),
         'profile': '' if profile in ('', agent, AGENTS.get(agent)) else profile,
         'own code': own_code(session), 'data': ', '.join(data),
+        'cores': str(spec.get('cores') or ''),
         'when': date(session.get('started') or session.get('queued_at')),
         'took': duration(session), 'cost': '' if public else cost(session)}.items() if v}
 
@@ -266,7 +306,7 @@ def finish(work, sid, *, tidy_up=False, report=False, out=None):
     record = json.loads((folder / 'session.json').read_text())
     if tidy_up:
         record['moved'] = [list(pair) for pair in tidy(folder)] + list(record.get('moved') or [])
-    if report and record.get('mode') != 'batch':         # a batch run (every evaluation) makes no report
+    if report:
         from hicrun import report as reports
         ask.write_session(folder, record)
         try:

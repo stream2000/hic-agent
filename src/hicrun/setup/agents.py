@@ -22,8 +22,10 @@ One link in ~/.agents/skills serves codex and gemini (and other agents that read
 
 Nothing is written over a file or folder this module did not make: a `hicagent` entry that is not hic's link is left
 alone and reported. Your settings files are not edited: the skill itself lets Claude Code run hic's analysis commands
-without asking (ANALYSIS_COMMANDS, as `allowed-tools` in its front matter, while the skill is in use); `hic python`
-(any code), `hic ask`, `hic clean`, `hic setup` and `hic export` keep the agent's normal permission prompt."""
+without asking (ANALYSIS_COMMANDS, as `allowed-tools` in its front matter, while the skill is in use), and for Codex
+the same list is a rules file of its own, $CODEX_HOME/rules/hicagent.rules (codex_rules_text: allowed commands run
+without asking and outside Codex's sandbox; its sandbox mode and approval policy are not changed); `hic python` (any
+code), `hic ask`, `hic clean`, `hic setup` and `hic export` keep the agent's normal permission prompt."""
 import argparse
 import json
 import os
@@ -43,6 +45,26 @@ RECORD = 'installed-agents.json'
 ANALYSIS_COMMANDS = ('list', 'describe', 'datasets', 'samples', 'query', 'measure', 'compare', 'ledger', 'problems',
                      'wait', 'history', 'methods', 'guide', 'doctor', 'register', 'session')
 CLAUDE_RULES = ['Bash(hic)'] + [rule for c in ANALYSIS_COMMANDS for rule in (f'Bash(hic {c})', f'Bash(hic {c} *)')]
+CODEX_RULES = 'hicagent.rules'
+
+
+def codex_rules_text():
+    """The Codex execpolicy rules file hic setup agents writes ($CODEX_HOME/rules/hicagent.rules): one prefix rule that
+    allows `hic <command>` for each of ANALYSIS_COMMANDS, so Codex runs them without asking and outside its sandbox
+    (they write the work folder ./hic and start containers); everything else, `hic python` included, keeps Codex's own
+    approval and sandbox. A prefix rule matches a prefix, so a bare `hic` is not listed (it would allow every hic
+    command)."""
+    words = ', '.join(json.dumps(c) for c in ANALYSIS_COMMANDS)
+    return (f'# Written by `hic setup agents` (HiCAgent); rewritten on every run, removed by `hic setup agents --remove`.\n'
+            f'# hic\'s analysis commands run without a prompt; hic python, ask, clean, setup and export keep the prompt.\n'
+            f'prefix_rule(\n    pattern=["hic", [{words}]],\n    decision="allow",\n'
+            f'    justification="HiCAgent analysis commands: they write the work folder ./hic and start containers",\n'
+            f'    match=[["hic", "samples", "demo"], ["hic", "query", "decay_slope", "demo"]],\n'
+            f'    not_match=[["hic", "python", "script.py"], ["hic", "clean"]],\n)\n')
+
+
+def codex_rules_path():
+    return _codex_home() / 'rules' / CODEX_RULES
 
 
 def _claude_home():
@@ -182,7 +204,8 @@ So that the user finds this conversation in `hic ui` and can export it (`hic exp
 and your answer, two commands frame each question:
 - before your first `hic` call for a question of the user's: `hic session start "<the question, word for word>"`; for
   a follow-up in the same conversation, `hic session ask "<the follow-up>"`;
-- after you have given your answer: the same text to `hic session answer`, on stdin (`hic session answer <<'EOF'`,
+- after you have answered: the answer as the person will read it (`hic session answer --help` says how) to
+  `hic session answer`, on stdin (`hic session answer <<'EOF'`,
   the answer, `EOF`) or from a file (`--file <file>`).
 The hic calls in between are the session's. `hic session` alone says which session is open.
 
@@ -214,8 +237,9 @@ and calls; `hic ui` shows them all.
 ## Your own code
 
 Keep to `hic` calls where one exists. While this skill is active, Claude Code runs only these hic commands without a
-permission prompt: {", ".join(f"`hic {c}`" for c in ANALYSIS_COMMANDS)}. The others (`hic python`, `hic export`,
-`hic clean`, `hic setup`, `hic ask`) ask the user first, as any other command does.
+permission prompt (Codex too, through the rules file `hic setup agents` writes, outside its sandbox):
+{", ".join(f"`hic {c}`" for c in ANALYSIS_COMMANDS)}. The others (`hic python`, `hic export`, `hic clean`,
+`hic setup`, `hic ask`) ask the user first, as any other command does.
 When you need code of your own (a figure, a table hic does not make), write the script in the user's project folder,
 not in /tmp, so the user keeps it, and run it with the user's own Python environment. A script that does
 `import hicrun` (the API: `hic describe --api`) runs with `hic python <script> [args]`: hic's own Python, which has
@@ -301,10 +325,23 @@ def install(agents=None, out=print):
         out(f'  {name:<9} skill linked: {link} -> {own_skill()}')
     record['links'] = list(links.values())
     record['skill'] = str(own_skill())
+    if 'codex' in names:
+        rules = codex_rules_path()
+        if rules.is_file() and rules.read_text() != codex_rules_text() and str(rules) != record.get('codex_rules'):
+            out(f'  codex     {rules} exists and is not hic\'s: left as it is')
+        else:
+            fresh = not rules.is_file()
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text(codex_rules_text())
+            record['codex_rules'] = str(rules)
+            out(f'  codex     rules {"written" if fresh else "up to date"}: {rules}')
     _write_record(record)
     if 'claude' in names:
         out(f'  Claude Code runs hic\'s analysis commands without asking while the skill is in use '
             f'({", ".join(ANALYSIS_COMMANDS)}); hic python, ask, clean, setup and export ask you first.')
+    if 'codex' in names and record.get('codex_rules'):
+        out(f'  Codex runs the same commands without asking and outside its sandbox (its rules file); hic python, ask, '
+            'clean, setup and export keep its approval and sandbox.')
     return record
 
 
@@ -328,6 +365,10 @@ def remove(out=print):
         skill.unlink()
         if not any(own_skill().iterdir()):
             own_skill().rmdir()
+    rules = Path(record.pop('codex_rules', '') or codex_rules_path())
+    if rules.is_file() and rules.read_text() == codex_rules_text():
+        rules.unlink()
+        out(f'  removed {rules}')
     record['links'] = []
     _write_record(record)
     return record
@@ -347,6 +388,17 @@ def status():
         else:
             out[a['name']] = 'missing'
     return out
+
+
+def codex_rules_state():
+    """'installed' (hic's rules file, current), 'outdated' (hic's, an older text), 'other' (a file of that name hic did
+    not write) or 'missing'."""
+    rules = codex_rules_path()
+    if not rules.is_file():
+        return 'missing'
+    if rules.read_text() == codex_rules_text():
+        return 'installed'
+    return 'outdated' if str(rules) == read_record().get('codex_rules') else 'other'
 
 
 def plugin_skill():

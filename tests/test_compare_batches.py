@@ -139,3 +139,39 @@ def test_the_order_of_the_contrasts_opens_one_fork_over_the_contrasts_both_read(
     # a contrast one side has no value for is left out of the order, not read as a reversal
     main = _cmp(B_A=(0.3, (0.3, 0.3)), C_A=(0.5, (0.5, 0.5)))
     assert _forks(main, _cmp(B_A=(0.4, (0.4, 0.4)), C_A=(None, (None, None))))[0] == []
+
+
+
+def _stats(path, cis, dups=1000):
+    """A pairtools dedup stats file: 100 000 pairs, `cis` of the 80 000 deduplicated ones in cis."""
+    path.write_text(''.join(f'{k}\t{v}\n' for k, v in (
+        ('total', 100000), ('total_unmapped', 9000), ('total_mapped', 91000), ('total_dups', dups),
+        ('total_nodups', 80000), ('cis', cis), ('trans', 80000 - cis), ('cis_1kb+', cis - 5000))))
+    return {'path': str(path)}
+
+
+def test_registered_pipeline_qc_that_sets_the_conditions_apart_is_a_design_problem(tmp_path, monkeypatch):
+    """12-11: a P(s) shift between conditions was read without the cis-share and valid-pair difference the QC showed.
+    The page follows from the registry alone: the same call says the same whatever was run before."""
+    rows = [{'contrast': 'KO vs WT', 'scope': 'all units', 'design': 'unpaired', 'primary': 'True', 'n_reference': 3,
+             'n_condition': 2, 'effect': 0.3, 'p': 0.2, 'p_floor': 0.1, 'test': 'exact rank-sum'}]
+    values = {'w1': 1, 'w2': 2, 'w3': 3, 'k1': 4, 'k2': 5}
+    ds = _setup(tmp_path, monkeypatch, rows, {})
+    assert not [p for p in hicrun.compare(values, ds, reference='WT').problems
+                if p['object'] == 'library composition and condition']                   # no pipeline QC: nothing
+    reg = tmp_path / 'd.yaml'
+    record = yaml.safe_load(reg.read_text())
+    for name, cis in (('w1', 72000), ('w2', 72300), ('w3', 71800), ('k1', 64000), ('k2', 64400)):
+        record['samples'][name]['alignment_stats'] = _stats(tmp_path / f'{name}.stats.txt', cis)
+    reg.write_text(yaml.safe_dump(record))
+    out = hicrun.compare(values, hicrun.dataset(str(reg)), reference='WT')
+    (gate,) = [p for p in out.problems if p['object'] == 'library composition and condition']
+    assert gate['kind'] == 'design' and gate['items'] == ['KO']
+    assert 'pairs_cis_fraction WT 0.9 (0.897-0.904), KO 0.802 (0.8-0.805)' in gate['text'], gate['text']
+    assert 'differ by 0.0925 in a share, the farthest of one condition by 0.00625' in gate['text']
+    assert 'valid_pairs WT 75,000 (75,000-75,000), KO 75,000 (75,000-75,000)' in gate['text']
+    for name, cis in (('k1', 72100), ('k2', 71900)):           # the same libraries on both sides: nothing
+        record['samples'][name]['alignment_stats'] = _stats(tmp_path / f'{name}.stats.txt', cis)
+    reg.write_text(yaml.safe_dump(record))
+    assert not [p for p in hicrun.compare(values, hicrun.dataset(str(reg)), reference='WT').problems
+                if p['object'] == 'library composition and condition']

@@ -144,11 +144,9 @@ def test_the_model_and_own_code_chosen_at_submit_are_recorded_and_a_mode_that_ca
     assert plain['profile']['model'] == 'opus' and plain['own_code'] is None
     assert json.loads((queue_env / 'sessions' / jobs.submit('q', [], None, own_code='host') / 'session.json')
                       .read_text())['spec']['own_code'] == 'host'
-    with pytest.raises(ValueError, match='cannot run here'):
-        jobs.submit('q', [], None, own_code='sandbox')         # Docker here: no Apptainer sandbox
-    with pytest.raises(ValueError, match='own_code'):
-        jobs.submit('q', [], None, own_code='root')
-    assert [m for m, _ in jobs.own_code_choices(jobs.profiles.get(None))] == ['off', 'host']
+    with pytest.raises(ValueError, match='own_code is one of host, off'):
+        jobs.submit('q', [], None, own_code='sandbox')         # retired 12-11: the agent is the person's own
+    assert [m for m, _ in jobs.own_code_choices(jobs.profiles.get(None))] == ['host', 'off']
     monkeypatch.setattr(jobs.profiles, 'get', lambda name: {'name': 'Fixed', 'harness': 'claude', 'model': '', 'env': {},
                                                             'note': '', 'own_code': 'off'})
     with pytest.raises(ValueError, match="fixed"):
@@ -170,4 +168,4 @@ def test_hic_submit_passes_the_choices_and_refuses_one_that_cannot_run(queue_env
     spec = json.loads((queue_env / 'sessions' / sid / 'session.json').read_text())['spec']
     assert not failed and spec['profile']['model'] == 'other-model' and spec['own_code'] == 'host'
     text, failed = call('hic_submit', question='q', own_code='sandbox')
-    assert failed and 'cannot run here' in text
+    assert failed and 'own_code is one of host, off' in text
