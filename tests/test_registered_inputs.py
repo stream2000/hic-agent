@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api, config
+from hicrun import api, config, measure_page
 from hicrun.result import check_record
 from hicrun.run import JobResult
 
@@ -41,7 +41,7 @@ def call(tmp_path, monkeypatch):
 
     monkeypatch.setattr(api.catalog, 'get', lambda name: ('measure', record))
     monkeypatch.setattr(api, 'run_many', run_many)
-    monkeypatch.setattr(api, "_write_card", lambda result, rows: None)
+    monkeypatch.setattr(measure_page, "_write_card", lambda result, rows: None)
     monkeypatch.setattr(config, 'work', lambda: tmp_path / 'work')
     reg = tmp_path / 'data.yaml'
 

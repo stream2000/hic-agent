@@ -8,7 +8,7 @@ direction holds at every value of its choice."""
 from pathlib import Path
 from types import SimpleNamespace
 
-from hicrun import api, page
+from hicrun import api, measure_page, page
 from hicrun import result as rs
 
 RECORD = {'name': 'm', 'per': 'group', 'summary': {'table': 't', 'columns': []},
@@ -45,9 +45,19 @@ def _items(tmp_path, near, far, record=RECORD, by_flank=None):
 
 def _page(items, job, record=RECORD):
     result = SimpleNamespace(name='made_up', record=record, readings=items, errors=[], jobs={'group': job}, depth={})
-    recs, forks, _ = api._measure_records(result, [])
-    page.check_keys(recs, forks)
-    return recs, page.shown(recs, forks)
+    recs, forks, _ = measure_page.records(result, [])
+    return page.finalize(recs, forks)
+
+
+def test_measure_card_counts_the_same_forks_as_the_result(tmp_path, monkeypatch):
+    from test_result_file import _fake
+    record = {**RECORD, '_path': 'm.yaml', 'recipe': 'm.py', 'summary': {'table': 'summary', 'columns': ['v']}}
+    rows = [dict(contrast='B vs A', reading=k, change=v) for k, v in [('center', .5), ('near', .4), ('far', -.2)]]
+    _fake(tmp_path, monkeypatch, {'m': record}, lambda m, l: {'v': 1}, tables=lambda m, l: {'contrast': rows})
+    out = api.measure('m')
+    assert out.status == '0 problems, 1 open fork'
+    assert out.status in out.card().splitlines()[0] and out.status in out.text.splitlines()[0]
+    assert out.forks[0]['id'] == 'F1'
 
 
 def test_rows_read_alike_open_no_fork(tmp_path):

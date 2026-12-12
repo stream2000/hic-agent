@@ -11,17 +11,19 @@
     e1 = hic.measure('compartment_eigenvector', ds, samples=['BRD3179N', 'BRD3179'])
     e1.values()                                        # the per-sample values table (values.tsv)
     hic.compare(strength, ds, value='strength', reference='Normal colon')
+    with hic.outputs.use(sections=(), collectors=()):   # skip optional figures and session copies
+        out = hic.measure('map_depth', ds)
 
 Every job runs a registered recipe in its registered image; the ledger (<work>/ledger.jsonl) records recipe and image
 digests, inputs, parameters (default or changed) and output digests."""
 from hicrun.api import CompareResult, MeasureError, MeasureResult, QueryResult, compare, measure, query
 from hicrun.data import Dataset, Sample, dataset, datasets
 from hicrun.describe import describe
-from hicrun import config, ledger
+from hicrun import config, ledger, outputs
 from hicrun.page import fork, gate, reading
 from hicrun.result import problem
 from hicrun.schedule import parallel
 
-__all__ = ['describe', 'dataset', 'datasets', 'measure', 'compare', 'query', 'parallel', 'ledger', 'config',
+__all__ = ['describe', 'dataset', 'datasets', 'measure', 'compare', 'query', 'parallel', 'ledger', 'config', 'outputs',
            'MeasureResult', 'CompareResult', 'MeasureError', 'Dataset', 'Sample', 'problem', 'gate', 'reading', 'fork']
 

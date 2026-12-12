@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hicrun import api
+from hicrun import api, measure_inputs
 from hicrun.run import JobResult
 
 
@@ -18,22 +18,22 @@ def _split_half(tmp_path, with_halves=True):
 def test_the_named_table_else_the_first(tmp_path):
     given = _split_half(tmp_path)
     reads = {'name': 'e1_concordance', 'input_tables': {'halves': 'halves'}}
-    assert api._input_tables(reads, 'halves', given) == {'S1': tmp_path / 'halves.tsv'}
-    assert api._input_tables(reads, 'tracks', given) == {'S1': tmp_path / 'split.tsv'}
-    assert api._input_tables({}, 'halves', given) == {'S1': tmp_path / 'split.tsv'}
+    assert measure_inputs.input_tables(reads, 'halves', given) == {'S1': tmp_path / 'halves.tsv'}
+    assert measure_inputs.input_tables(reads, 'tracks', given) == {'S1': tmp_path / 'split.tsv'}
+    assert measure_inputs.input_tables({}, 'halves', given) == {'S1': tmp_path / 'split.tsv'}
 
 
 def test_a_result_without_the_named_table_is_refused(tmp_path):
     with pytest.raises(api.MeasureError, match='halves'):
-        api._input_tables({'name': 'e1_concordance', 'input_tables': {'halves': 'halves'}}, 'halves',
+        measure_inputs.input_tables({'name': 'e1_concordance', 'input_tables': {'halves': 'halves'}}, 'halves',
                           _split_half(tmp_path, with_halves=False))
 
 
 def test_the_table_named_for_the_producing_measure(tmp_path):
     reads = {'name': 'site_track_profile', 'input_tables': {'tracks': {'compartment_split_half': 'halves'}}}
-    assert api._input_tables(reads, 'tracks', _split_half(tmp_path)) == {'S1': tmp_path / 'halves.tsv'}
+    assert measure_inputs.input_tables(reads, 'tracks', _split_half(tmp_path)) == {'S1': tmp_path / 'halves.tsv'}
     other = JobResult('S1', tmp_path, {'e1': str(tmp_path / 'e1.tsv')}, {}, {}, [], 0., False)
     e1 = api.MeasureResult('compartment_eigenvector', {'outputs': {'e1': {}}}, {}, {}, {'S1': other}, Path(tmp_path))
-    assert api._input_tables(reads, 'tracks', e1) == {'S1': tmp_path / 'e1.tsv'}
+    assert measure_inputs.input_tables(reads, 'tracks', e1) == {'S1': tmp_path / 'e1.tsv'}
     with pytest.raises(api.MeasureError, match='halves'):
-        api._input_tables(reads, 'tracks', _split_half(tmp_path, with_halves=False))
+        measure_inputs.input_tables(reads, 'tracks', _split_half(tmp_path, with_halves=False))

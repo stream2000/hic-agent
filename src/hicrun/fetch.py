@@ -951,7 +951,7 @@ def ensure_gc(assembly, resolution, progress=True):
 
 
 def prepare_references(assembly, kinds, resolution=None, progress=True):
-    """What a call needs of the references root, made before it binds the tables (api._references): an assembly of
+    """What a call needs of the references root, made before it binds the tables (measure_inputs.references): an assembly of
     REFERENCE_SOURCES with no folder yet is prepared, and in a folder made that way the GC table of the bin size is
     computed when `gc` is asked for. A folder made otherwise is left as it is (a missing table is said in the call's
     notes, as before). Nothing in a plan-only session. Returns notes for the call."""

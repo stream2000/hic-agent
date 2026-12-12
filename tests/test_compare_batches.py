@@ -6,7 +6,7 @@ Synthetic registry only."""
 import yaml
 
 import hicrun
-from hicrun import api
+from hicrun import api, compare_page
 from hicrun.result import P_COLUMNS, compared_row
 from hicrun.run import JobResult
 
@@ -112,9 +112,20 @@ def _forks(main, other, declared=True):
     main.differs_by['m2'] = 'denominator'
     if declared:
         main.choose_by['m2'] = 'which denominator the question asks for'
-    recs, forks = api._compare_records(main, 'm1')
+    recs, forks = compare_page.records(main, 'm1')
     by_key = {r['key']: r for r in recs}
     return [(f['by'], [by_key[k]['conclusion'] for k in f['readings']]) for f in forks], by_key, forks
+
+
+def test_comparison_card_counts_the_same_forks_as_the_result(tmp_path):
+    main, side = _cmp(B_A=(0.3, (0.3, 0.2))), _cmp(B_A=(0.1, (0.5, -0.4)))
+    main.folder, side.folder = tmp_path, tmp_path / 'side'
+    main.design.update(conditions=['B'], units={'A': ['a'], 'B': ['b']}, strata_field='batch', pairs=[])
+    _forks(main, side)
+    compare_page.write(main, 'm1', None)
+    assert main.status == '0 problems, 1 open fork'
+    assert main.status in main.card().splitlines()[0] and main.status in main.text.splitlines()[0]
+    assert main.forks[0]['id'] == 'F1'
 
 
 def test_a_second_denominator_declared_a_fork_opens_one_where_the_two_read_a_contrast_differently():

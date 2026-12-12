@@ -5,7 +5,7 @@ from pathlib import Path
 
 from hicrun import catalog, config
 from hicrun.catalog import param_entry  # noqa: F401  (describe prints it; tests and checks import it here)
-from hicrun.result import reading_base, neutral_of, reading_name
+from hicrun.definitions import input_form, neutral_of, reading_base, reading_name
 
 
 def _para(text, indent=''):
@@ -399,7 +399,6 @@ def _describe(name, seen=None):
                         'and, when it reads maps, depth_draws= (equal-depth draws)', 'units= and depth_draws=', '  '),
                   f'  per {r.get("per", "sample")}; recipe {r["recipe"]} in image {r.get("image")}']
         if r.get('inputs'):
-            from hicrun.api import input_form
             forms = {}
             for k in r['inputs']:
                 forms.setdefault(input_form(r, k), []).append(k)

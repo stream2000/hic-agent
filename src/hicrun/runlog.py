@@ -463,3 +463,28 @@ def planned(kind, name, stop, call, label=None, work=None, out=None):
         f'4. End. Your final message: that the plan is in {work / PLAN_FILE}, and one line per part of the question.',
     ]), out)
     return number
+
+
+# problems whose text does not change from call to call in a run (no biological unit registered for these
+# libraries): written in full by the first call that raises one, then carried from that call's result file
+ONCE_A_RUN = {('design', 'units')}
+
+
+def once_a_run(problems, here):
+    """`problems` with each ONCE_A_RUN problem that an earlier call of this run (not one whose result is `here`, the
+    file this call writes) wrote in full, word for word, carried from that call (result.carried: one line pointing to its
+    result file, as a problem of an input)."""
+    if not any((p['kind'], p['object']) in ONCE_A_RUN for p in problems):
+        return problems
+    said = lambda p: (p['kind'], p['object'], p.get('measure') or '', p.get('text'), p.get('means'), p.get('action'))
+    earlier = {}
+    for c in calls_of():
+        if c['result'] != str(here):
+            for q in c.get('problems') or []:
+                if not q.get('carried'):
+                    earlier.setdefault(said(q), c)
+    out = []
+    for p in problems:
+        c = earlier.get(said(p)) if (p['kind'], p['object']) in ONCE_A_RUN and not p.get('from') else None
+        out += result.carried([p], 'an earlier call', c['result'], c['call']) if c else [p]
+    return out

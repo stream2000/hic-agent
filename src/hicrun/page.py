@@ -114,31 +114,41 @@ def shown(readings, forks):
 
 
 def layout(readings, forks):
-    """[(section, readings, forks)] in the order the sections first appear; a fork goes under the section of its last
-    reading. Numbers the open forks F1..Fk in that order (fork['id']); a settled fork's id is 'settled'. Each reading a
-    fork names gets the pointer in its third column ('pointer')."""
-    by_key = {r['key']: r for r in readings}
-    order = list(dict.fromkeys(r['section'] for r in readings))
-    under = {}
+    """Group records in section order. Each fork follows the section of its last reading."""
+    rows, under = {}, {}
+    by_key = {}
+    for r in readings:
+        by_key[r['key']] = r['section']
+        rows.setdefault(r['section'], []).append(r)
     for f in forks:
-        under.setdefault(by_key[f['readings'][-1]]['section'], []).append(f)
-    sections = [(s, [r for r in readings if r['section'] == s], under.get(s, [])) for s in order]
+        under.setdefault(by_key[f['readings'][-1]], []).append(f)
+    return [(section, group, under.get(section, [])) for section, group in rows.items()]
+
+
+def finalize(readings, forks):
+    """Select and number a call's forks before any output reads its status.
+
+    Keep the declarations untouched. The result object, card, report and log all read the same copies.
+    Fork IDs follow section order, even when the declarations list them in a different order.
+    """
+    readings = [dict(r) for r in readings]
+    forks = list(forks)
+    check_keys(readings, forks)
+    forks = [dict(f) for f in shown(readings, forks)]
+    pointers = {}
     k = 0
-    for _, _, fs in sections:
+    for _, _, fs in layout(readings, forks):
         for f in fs:
             if f['status'] == 'open':
                 k += 1
                 f['id'] = f'F{k}'
             else:
                 f['id'] = 'settled'
-    pointers = {}
-    for _, _, fs in sections:
-        for f in fs:
             for key in f['readings']:
                 pointers.setdefault(key, []).append(f'{f["id"]} below')
     for r in readings:
         r['pointer'] = ', '.join(dict.fromkeys(pointers.get(r['key'], [])))
-    return sections
+    return readings, forks
 
 
 def open_forks(forks):
@@ -299,9 +309,8 @@ def result_lines(design, sections, readings, forks, columns=None, full=False):
 
 
 def page(kind, name, line2, gates, choices, design, readings, forks, more, columns=None, failed=False):
-    """RESULT.md of a measure, a comparison or a query, given as records (L0; printed whole on stdout). `forks` as
-    shown() gives them (a measure has none; a comparison's are a beside reading's `fork`). The asset set is named when
-    it is not the one the run log's head names."""
+    """RESULT.md of a measure, a comparison or a query, given the records from finalize() (L0, printed whole
+    on stdout). The asset set is named when it differs from the one the run log's head names."""
     from hicrun import runlog
     sections = layout(readings, forks)
     out = [heading(kind, name, gates, forks, failed), line2, '']

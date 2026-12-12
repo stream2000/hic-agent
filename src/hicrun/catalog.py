@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from hicrun import config
-from hicrun.result import MeasureError, check_record
+from hicrun.definitions import MeasureError, check_record
 
 WORD = re.compile(r'\w+')
 YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)      # libyaml's loader: the same language, about ten times faster

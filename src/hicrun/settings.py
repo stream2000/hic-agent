@@ -380,7 +380,7 @@ def job_params():
 
 def lab_defaults(record):
     """{param: {value, by, at, reason}}: the laboratory defaults of this measure or query that apply now (catalog.
-    resolve_params and api._query read them for every call), and the parameters fixed for this run, which win."""
+    resolve_params and queries.evaluate read them for every call), and the parameters fixed for this run, which win."""
     name = record.get('name')
     mine = {k.split('.', 1)[1]: v for k, v in stored('parameter').items() if k.split('.', 1)[0] == name}
     for item in job_params():

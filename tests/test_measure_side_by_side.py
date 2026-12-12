@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from hicrun import api, result
+from hicrun import api, measure_page, result
 
 
 def test_declared_key_pivots_values_without_changing_the_sample_labels(tmp_path):
@@ -22,7 +22,7 @@ def test_declared_key_pivots_values_without_changing_the_sample_labels(tmp_path)
     call = api.MeasureResult('m', spec, {}, {}, {'group': job}, tmp_path, dataset=ds)
     call.readings = result.readings(spec, [], [job])
     columns = {}
-    rows, _, _ = api._measure_records(call, [], columns)
+    rows, _, _ = measure_page.records(call, [], columns)
     section = rows[0]['section']
     assert columns[section][1:-1] == ('copy1', 'copy2')
     assert [(r['value'], r['cells']['copy2'][0]) for r in rows] == [

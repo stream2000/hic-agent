@@ -6,14 +6,14 @@ import importlib
 
 import pytest
 
-from hicrun import api, cli, result
+from hicrun import api, comparison, cli, result
 
 describe = importlib.import_module('hicrun.describe')     # the module (hicrun.describe is also the function)
 
 
 def test_effect_kind_is_checked_at_the_call_with_its_values_and_an_example(tmp_path):
     with pytest.raises(api.MeasureError) as e:
-        api._compare(str(tmp_path / 'v.tsv'), 'ds', value='center_oe', reference='WT', effect_kind='ratio')
+        comparison.evaluate(api.run_job, str(tmp_path / 'v.tsv'), 'ds', value='center_oe', reference='WT', effect_kind='ratio')
     text = str(e.value)
     assert 'log2_ratio' in text and 'difference' in text
     assert f"hic.compare({str(tmp_path / 'v.tsv')!r}, ds, value='center_oe', reference='WT', effect_kind=" in text

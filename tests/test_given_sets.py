@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api, maps
+from hicrun import api, maps, measure_inputs, measure_page
 from hicrun import result as rs
 
 
@@ -104,7 +104,7 @@ def _two_maps(tmp_path, monkeypatch, cis, conditions=None, **more):
     monkeypatch.setattr(api, 'run_many', fake_run_many)
     monkeypatch.setattr(Sample, 'weight_notes', lambda self, *a, **k: [])
     monkeypatch.setattr(config, 'work', lambda: tmp_path / 'work')
-    monkeypatch.setattr(api, '_write_card', lambda result, rows: None)      # the card is not under test here
+    monkeypatch.setattr(measure_page, '_write_card', lambda result, rows: None)      # the card is not under test here
     return hicrun.dataset(str(reg)), seen
 
 
@@ -148,11 +148,11 @@ def test_a_per_sample_table_is_handed_on_with_the_sample_s_label(tmp_path, monke
     table = tmp_path / 'blank.tsv'
     table.write_text('chrom1\tstart1\n\nchr1\t100\n\n')
     record = {'outputs': {'loops': {'label_column': 'selected_on'}}}
-    copy = api._labelled(types.SimpleNamespace(record=record), 'loops', 'a', table)
+    copy = measure_inputs._labelled(types.SimpleNamespace(record=record), 'loops', 'a', table)
     assert Path(copy).read_text() == 'chrom1\tstart1\tselected_on\nchr1\t100\ta\n'
     table.write_text('chrom1\tstart1\nchr1\t100\nchr1\n')
     with pytest.raises(api.MeasureError, match=r'blank.tsv'):
-        api._labelled(types.SimpleNamespace(record=record), 'loops', 'a', table)
+        measure_inputs._labelled(types.SimpleNamespace(record=record), 'loops', 'a', table)
     # a group job reading every map: one sample's table as one file, several refused naming the set to make
     _reader(monkeypatch, {'name': 'read', 'recipe': 'read.py', 'per': 'group', 'inputs': {'maps': 'm', 'loops': 'l'},
                           'parameters': {'resolution': {'default': 5000, 'type': 'int', 'level': 'q', 'source': 's'}},
