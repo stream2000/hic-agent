@@ -220,7 +220,7 @@ def test_a_custardpy_sample_folder_s_qc_and_loop_calls_are_registered_with_its_m
     from hicrun.cli import features_text
     ds = data.dataset('lab')
     calls = {s: ds.features(ds.sample(s))['hiccups_SCALE']['path'] for s in ('WT_rep1', 'KO_rep1')}
-    record = {'methods': ['depth_dependent_readings'], 'depth_sensitive': {'draws': 1}}
+    record = {'primary_depth': 'equal_depth', 'depth_sensitive': {'draws': 1}}
     given = api._given_lists(record, {'calls': calls, 'loops': 'set.bedpe'}, ds)
     assert given == {'calls': (['WT_rep1', 'KO_rep1'], 'loop_calls caller=hiccups', True)}
     assert api._given_lists({'methods': []}, {'calls': calls}, ds) == {}          # a reading that does not follow depth

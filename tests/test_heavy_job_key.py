@@ -58,7 +58,8 @@ def test_unrelated_helper_edit_keeps_the_conversion(lab):
     first = convert(lab)
     assert not first.reused and len(lab.calls) == 1
     job = json.loads((first.folder / 'job.json').read_text())
-    assert job['heavy_version'] == run.HEAVY['hic_to_cool.py'] and job['image_digest'] == hashlib.sha256(lab.sif.read_bytes()).hexdigest() and job['files']
+    assert job['heavy_version'] == 2  # older asset sets have no cache.yaml
+    assert job['image_digest'] == hashlib.sha256(lab.sif.read_bytes()).hexdigest() and job['files']
     before = key(lab, 'hic_to_cool.py'), key(lab, 'e1.py')
     (lab.assets / 'recipes' / '_hic.py').write_text('def convert():\n    return 1\n\n\ndef pool():\n    return 3\n')
     assert key(lab, 'hic_to_cool.py') == before[0]
@@ -67,11 +68,34 @@ def test_unrelated_helper_edit_keeps_the_conversion(lab):
     assert again.reused and again.folder == first.folder and len(lab.calls) == 1
 
 
-def test_version_bump_converts_again(lab, monkeypatch):
+def test_version_bump_converts_again(lab):
     first = convert(lab)
-    monkeypatch.setitem(run.HEAVY, 'hic_to_cool.py', run.HEAVY['hic_to_cool.py'] + 1)
+    policy = lab.assets / 'recipes' / 'cache.yaml'
+    policy.write_text('hic_to_cool.py: 2\n')
+    assert convert(lab).folder == first.folder and len(lab.calls) == 1
+    policy.write_text('hic_to_cool.py: 3\n')
     second = convert(lab)
     assert not second.reused and second.folder != first.folder and len(lab.calls) == 2
+
+
+def test_asset_policy_controls_which_recipes_can_use_the_shared_store(lab):
+    recipes = lab.assets / 'recipes'
+    (recipes / 'cache.yaml').write_text('e1.py: 1\n')
+    first = run.run_job('e1', 'm', 'e1.py', {}, {}, {})
+    assert json.loads((first.folder / 'job.json').read_text())['heavy_version'] == 1
+    ordinary = convert(lab)
+    assert 'heavy_version' not in json.loads((ordinary.folder / 'job.json').read_text())
+    (recipes / '_hic.py').write_text('def convert(): return 3\n')
+    assert run.run_job('e1', 'm', 'e1.py', {}, {}, {}).reused
+    assert not convert(lab).reused
+
+
+@pytest.mark.parametrize('version', ['true', '0', 'file'])
+def test_invalid_cache_policy_does_not_enable_reuse(lab, version):
+    (lab.assets / 'recipes' / 'cache.yaml').write_text(f'hic_to_cool.py: {version}\n')
+    with pytest.raises(catalog.AssetError, match='hic_to_cool.py'):
+        convert(lab)
+    assert not lab.calls
 
 
 def test_loop_key_covers_a_dynamically_selected_transitive_helper(lab):
@@ -81,6 +105,8 @@ def test_loop_key_covers_a_dynamically_selected_transitive_helper(lab):
     routes = recipes / '_routes.py'
     routes.write_text('def dots():\n    return 1\n')
     before = key(lab, 'loop_calls.py')
+    (recipes / 'cache.yaml').write_text('loop_calls.py: source\n')
+    assert key(lab, 'loop_calls.py') == before
     (recipes / '_other.py').write_text('def dots():\n    return 2\n')
     assert key(lab, 'loop_calls.py') == before
     routes.write_text('def dots():\n    return 2\n')

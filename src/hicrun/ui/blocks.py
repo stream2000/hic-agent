@@ -7,14 +7,10 @@ from the agent's answer: the same records give the same lines. The session page 
 line per call below the answer the agent wrote."""
 import re
 
-from hicrun import result, settings
+from hicrun import catalog, problem_page, problems, settings
 
 AGENTS = {'claude', 'codex', 'agy', 'gemini', 'claude chat', 'hic ask'}
 CAVEATS = ('design',)       # a problem of the study's design: true of every call that reads it, said once
-DISPLAY = {'figure', 'shape', 'depth_seed', 'balance_scope', 'weight', 'normalization', 'expected_value_col',
-           'scaled_total', 'clip_percentile', 'reference_column', 'n_eigs', 'one_sided_share', 'trans_anchor'}
-BP = {'resolution', 'window', 'flank', 'max_dist', 'max_distance', 'min_distance', 'long_range_bp', 'match_tolerance_bp',
-      'loop_domain_max_offset', 'crane_flank_bp', 'search_to_bp', 'start', 'end', 'donut_size'}
 WORDS = {'oe': 'observed/expected', 'all_nuclear': 'all nuclear chromosomes', 'autosomes': 'autosomes',
          'observed': 'observed contacts'}
 
@@ -74,6 +70,15 @@ def region_text(text):
     return f'{match[1]}:{a / scale:g}–{b / scale:g} {unit}'
 
 
+def _display_only(key):
+    return catalog.shared_parameters(display=True).get(key, {}).get('display_only', False)
+
+
+def _length(key, value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 1000
+            and catalog.shared_parameters(display=True).get(key, {}).get('unit') == 'bp')
+
+
 def plain(key, value):
     """One setting as a person reads it, without its key where the value says what it is."""
     if isinstance(value, (list, tuple)):
@@ -82,7 +87,7 @@ def plain(key, value):
         return region_text(value)
     if key == 'equal_depth':
         return 'every map drawn to the depth of the smallest' if value else 'each map at its own depth'
-    if key in BP and isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 1000:
+    if _length(key, value):
         return (bp(value) + ' window') if key == 'window' else bp(value) if key == 'resolution' else \
             f'{key.replace("_", " ")} {bp(value)}'
     if key in ('chroms', 'values', 'matrix') and str(value) in WORDS:
@@ -168,7 +173,7 @@ def computed_on(call):
         if key in params and params[key] not in (None, '') and not (key == 'resolution' and params[key] == 'finest'):
             out.append((plain(key, params[key]), key in changed))
     for key, entry in changed.items():
-        if key in order or key in DISPLAY or key not in params:
+        if key in order or _display_only(key) or key not in params:
             continue
         out.append((plain(key, params[key]), True))
     if froms := inputs(call):
@@ -236,7 +241,7 @@ def caveats(calls):
     for call in calls:
         for p in _problems(call):
             if p.get('kind') in CAVEATS:
-                entry = groups.setdefault(result.page_key(p), {'p': p, 'calls': []})
+                entry = groups.setdefault(problem_page.page_key(p), {'p': p, 'calls': []})
                 entry['calls'].append(call['number'])
     return [{'title': problem_title(e['p']), 'said': problem_said(e['p']), 'calls': sorted(set(e['calls']))}
             for e in groups.values()]
@@ -302,7 +307,7 @@ def value_said(key, value):
         return ', '.join(map(str, value)) or 'none'
     if key == 'region':
         return region_text(value)
-    if key in BP and isinstance(value, (int, float)) and value >= 1000:
+    if _length(key, value):
         return bp(value)
     return WORDS.get(str(value), str(value))
 
@@ -325,7 +330,7 @@ def choices(calls, session=None):
             params = dict(params, region=f'{params.get("chrom")}:{params.get("start")}-{params.get("end")}')
             changed['region'] = {}
         for key, entry in changed.items():
-            if key in DISPLAY or key.startswith('_'):
+            if _display_only(key) or key.startswith('_'):
                 continue
             value = params.get(key, entry.get('value') if isinstance(entry, dict) else entry)
             lab = (entry.get('lab_default') or {}) if isinstance(entry, dict) else {}
@@ -368,13 +373,13 @@ def rule_said(g):
 
 
 def care(calls):
-    """The problems of the calls, once each (result.page_key): the same problem raised by several calls is one entry
+    """The problems of the calls, once each (problem_page.page_key): the same problem raised by several calls is one entry
     that names them. Entries keep the order of problems_page: kind, then count."""
     groups = {}
     for call in calls:
         for p in _problems(call):
-            groups.setdefault(result.page_key(p), []).append({'call': call['number'], 'p': p})
-    order = {k: i for i, k in enumerate(result.KINDS)}
+            groups.setdefault(problem_page.page_key(p), []).append({'call': call['number'], 'p': p})
+    order = {k: i for i, k in enumerate(problems.KINDS)}
     out = []
     for hits in groups.values():
         p = hits[0]['p']
@@ -382,7 +387,7 @@ def care(calls):
         out.append({'kind': p['kind'], 'title': problem_title(p), 'text': problem_said(p),
                     'action': (p.get('action') or '').strip(), 'calls': [h['call'] for h in own],
                     'carried': sorted({h['call'] for h in hits} - {h['call'] for h in own}),
-                    'facts': result.page_section(hits) != result.PAGE_SECTIONS[0],
+                    'facts': problem_page.page_section(hits) != problem_page.PAGE_SECTIONS[0],
                     'rank': (order.get(p['kind'], 99), -max(h['p'].get('n') or 0 for h in hits),
                              min(h['call'] for h in hits))})
     return sorted(out, key=lambda e: (e['facts'], e['rank']))
@@ -416,7 +421,7 @@ def set_by_agent(calls):
             changed = {k: v for k, v in changed.items() if k not in ('chrom', 'start', 'end')}
             changed['region'] = {'value': f'{params.get("chrom")}:{params.get("start")}-{params.get("end")}'}
         for key, entry in changed.items():
-            if key in DISPLAY:
+            if _display_only(key):
                 continue
             value = entry.get('value') if isinstance(entry, dict) else entry
             groups.setdefault(plain(key, value), []).append(call['number'])

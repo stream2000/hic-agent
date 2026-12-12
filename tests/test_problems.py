@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api, cli, config, design, maps, page, result as rs, runlog
+from hicrun import api, measure_findings, measure_page, cli, config, design, maps, page, result as rs, runlog
 from hicrun.run import JobResult
 
 from test_given_sets import _two_maps
@@ -96,6 +96,39 @@ def test_a_resolution_finer_than_the_map_is_a_problem_naming_each_map_and_the_un
     assert not [x for x in hicrun.measure('frac', ds, resolution=5000).problems if x['kind'] == 'resolution']
     finer, _ = maps.depth_status({'a': {'map_resolution_bp': ''}, 'b': {'map_resolution_bp': 5000}}, 1000, ['a', 'b'])
     assert finer == ['a', 'b']        # an unknown resolution is listed
+
+
+def test_resolution_uses_the_depth_jobs_cutoffs_on_the_card_and_in_the_gate(tmp_path, monkeypatch):
+    ds = _registry(tmp_path, n=1)
+    seen = _fake(tmp_path, monkeypatch, {'frac': _record('frac', ['A'])}, lambda m, l: {'A': 1})
+    result = hicrun.measure('frac', ds, resolution=1000)
+    params = next(j['params'] for j in seen if j['measure'] == 'map_depth')
+    labels = list(result.depth)
+    for label, diff in zip(labels, (-0.001, 0)):
+        result.depth[label].update(map_resolution_bp='', finest_examined_bp=5000,
+                                   fraction_enough_at_finest_examined=params['min_fraction'] + diff)
+    problem = maps.resolution_problem(result.depth, labels, 1000, 'd')
+    assert problem['items'] == labels[:1] and problem['n'] == 1
+    for text in (result.depth_line, problem['text']):
+        assert f"{params['min_contacts']:,}" in text and f"{params['min_fraction'] * 100:g} %" in text
+
+
+def test_homolog_rows_are_the_same_on_depth_and_downstream_calls(tmp_path):
+    rows = {'a': 0, 'b': 13}
+    jobs = {}
+    for label, count in rows.items():
+        path = tmp_path / f'{label}.tsv'
+        path.write_text(f'homolog_contigs\thomolog_contacts\tlayer_bp\nX1,X2\t{count}\t5000\n')
+        jobs[label] = SimpleNamespace(error=None, tables={'depth': path})
+    jobs['failed'] = SimpleNamespace(error='no map')
+    result = SimpleNamespace(record={}, readings=[], depth={}, jobs=jobs, name='map_depth',
+                             dataset=SimpleNamespace(path=tmp_path / 'd.yaml'))
+    direct, _, _ = measure_page.records(result, [])
+    result.name = 'downstream'
+    result.depth = {k: maps.depth_rows(j) for k, j in jobs.items()}
+    downstream, _, _ = measure_page.records(result, [])
+    assert direct == downstream and len(direct) == 2
+    assert str(result.dataset.path) in direct[0]['value'] and str(result.dataset.path) not in direct[1]['value']
 
 
 def test_aggregate_measures_keep_depth_line_without_raising_the_per_bin_resolution_problem(tmp_path, monkeypatch):
@@ -292,7 +325,7 @@ def test_method_flags_of_many_samples_are_one_problem_counting_samples(tmp_path)
     record = {'name': 'm', 'summary': {'columns': ['p']}}
     jobs = {s: Job(s, z) for s, z in (('a', '-1.72'), ('b', '-1.10'), ('c', '+1.40'))}
     result = api.MeasureResult('m', record, {}, {}, jobs, tmp_path)
-    api._findings(result, [], [], [], {}, {}, [], None, [], {}, 0, 'registry')
+    measure_findings.collect(result, [], [], [], {}, {}, [], None, [], {}, 0, 'registry')
     flag = [p for p in result.problems if p['kind'] == 'validity']
     assert len(flag) == 1 and (flag[0]['n'], flag[0]['of'], flag[0]['unit']) == (3, 3, 'samples')
 

@@ -110,6 +110,12 @@ def assets():
     return Path(config()['assets'])
 
 
+def rule_root():
+    """Use the bundled rules only for asset sets that predate the rules directory."""
+    local = assets() / 'rules'
+    return local if local.is_dir() else HERE.parents[1] / 'assets' / 'rules'
+
+
 def data():
     """Where `hic register` downloads a contact map given by its public URL (<data>/<dataset>/<file>)."""
     return Path(config()['data']).expanduser()
@@ -159,12 +165,18 @@ def assets_text():
     if _ASSETS_TEXT.get():
         return _ASSETS_TEXT.get()
     used, configured = assets(), configured_assets()
-    text = f'Assets: {used} (content sha256 {assets_digest(used)})'
+    ours = assets_digest(used)
+    text = f'Assets: {used} (content sha256 {ours})'
+    rules = rule_root()
+    fallback = None
+    if rules.parent.resolve() != used.resolve() and rules.is_dir():
+        fallback = assets_digest(rules.parent)
+        text += f'; compatibility rules and display defaults: {rules.parent} (content sha256 {fallback})'
     if used.resolve() != configured.resolve():
-        theirs = assets_digest(configured)
+        theirs = fallback if configured.resolve() == rules.parent.resolve() else assets_digest(configured)
         if theirs is None:       # no configured set to hold it against: HICRUN_ASSETS is the configuration
             pass
-        elif theirs == assets_digest(used):
+        elif theirs == ours:
             text += f'; set by HICRUN_ASSETS, the same content as the configured {configured}'
         else:
             text += (f'; set by HICRUN_ASSETS, NOT the configured {configured} (content sha256 {theirs}): '

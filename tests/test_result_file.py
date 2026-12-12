@@ -32,6 +32,13 @@ def _registry(tmp_path, n=2):
     return hicrun.dataset(str(reg))
 
 
+def _map_depth_record():
+    """Distinct cutoffs so tests can tell the asset's rule from a built-in number."""
+    return {'name': 'map_depth', 'recipe': 'map_depth.py', 'parameters': {
+        'min_contacts': {'default': 723, 'type': 'int', 'level': 'locked'},
+        'min_fraction': {'default': 0.625, 'type': 'float', 'level': 'locked'}}}
+
+
 def _fake(tmp_path, monkeypatch, records, summary, facts=None, tables=None):
     """Fake jobs: summary(measure, label) gives the summary row, facts(measure, label) the facts, tables(measure,
     label) {table: [rows]} more tables. Returns the jobs seen."""
@@ -63,7 +70,7 @@ def _fake(tmp_path, monkeypatch, records, summary, facts=None, tables=None):
                                  [], 0, False))
         return out
 
-    records = {**records, 'map_depth': {'name': 'map_depth', 'recipe': 'map_depth.py', 'parameters': {}}}
+    records = {**records, 'map_depth': _map_depth_record()}
     monkeypatch.setattr(api.catalog, 'get', lambda name: ('measure', records[name]))
     monkeypatch.setattr(maps, '_map_uris', lambda ds, samples, res, convert, draw=None, carried=False: (
         {s.name: f'{tmp_path}/{s.name}.mcool::/resolutions/5000' for s in samples}, [], []))
@@ -272,6 +279,8 @@ def test_compare_takes_every_reading_beside_the_compared_one_with_what_each_diff
 def test_a_malformed_definition_field_is_refused_by_name():
     base = _record('m', ['A'])
     for bad, field in ((dict(readings={'main': {'answers': 'x'}}), 'readings.main'),
+                       (dict(primary_depth='equal'), 'primary_depth'),
+                       (dict(comparison_check='../other'), 'comparison_check'),
                        (dict(problems=[{'kind': 'validity', 'when': 'A >> 1', 'object': 'o', 'means': 'm',
                                         'action': 'a'}]), 'problems[0].when'),
                        (dict(parameters={'axis': {'default': 'auto', 'auto': {'rule': 'r', 'needs': ['contrast']}}}),
@@ -358,11 +367,11 @@ def test_a_depth_dependent_measure_reads_its_main_at_equal_depth_with_full_depth
     drawn = [{'sample': 'x-equal-depth-s0', 'contrast': 'k vs w', 'd': 120, 'd_low': 90, 'd_high': 150}]
     jobs = [SimpleNamespace(label='group', error='', tables={})]
     eq = [SimpleNamespace(label='x-equal-depth-s0', error='', tables={})]
-    record = _depth_record({'column': 'd'}, methods=[rs.DEPTH_NOTE])
+    record = {**_depth_record({'column': 'd'}), 'primary_depth': 'equal_depth'}
     items = rs.readings(record, full, jobs, equal=(drawn, eq))
     assert items[0]['rows'][0][1] == 120 and items[0]['depth'] == 'equal'
     assert items[-1]['name'] == 'd at full depth' and items[-1]['depth'] == 'full'
-    plain = rs.readings(_depth_record({'column': 'd'}), full, jobs, equal=(drawn, eq))
+    plain = rs.readings(_depth_record({'column': 'd'}, methods=[rs.DEPTH_NOTE]), full, jobs, equal=(drawn, eq))
     assert plain[0]['rows'][0][1] == 190 and plain[-1]['name'] == 'd at equal depth'
 
 

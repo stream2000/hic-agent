@@ -1080,22 +1080,7 @@ class Pages:
         self.page(_call_page(number, 'tables'), head(_call_page(number, 'tables')),
                   card('', ''.join(out) or '<p class="meta">This call wrote no table.</p>', css='result'))
 
-    def table_name(self, call, path):
-        """The name a call's table (or PDF) is copied under, the zip's results/files/ and the Tables tab's Download:
-        call-<number>-<analysis>-<sample>-<table> for a job's (jobs/<analysis>/<sample>-<key>/out/<table>),
-        call-<number>-<its path in the call's folder> for the call's own. Stable and readable: a table a script of
-        one's own reads keeps its call and sample in its name."""
-        def clean(text):
-            return re.sub(r'[^\w.+-]', '_', text)
-        parts = path.parts
-        for i in range(len(parts) - 2, 1, -1):      # a job folder, in the work folder or the heavy-job store
-            if parts[i] == 'out' and re.fullmatch(r'.+-[0-9a-f]{16}', parts[i - 1]):
-                sample = parts[i - 1].rpartition('-')[0]
-                return f'call-{call["number"]}-' + '-'.join(clean(p) for p in (parts[i - 2], sample, *parts[i + 1:]))
-        result = call['path']
-        if result and path.is_relative_to(result.parent):
-            return f'call-{call["number"]}-' + '-'.join(clean(p) for p in path.relative_to(result.parent).parts)
-        return f'call-{call["number"]}-{clean(path.name)}'
+    table_name = staticmethod(session_folder.table_name)
 
     def call_files(self, call):
         """(tables, pictures, PDFs) a call wrote and its jobs made, for its Tables and Figures tabs (read once)."""

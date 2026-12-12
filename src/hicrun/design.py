@@ -5,12 +5,11 @@ empty, a p over bins with one unit a side).
 
 compare reads its whole design here (read); a measure reads its units and strata here for its group jobs (group_item,
 strata_of) and its card (unit_line). What one sample counts as under units= is the sample's own (data.Sample.unit_for).
-compare also reads here the pipeline QC registered beside the compared maps (library_problems). Nothing here runs a
-job."""
+The asset set supplies any additional checks on a comparison."""
 import re
 
-from hicrun import result as rs
-from hicrun.result import MeasureError
+from hicrun import problems as gates
+from hicrun.definitions import MeasureError
 
 
 P_COLUMN = re.compile(r'^(p|q)(_|$)|_(p|q)$|^p_|_p_')
@@ -77,101 +76,6 @@ def alignment_stats_of(record):
     return lambda s: {'alignment_stats': path} if (path := s.alignment_stats()) else {}
 
 
-LIBRARY_NUMBERS = ('pairs_cis_fraction', 'valid_fraction', 'dup_fraction', 'valid_pairs')
-
-
-def _pipeline_qc():
-    """The asset set's reader of the pipeline QC beside a map (recipes/_pipeline_qc.py, standard library only: the one
-    library_batches reads in its image), loaded by its path."""
-    import importlib.util
-    from hicrun import config
-    path = config.assets() / 'recipes' / '_pipeline_qc.py'
-    spec = importlib.util.spec_from_file_location('hicrun_pipeline_qc', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def library_problems(design, compared):
-    """The registered pipeline QC of the compared samples (alignment_stats: pairtools stats, CustardPy's
-    mapping_stats.txt or Juicer's statistics) that sets a condition apart from the reference beyond the spread within
-    a condition: one problem with each side's numbers. The rule is library_batches' own cut, applied to the conditions
-    as compared: the distance between two libraries is the largest difference of their cis, duplicate and valid shares,
-    and the conditions stand apart when the smallest distance across them exceeds the largest within a condition by
-    its gap_factor and the counting noise by its counting_z. Nothing when a sample has no pipeline QC, the formats
-    differ, or fewer than three libraries are compared (library_batches needs three for groups)."""
-    import itertools
-    import math
-    from hicrun import catalog
-    cond_of = (lambda s: s.stratum(design['level'])) if design.get('level') else (lambda s: s.condition)
-    ref = design['reference']
-    params = (catalog.measures().get('library_batches') or {}).get('parameters') or {}
-    gap_factor = float((params.get('gap_factor') or {}).get('default', 2.0))
-    z = float((params.get('counting_z') or {}).get('default', 1.96))
-    try:
-        reader = _pipeline_qc()
-    except (OSError, ImportError, AttributeError):
-        return []
-    split, numbers = [], {}
-    for cond in design['conditions']:
-        samples = [s for s in compared if cond_of(s) in (ref, cond)]
-        if len(samples) < 3:
-            continue
-        qc = {}
-        for s in samples:
-            path = s.alignment_stats()
-            if not path:
-                break
-            try:
-                kind, counts, _ = reader.pipeline_stats(path)
-            except (OSError, ValueError, KeyError):
-                break
-            qc[s.name] = (kind, reader.qc_shares(kind, counts), reader.pipeline_qc(kind, counts), cond_of(s))
-        if len(qc) < len(samples) or len({k for k, *_ in qc.values()}) > 1:
-            continue
-        within, across = [0.0], []
-        for a, b in itertools.combinations(qc, 2):
-            gaps = [(abs(qc[a][1][f][0] - qc[b][1][f][0]), f) for f in qc[a][1]]
-            dist, feature = max(gaps)
-            if qc[a][3] == qc[b][3]:
-                within.append(dist)
-            else:
-                (pa, na), (pb, nb) = qc[a][1][feature], qc[b][1][feature]
-                p = (pa + pb) / 2
-                across.append((dist, math.sqrt(max(p * (1 - p), 0) * (1 / max(na, 1) + 1 / max(nb, 1)))))
-        low, high = min(d for d, _ in across), max(within)
-        if low > high and low >= gap_factor * high and low > z * max(n for _, n in across):
-            split.append(cond)
-            numbers[cond] = (low, high, qc)
-    if not split:
-        return []
-
-    def side(qc, c, column):
-        got = [v[2][column] for v in qc.values() if v[3] == c and v[2].get(column) == v[2].get(column)]
-        if not got:
-            return ''
-        g = (lambda v: f'{v:,.0f}') if column == 'valid_pairs' else rs.g
-        return f'{c} {g(sum(got) / len(got))}' + (f' ({g(min(got))}-{g(max(got))})' if len(got) > 1 else '')
-    text = []
-    for c in split:
-        low, high, qc = numbers[c]
-        text.append(f'{c} against {ref}: the closest libraries of the two differ by {rs.g(low)} in a share, the '
-                    f'farthest of one condition by {rs.g(high)}; '
-                    + '; '.join(f'{col} ' + ', '.join(t for t in (side(qc, ref, col), side(qc, c, col)) if t)
-                                for col in LIBRARY_NUMBERS))
-    return [rs.problem(
-        'design', 'library composition and condition',
-        'The registered pipeline QC sets the conditions apart (library_batches\' rule: the largest difference of the cis, '
-        'duplicate and valid shares between two libraries; across the conditions above gap_factor x the largest within '
-        'a condition and above counting noise). ' + '. '.join(text) + '. Per condition, mean (smallest-largest).',
-        'a difference between these conditions in a reading the library moves (the short-range contact decay, cis and '
-        'trans shares, calls that depend on depth) can be the libraries as well as the condition; a treatment that '
-        'changes the cis share (cohesin or condensin loss) moves it too',
-        'set the change against these library numbers when you read it (library_batches gives every sample and the '
-        'composition read from the maps), or say that the difference is the condition and the libraries together',
-        n=len(split), of=len(design['conditions']) or None, unit='contrasts', items=split, measure='compare')]
-
-
 def measure_problems(record, name, samples, units):
     """A measure whose summary holds a p over bins, genes or regions, called with one unit on a side: that p is the
     only one, and it does not count units (compare gives no test over units with one unit a side). A p the measure declares as a reading
@@ -189,7 +93,7 @@ def measure_problems(record, name, samples, units):
     if len(per) < 2 or min(len(v) for v in per.values()) > 1:
         return []
     said = '; '.join(f'{c} counts {counts[c]}' for c in cols if counts.get(c)) or f'{", ".join(cols)} count bins, genes or regions'
-    return [rs.problem(
+    return [gates.problem(
         'design', 'units', f'{said}, not biological units, and this call has '
         + '; '.join(f'{c} {len(u)}' for c, u in per.items()) + ' units per condition.',
         'with one unit on a side no test over units is possible: this p says that the objects differ between the '
@@ -213,7 +117,7 @@ def one_unit_problems(per):
     if len(per) < 2 or not one:
         return []
     more = [f'{c} {len(u)}' for c, u in per.items() if len(u) > 1]
-    return [rs.problem(
+    return [gates.problem(
         'design', 'one unit a condition', f'One unit a condition for {", ".join(one)}'
         + (f' (units: {", ".join(more)})' if more else '') + ': a reading compared or ordered between these conditions '
         'has no test over biological units.',
@@ -327,7 +231,7 @@ def unit_problems(design, compared, has_p):
     if counted and has_p:
         # said plainly that no unit is registered and that the libraries are counted as units (a run read an earlier
         # wording as the registry having checked the libraries)
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'design', 'units', f'No unit is registered for {counted}: libraries are counted as units, so n is the '
             'number of libraries; the registry does not say whether they are independent biological replicates.',
             'if they are technical repeats or libraries of one source, n is larger than the number of independent units '
@@ -335,7 +239,7 @@ def unit_problems(design, compared, has_p):
             "units='pooled' averages a condition's replicate libraries into one unit; units=<registry field> takes the "
             'unit from a field', measure='compare'))
     if design.get('own_unit'):
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'design', 'units field', f'Without the field {design["unit_source"]}, each is its own unit: '
             + ', '.join(design['own_unit']) + '.', 'these samples count as separate units', "give units= another "
             "field, or units='pooled'; say which unit each p counts", n=len(design['own_unit']), items=design['own_unit'], measure='compare'))

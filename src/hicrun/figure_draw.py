@@ -1,19 +1,21 @@
-"""Draw one library figure from a spec: the part of hicrun.figures that needs matplotlib. It imports nothing of hicrun,
+"""Draw one library figure from a spec: the part of hicrun.figures that needs matplotlib. The standalone draw path imports no hicrun modules,
 so it runs where matplotlib is: in hicrun's own Python when that has it, else in the analysis image, as a recipe runs
-(`<image python> figure_draw.py <spec.json>`, the asset set's figures/ and recipes/, the jobs' tables and the
+(`<image python> figure_draw.py <spec.json>`, the asset set's figures/, rules/ and recipes/, the jobs' tables and the
 registered files it reads bound read-only, the figure's folder read-write).
 
 The spec (JSON): name, script (figures/<name>.py), params (typed), jobs [Job fields], tracks ({measure: {file, column,
 label, jobs}}, or null for a figure without `tracks:`), features ({sample: {role: path}}, or null), design ({sample:
-{registry field: value}}, or null), path (the PNG) and
+{registry field: value}}, or null), path (the output file) and
 result (where `{"left_out": n}` is written when it runs in the image)."""
 import csv
 import importlib.util
 import json
 import sys
+import tempfile
+import threading
 from pathlib import Path
 
-FIELDS = ('label', 'out', 'params', 'condition', 'call', 'measure', 'inputs', 'reading', 'dataset', 'query')
+FIELDS = ('label', 'out', 'params', 'condition', 'call', 'measure', 'inputs', 'reading', 'dataset', 'query', 'depth')
 
 
 class Job:
@@ -24,9 +26,10 @@ class Job:
     reference condition: the figure puts it first), {} for a measure called on its own."""
 
     def __init__(self, label, out, params=None, condition=None, call=None, measure=None, inputs=None, reading=None,
-                 dataset=None, query=None):
+                 dataset=None, query=None, depth=''):
         self.label, self.out, self.params, self.condition, self.call, self.measure = label, Path(out), params or {}, condition, call, measure
         self.reading, self.dataset, self.query = reading, dataset, query or {}
+        self.depth = depth
         self.inputs = inputs or {}
         maps = self.inputs.get('maps') if isinstance(self.inputs, dict) else None
         self.conditions = {m['label']: m.get('group') or m['label'] for m in maps if isinstance(m, dict) and m.get('label')} \
@@ -46,11 +49,21 @@ def read(job, name, raw=False):
     return [dict(zip(rows[0], row)) for row in rows[1:]] if rows else []
 
 
+# Matplotlib and the module search path are process-wide.
+_LOCK = threading.RLock()
+
+
 def load(script, name):
-    """The figure's module, loaded with its folder and the asset set's recipes/ on the path, for the helpers it imports
-    (figures/_figure.py, recipes/_mapplot.py); they are forgotten after, so another asset set's load reads its own."""
-    script = Path(script)
-    extra = [str(script.parent), str(script.parents[1] / 'recipes')]
+    with _LOCK:
+        return _load(script, name)
+
+
+def _load(script, name):
+    """Load the figure with its asset helpers, isolating imports across asset sets."""
+    script = Path(script).resolve()
+    folders = (script.parent, script.parents[1] / 'recipes', script.parents[1] / 'rules')
+    extra = [str(p) for p in folders if p.is_dir()]
+    before = set(sys.modules)
     sys.path[:0] = extra
     try:
         spec = importlib.util.spec_from_file_location('hicrun_figure_' + name, script)
@@ -59,8 +72,10 @@ def load(script, name):
     finally:
         for place in extra:
             sys.path.remove(place)
-        for helper in ('_figure', '_mapplot'):
-            sys.modules.pop(helper, None)
+        for helper in set(sys.modules) - before:
+            path = getattr(sys.modules.get(helper), '__file__', None)
+            if path and Path(path).parent in folders:
+                sys.modules.pop(helper, None)
     return module
 
 
@@ -87,7 +102,12 @@ _AVAILABLE = None
 
 
 def draw(spec):
-    """Draw the spec's figure into its PNG; returns how many of its objects it left out."""
+    """Render one figure, keeping prior session hard links intact on replacement."""
+    with _LOCK:
+        return _draw(spec)
+
+
+def _draw(spec):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -99,12 +119,68 @@ def draw(spec):
         extra['features'] = spec['features']
     if spec.get('design') is not None:
         extra['design'] = spec['design']
-    fig, left_out = module.draw([Job(**j) for j in spec['jobs']], spec['params'], plt, read, **extra)
-    path = Path(spec['path'])
+    before = set(plt.get_fignums())
+    try:
+        fig, left_out = module.draw([Job(**j) for j in spec['jobs']], spec['params'], plt, read, **extra)
+        path = Path(spec['path'])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if spec.get('depth'):
+            fig.text(0.5, 0, spec['depth'], transform=fig.transFigure, ha='center', va='top', fontsize=8)
+        with tempfile.TemporaryDirectory(prefix='.draw-', dir=path.parent) as folder:
+            ready = Path(folder) / path.name
+            fig.savefig(ready, dpi=130, bbox_inches='tight')
+            ready.replace(path)
+        return left_out
+    finally:
+        for number in set(plt.get_fignums()) - before:
+            plt.close(number)
+
+
+def render(spec):
+    """Draw in this Python when its matplotlib loads, else in the analysis image; a drawing that fails here (an older
+    matplotlib than the figure's, a broken install: 12-11 replays, `width_ratios` on matplotlib 3.5) is drawn in the
+    image instead, and only when that fails too is the first error raised."""
+    if not available():
+        return _draw_in_image(spec)
+    try:
+        return draw(spec)
+    except Exception as here:
+        try:
+            return _draw_in_image(spec)
+        except Exception:
+            raise here from None
+
+
+def _draw_in_image(spec):
+    """Draw a figure in the analysis image (as its recipes run) when hicrun's own Python has no matplotlib: the
+    install's Python holds PyYAML only. Returns what it left out."""
+    import shutil
+    import subprocess
+    from hicrun import engine, fetch, run
+    name = fetch.substitute(None, run.DEFAULT_IMAGE)[0]
+    image, record = run.image_of(name)
+    path = Path(spec['path']).resolve()            # bound at the same path inside: absolute
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=130, bbox_inches='tight')
-    plt.close(fig)
-    return left_out
+    scratch = Path(tempfile.mkdtemp(prefix='.figure-', dir=path.parent))
+    try:
+        spec = {**spec, 'path': str(path), 'result': str(scratch / 'result.json')}
+        (scratch / 'spec.json').write_text(json.dumps(spec, default=str))
+        script = Path(spec['script'])
+        tables = {j['out'] for j in spec['jobs']} | {j['out'] for t in (spec['tracks'] or {}).values() for j in t['jobs']}
+        files = {p for roles in (spec['features'] or {}).values() for p in roles.values()}
+        helpers = [script.parents[1] / name for name in ('recipes', 'rules')]
+        read = sorted({str(Path(__file__).parent), str(script.parent), *(str(p) for p in helpers if p.is_dir()),
+                       *(t for t in tables if Path(t).is_dir()), *(f for f in files if Path(f).is_file())})
+        argv = engine.run_argv(image, [record['python'], Path(__file__), scratch / 'spec.json'],
+                               read=read, write=[path.parent], env={'MPLCONFIGDIR': scratch / 'mpl',
+                                                                    'PYTHONDONTWRITEBYTECODE': 1}, workdir=scratch)
+        done = subprocess.run(argv, capture_output=True, text=True)
+        if done.returncode or not (scratch / 'result.json').is_file():
+            tail = (done.stderr or done.stdout or '').strip().splitlines()[-1:] or ['no output']
+            raise RuntimeError(f'drawing in {name} failed (exit {done.returncode}): {tail[0]}')
+        return json.loads((scratch / 'result.json').read_text())['left_out']
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 if __name__ == '__main__':

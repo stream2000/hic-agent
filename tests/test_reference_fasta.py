@@ -3,7 +3,7 @@ genome_fasta wins."""
 import pytest
 import yaml
 
-from hicrun import api, config, data, fetch
+from hicrun import measure_inputs, config, data, fetch
 
 
 def _dataset(tmp_path, name, **record):
@@ -69,7 +69,7 @@ def test_missing_fallback_gc_prepares_one_primary_assembly(tmp_path, monkeypatch
     default.mkdir(parents=True)
     (default / 'gc.50000.parquet').touch()  # another assembly folder must not supply this file
     record = {'references': ['gc', 'arms']}
-    assert api._references(ds, record, 100000) == (
+    assert measure_inputs.references(ds, record, 100000) == (
         {'gc': fallback / 'gc.100000.parquet', 'arms': fallback / 'arms.tsv'}, [])
     assert not primary.exists()
 
@@ -86,12 +86,12 @@ def test_missing_fallback_gc_prepares_one_primary_assembly(tmp_path, monkeypatch
 
     monkeypatch.setattr(fetch, 'ensure_references', prepare)
     monkeypatch.setattr(fetch, 'ensure_gc', compute)
-    bound, notes = api._references(ds, record, 50000)
+    bound, notes = measure_inputs.references(ds, record, 50000)
     assert bound == {'gc': primary / 'gc.50000.parquet', 'arms': primary / 'arms.tsv'}
     assert ds.fasta() == primary / 'genome.fa'
     assert any(f'{fallback} is no longer read for hg38' in note for note in notes), notes
     assert any('50000 bp' in note for note in notes)
-    assert api._references(ds, record, 50000) == (bound, [])
+    assert measure_inputs.references(ds, record, 50000) == (bound, [])
     assert sorted(p.name for p in fallback.iterdir()) == ['arms.tsv', 'gc.100000.parquet']
 
 
@@ -116,13 +116,13 @@ def test_hicrun_managed_fallback_computes_missing_gc_from_its_fasta(tmp_path, mo
 
     monkeypatch.setattr(fetch, 'ensure_references', fail_download)
     monkeypatch.setattr(fetch, 'ensure_gc', compute)
-    bound, notes = api._references(ds, record, 50000)
+    bound, notes = measure_inputs.references(ds, record, 50000)
     assert seen == [('hg38', 50000, fallback)], seen
     assert not primary.exists()
     assert bound == {'gc': fallback / 'gc.50000.parquet', 'arms': fallback / 'arms.tsv'}
     assert any(str(fallback / 'genome.fa') in note and str(fallback) in note for note in notes), notes
     assert not any('no longer read' in note for note in notes), notes
-    assert api._references(ds, record, 50000) == (bound, [])
+    assert measure_inputs.references(ds, record, 50000) == (bound, [])
 
 
 def test_readonly_managed_fallback_prepares_primary_and_notes_shadowing(tmp_path, monkeypatch, roots):
@@ -149,7 +149,7 @@ def test_readonly_managed_fallback_prepares_primary_and_notes_shadowing(tmp_path
     monkeypatch.setattr(fetch.os, 'access', lambda p, m: False if p == fallback else True)
     monkeypatch.setattr(fetch, 'ensure_references', prepare)
     monkeypatch.setattr(fetch, 'ensure_gc', compute)
-    bound, notes = api._references(ds, record, 50000)
+    bound, notes = measure_inputs.references(ds, record, 50000)
     assert bound == {'gc': primary / 'gc.50000.parquet', 'arms': primary / 'arms.tsv'}
     assert any(f'{fallback} is no longer read for hg38' in note for note in notes), notes
     assert not (fallback / 'gc.50000.parquet').exists()

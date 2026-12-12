@@ -140,7 +140,7 @@ def test_a_figure_that_fails_is_named_on_the_page_and_the_call_stands(tmp_path, 
     def no_image(spec):
         raise RuntimeError('no test image')
 
-    monkeypatch.setattr(figures, '_draw_in_image', no_image)
+    monkeypatch.setattr(figures.figure_draw, '_draw_in_image', no_image)
     out = api.measure('calls', ds, samples=['a', 'b'])
     assert '- counts not drawn: ValueError: no x' in out.text and out.status
 
@@ -212,13 +212,77 @@ def test_a_figure_this_python_cannot_draw_is_drawn_in_the_image_and_an_error_is_
     def old_matplotlib(spec):
         raise AttributeError("'Figure' object has no property 'width_ratios'")
     monkeypatch.setattr(figure_draw, 'draw', old_matplotlib)
-    monkeypatch.setattr(figures, '_draw_in_image', lambda spec: tried.append(spec) or 0)
-    assert figures._draw({'name': 'x'}) == 0 and tried                     # drawn in the image instead
+    monkeypatch.setattr(figures.figure_draw, '_draw_in_image', lambda spec: tried.append(spec) or 0)
+    assert figure_draw.render({'name': 'x'}) == 0 and tried                     # drawn in the image instead
 
     def no_image(spec):
         raise RuntimeError('drawing in the image failed')
-    monkeypatch.setattr(figures, '_draw_in_image', no_image)
+    monkeypatch.setattr(figures.figure_draw, '_draw_in_image', no_image)
     with pytest.raises(AttributeError, match='width_ratios'):              # both failed: the first error
-        figures._draw({'name': 'x'})
+        figure_draw.render({'name': 'x'})
     error = ImportError('\nIMPORTANT: PLEASE READ THIS\n\nOriginal error was: libblas.so.3: cannot open shared object\n')
     assert figures._said(error) == 'ImportError: Original error was: libblas.so.3: cannot open shared object'
+
+
+def test_equal_depth_draws_get_separate_figures_from_the_primary_tables(tmp_path, monkeypatch, lab_config):
+    from hicrun import api
+    from test_given_sets import _two_maps
+    ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 200}, primary_depth='equal_depth',
+                      readings={'main': {'column': 'n', 'answers': 'count'}})
+    _counts_figure(tmp_path, monkeypatch)
+    monkeypatch.setattr(figures.figure_draw, 'render', lambda spec: 0)
+    result = api.measure('calls', ds, depth_draws=2)
+    entries = figures.read_entries(result.folder / 'figures')
+    assert len(entries) == len(result.equal_depth) == 2
+    for i, (entry, branch) in enumerate(zip(entries, result.equal_depth), 1):
+        assert entry['jobs'] == sorted(str(j.folder) for j in branch.jobs.values())
+        assert entry['samples'] == ['a', 'b']
+        assert f'equal depth, draw {i} of 2' in entry['title']
+
+
+def test_visual_settings_are_per_call_and_do_not_enter_recipe_parameters(tmp_path, monkeypatch, lab_config):
+    import yaml
+    from hicrun import api
+    from test_given_sets import _two_maps
+    ds, seen = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
+    visual = {'level': 'convention', 'source': 'display', 'render_only': True}
+    api.catalog.get('calls')[1]['parameters'].update(
+        shape={**visual, 'type': 'str', 'default': 'square'}, figure={**visual, 'type': 'bool', 'default': True})
+    path = _counts_figure(tmp_path, monkeypatch) / 'figures' / 'counts.yaml'
+    spec = yaml.safe_load(path.read_text())
+    spec.update(per_job=True, job_file='figure', when={'figure': True},
+                parameters={'shape': {'default': 'square', 'from_job': 'shape', 'choices': ['square', 'triangle']}})
+    path.write_text(yaml.safe_dump(spec))
+    rendered = []
+
+    def draw(spec):
+        rendered.append(spec['params'])
+        path = Path(spec['path'])
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'png')
+        return 0
+
+    monkeypatch.setattr(figures.figure_draw, 'render', draw)
+    shown = api.measure('calls', ds, shape='triangle')
+    hidden = api.measure('calls', ds, figure=False)
+    assert rendered == [{'shape': 'triangle'}] * 2
+    assert all(Path(j.files['figure']).is_file() for j in shown.jobs.values())
+    assert all('figure' not in j.files for j in hidden.jobs.values())
+    jobs = [j for j in seen if j['measure'] == 'calls']
+    assert all(j['params'] == {'resolution': 5000} for j in jobs)
+    assert jobs[0]['context']['render'] == {'shape': 'triangle', 'figure': True}
+    assert jobs[-1]['context']['render']['figure'] is False
+
+
+def test_redraw_uses_recorded_draw_and_design_even_after_moving_work(tmp_path):
+    from types import SimpleNamespace
+    out = tmp_path / 'jobs' / 'counts' / 'draw' / 'out'
+    out.mkdir(parents=True)
+    row = {'kind': 'job', 'id': 'draw', 'measure': 'counts', 'folder': '/old/work/jobs/counts/draw',
+           'context': {'render': {'shape': 'triangle'}}}
+    history = SimpleNamespace(ledger=[row], by_id={'draw': row})
+    call = {'number': 4, 'record': {'jobs': ['full'], 'design': {'reference': 'WT'}},
+            'detail': {'sources': [{'job': 'draw', 'folder': 'pooled-123456789a', 'depth': 'equal depth, draw 1 of 2'}]}}
+    [job] = figures.jobs_of(history, [call], tmp_path)['counts']
+    assert (job.out, job.reading, job.depth) == (out, 'pooled', 'equal depth, draw 1 of 2')
+    assert job.params == {'shape': 'triangle'} and job.query == {'reference': 'WT'}

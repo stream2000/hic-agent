@@ -5,7 +5,7 @@ steps.tsv and REPORT.md hold every step and record; the run log counts the open 
 Synthetic rows and faked jobs only."""
 import pytest
 
-from hicrun import api, page, result as rs, runlog
+from hicrun import api, queries, page, result as rs, runlog
 
 from test_result_file import _fake, _record, _registry
 
@@ -71,6 +71,22 @@ def test_a_query_gives_its_gates_merged_with_its_steps_and_one_fork_for_conclusi
     assert steps[1][-1].endswith('RESULT.md')
     report = (out.folder / 'REPORT.md').read_text()
     assert 'The default axis fails there; more.' in report and 'step e1' in report
+
+
+def test_queries_can_reuse_declarations_without_changing_earlier_pages(tmp_path):
+    a = page.reading('A', '1', key='a', section='first', conclusion='up')
+    b = page.reading('B', '-1', key='b', section='first', conclusion='down')
+    c = page.reading('C', '-2', key='c', section='last', conclusion='down')
+    fork = page.fork('A or C', ['a', 'c'])
+    (tmp_path / 'one').mkdir()
+    first = api.QueryResult('one', tmp_path / 'one', readings=[a, c], forks=[fork])
+    api._page_findings(first, [])
+    second = api.QueryResult('two', tmp_path, readings=[a, b, c], forks=[fork, page.fork('A or B', ['a', 'b'])])
+    api._page_findings(second, [])
+    assert first.forks[0]['id'] == 'F1' and first.readings[0]['pointer'] == 'F1 below'
+    assert second.forks[0]['id'] == 'F2' and second.readings[0]['pointer'] == 'F1 below, F2 below'
+    assert 'F2 below' in second.text and 'F2 below' in second.report() and 'F2 below' not in first.report()
+    assert 'id' not in fork and 'pointer' not in a
 
 
 def test_a_settled_fork_is_counted_and_asks_for_nothing(tmp_path, monkeypatch):
@@ -162,7 +178,7 @@ def test_a_step_gate_the_query_design_replaces_is_not_carried_to_its_page(tmp_pa
     out = _query(tmp_path / 'b', monkeypatch, "    REPLACES = [{'kind': 'validity', 'object': 'regions', 'items': ['x']}]\n"
                  + body, name='q2')
     assert [(p['kind'], p['object']) for p in out.gates] == [('validity', 'axis'), ('validity', 'regions')]
-    assert api._replaced({'kind': 'design', 'object': 'one unit a condition', 'items': ['TNF', 'Unstim']},
+    assert queries._replaced({'kind': 'design', 'object': 'one unit a condition', 'items': ['TNF', 'Unstim']},
                          [{'kind': 'design', 'object': 'one unit a condition', 'items': ['Unstim', 'TNF']}])
-    assert not api._replaced({'kind': 'design', 'object': 'one unit a condition', 'items': ['other']},
+    assert not queries._replaced({'kind': 'design', 'object': 'one unit a condition', 'items': ['other']},
                              [{'kind': 'design', 'object': 'one unit a condition', 'items': ['Unstim', 'TNF']}])

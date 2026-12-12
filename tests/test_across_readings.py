@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hicrun import maps, result as rs
+from hicrun import compare_page, comparison, maps, result as rs
 
 
 def _job(tmp_path, label, rows, table='by_flank'):
@@ -202,8 +202,8 @@ def test_skipped_source_is_named_in_the_main_comparison(tmp_path, monkeypatch):
     from hicrun import api
     hicrun, ds = _strength(tmp_path, monkeypatch, at_wide=2)
     values = hicrun.measure('cs', ds)
-    original = api._reading_by_sample
-    monkeypatch.setattr(api, '_reading_by_sample',
+    original = comparison._reading_by_sample
+    monkeypatch.setattr(comparison, '_reading_by_sample',
                         lambda data, r: (None, 'several rows per sample')
                         if r.get('where', {}).get('corner_fraction') == '0.4' else original(data, r))
     _fake_compare_job(tmp_path, monkeypatch)
@@ -213,14 +213,12 @@ def test_skipped_source_is_named_in_the_main_comparison(tmp_path, monkeypatch):
 
 
 def test_across_reports_unresolved_intervals_and_missing_contrasts_separately():
-    from hicrun import api
-
     def sub(effect, low, high):
         return SimpleNamespace(rows=[dict(contrast='x', primary=True, effect=effect, ci_low=low, ci_high=high)])
 
     subs = {'first': sub(1, -1, 2), 'other': sub(-1, -2, 1), 'absent': SimpleNamespace(rows=[])}
     series = dict(choice='set', ref='first', values=list(subs), subs=subs)
-    facts = api._across_facts(series)
+    facts = compare_page._across_facts(series)
     assert 'not resolved at first, other' in facts['x', 'first']
     assert 'not available at absent' in facts['x', 'first']
     assert 'not resolved at other' in facts['x', 'other']
@@ -228,14 +226,15 @@ def test_across_reports_unresolved_intervals_and_missing_contrasts_separately():
     subs['first'] = sub(1, .5, 2)
     subs['third'] = sub(4, 3, 5)
     series['values'].append('third')
-    facts = api._across_facts(series)
+    facts = compare_page._across_facts(series)
     assert 'same sign' in facts['x', 'first'] and 'agree within' not in facts['x', 'first']
     assert 'not resolved at other' in facts['x', 'first'] and 'depends' not in facts['x', 'first']
 
 
 def test_keyed_main_row_keeps_across_summary_even_when_the_main_effect_is_shown_once(tmp_path):
     from hicrun import api
-    design = dict(conditions=['ko'], reference='wt', family_size=1, units={'wt': ['a'], 'ko': ['b']})
+    design = dict(conditions=['ko'], reference='wt', family_size=1, units={'wt': ['a'], 'ko': ['b']},
+                  strata_field=None, pairs=[])
     out = api.CompareResult(tmp_path, [], design)
     row = dict(contrast='ko vs wt', primary=True, effect=1, ci_low=.5, ci_high=1.5)
     main = out.by_key[(('class', 'X'),)] = api.CompareResult(tmp_path, [row], design)
@@ -243,17 +242,17 @@ def test_keyed_main_row_keeps_across_summary_even_when_the_main_effect_is_shown_
     main.across['A across width'] = dict(choice='width', ref='narrow', column='A', file='widths.tsv',
                                          values=['narrow', 'wide'],
                                          subs={'narrow': SimpleNamespace(rows=[row]), 'wide': SimpleNamespace(rows=[other])})
-    page = api._compare_keyed_text(out, 'A', None)
+    compare_page.write(out, 'A', None)
+    page = out.text
     assert 'direction resolved only at narrow' in page and 'not resolved at wide' in page
     assert 'opposite sign' not in page
 
 
 def test_across_keeps_all_zero_estimates_and_names_all_sets():
-    from hicrun import api
     values = [f'set{i}' for i in range(7)]
     subs = {v: SimpleNamespace(rows=[dict(contrast='x', primary=True, effect=0)]) for v in values}
     series = dict(choice='set', ref=values[0], values=values, subs=subs)
-    facts = api._across_facts(series)
+    facts = compare_page._across_facts(series)
     assert facts['x', 'set0'] == 'unchanged at ' + ', '.join(values)
 
 

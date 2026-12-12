@@ -284,11 +284,16 @@ def test_a_comparison_links_the_figure_its_measure_drew_instead_of_drawing_it_ag
     (measured / 'figures' / 'figures.json').write_text(json.dumps([{'name': 'decay_curve', 'title': 'Decay',
                                                                      'file': 'decay_curve.png', 'jobs': ['/j/1']}]))
     job = figures.Job('a', '/j/1')
-    monkeypatch.setattr(figures, 'result_jobs', lambda out, number: {'decay_curve': [job]})
+    monkeypatch.setattr(figures, 'result_jobs', lambda call: {'decay_curve': [job]})
     monkeypatch.setattr(figures, 'catalog', lambda assets=None: {'decay_curve': {'measure': 'decay_curve'}})
     monkeypatch.setattr(figures, 'plan', lambda *a: [({'name': 'decay_curve', 'title': 'Decay'}, [job], None)])
     monkeypatch.setattr(figures, 'render', lambda *a, **k: pytest.fail('drawn again'))
-    out = SimpleNamespace(folder=str(tmp_path / 'compare'), measured=SimpleNamespace(folder=str(measured)))
-    entries = figures.draw_call(out, 5)
+    call = SimpleNamespace(result_path=tmp_path / 'compare' / 'RESULT.md', measured_folder=measured,
+                           number=5, work=tmp_path)
+    entries = figures.draw_call(call)
     assert entries[0]['file'] == 'decay_curve.png'
     assert os.path.samefile(tmp_path / 'compare' / 'figures' / 'decay_curve.png', measured / 'figures' / 'decay_curve.png')
+    # A different reference changes the ratios even with the same underlying tables.
+    job.query = {'reference': 'KO'}
+    monkeypatch.setattr(figures, 'render', lambda fig, jobs, path, **kw: {'reference': jobs[0].query['reference']})
+    assert figures.draw_call(call) == [{'reference': 'KO'}]

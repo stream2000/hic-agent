@@ -6,6 +6,7 @@ import yaml
 
 from hicrun import catalog, config
 from hicrun.describe import describe, param_entry
+from hicrun.ui import blocks
 
 SHARED = {'chroms': {'says': 'shared caution',
                      'alternatives': {'all': 'shared all', 'autosomes+X': 'shared X', 'never_declared': 'unused'}},
@@ -62,3 +63,30 @@ def test_a_set_without_shared_definitions_still_describes(assets):
     assert catalog.shared_parameters() == {}
     assert param_entry('weight', MEASURE['parameters']['weight'])['alternatives'] == [('NONE', None)]
     assert describe('m', detail=True)
+
+
+def test_parameter_units_apply_to_new_asset_names(assets):
+    (assets / 'parameters.yaml').write_text('custom_span: {unit: bp}\n')
+    catalog.shared_parameters.cache_clear()
+    assert blocks.plain('custom_span', 5000) == 'custom span 5 kb'
+    assert blocks.value_said('custom_span', 5000) == '5 kb'
+    assert blocks.value_said('counts', 5000) == '5000'
+
+
+def test_legacy_catalog_keeps_its_reading_and_records_the_rule_source(assets):
+    path = assets / 'measures' / 'm.yaml'
+    record = {**MEASURE, 'methods': ['depth_dependent_readings']}
+    path.write_text(yaml.safe_dump(record))
+    assert catalog.measures()[record['name']]['primary_depth'] == 'equal_depth'
+    assert str(config.rule_root().parent) in config.assets_text()
+    assert config.assets_digest(config.rule_root().parent) in config.assets_text()
+    assert blocks.plain('resolution', 10000) == '10 kb'
+    assert blocks._display_only('figure')
+    # Once a set owns its rules, the method note is just documentation.
+    (assets / 'rules').mkdir()
+    catalog.measures.cache_clear()
+    catalog.shared_parameters.cache_clear()
+    assert blocks.plain('resolution', 10000) == 'resolution 10000'
+    assert not blocks._display_only('figure')
+    assert 'primary_depth' not in catalog.measures()[record['name']]
+    assert 'compatibility rules' not in config.assets_text()

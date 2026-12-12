@@ -1,7 +1,7 @@
 """The equal-depth values reach the full-depth rows also when a registry field (replicate) is set on some samples only:
 the full-depth rows carry it on those samples, the equal-depth rows read back from values.tsv carry it empty on the
 others (insulation_variance: variance_equal_depth came out empty)."""
-from hicrun import api, maps
+from hicrun import api, comparison, maps
 
 
 def test_field_on_some_samples_only():
@@ -87,7 +87,7 @@ def test_compare_on_an_empty_column(tmp_path):
     path = tmp_path / 'values.tsv'
     path.write_text('sample\tv\tv_equal_depth\na\t1\t\nb\t2\t\n')
     with pytest.raises(api.MeasureError, match='v_equal_depth'):
-        api._values_from(str(path), 'v_equal_depth')
+        comparison._values_from(str(path), 'v_equal_depth')
 
 
 def test_equal_depth_pairs_declared_numeric_keys_with_changing_annotations():

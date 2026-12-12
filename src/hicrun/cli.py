@@ -258,8 +258,8 @@ def known_errors():
     """The failures that say what happened and what to do in their message (an image or a download that could not be
     made ready, no usable engine, a call refused, a lost connection): printed as one line, not a traceback."""
     import urllib.error
-    from hicrun import engine, fetch, result, settings
-    return (fetch.FetchError, engine.EngineError, result.MeasureError, result.AssetError, settings.SettingError,
+    from hicrun import definitions, engine, fetch, settings
+    return (fetch.FetchError, engine.EngineError, definitions.MeasureError, definitions.AssetError, settings.SettingError,
             urllib.error.URLError, ConnectionError, TimeoutError)
 
 
@@ -305,8 +305,8 @@ def _main(argv):
         import importlib
         return importlib.import_module(f'hicrun.{argv[0]}').main(argv[1:])
     if argv[0] == 'figure':
-        from hicrun import figures
-        return figures.main(argv[1:])
+        from hicrun import figure_cli
+        return figure_cli.main(argv[1:])
     if argv[0] in ('history', 'ledger') and threading.current_thread() is threading.main_thread():
         import signal      # a listing read through `| head` ends quietly (not in hic serve's request threads)
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)

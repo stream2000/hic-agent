@@ -1010,7 +1010,7 @@ def ensure_gc(assembly, resolution, progress=True, *, root=None):
 
 
 def prepare_references(assembly, kinds, resolution=None, progress=True):
-    """What a call needs of the references root, made before it binds the tables (api._references): an assembly of
+    """What a call needs of the references root, made before it binds the tables (measure_inputs.references): an assembly of
     REFERENCE_SOURCES with no folder yet is prepared. Use a fallback assembly in place unless a requested GC
     table is missing: if the fallback folder was made by hicrun, has genome.fa (+ .fai) and is writable, compute the
     missing GC table there; otherwise prepare the assembly and table together in the primary root and note that the

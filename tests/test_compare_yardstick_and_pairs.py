@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api
+from hicrun import api, compare_page
 from hicrun.run import JobResult
 
 
@@ -70,10 +70,10 @@ def _yardstick(larger, effects=(0.031, 0.032), reference=(0.149, 0.167), spread=
 
 def test_both_yardstick_lines_show_opposite_directions_without_changing_the_size_count():
     y = _yardstick(2, effects=(0.07, -0.035))['ko vs wt']
-    for render in (api._yardstick_text, api._against_yardstick):
+    for render in (compare_page._yardstick_text, compare_page._against_yardstick):
         assert 'yes in 2 of 2 (all strata: 1 up, 1 down)' in render(y, 'wt')
     y = _yardstick(1, effects=(0, -0.035))['ko vs wt']
-    assert '1 of 2 (all strata: 1 down, 1 unchanged)' in api._yardstick_text(y, 'wt')
+    assert '1 of 2 (all strata: 1 down, 1 unchanged)' in compare_page._yardstick_text(y, 'wt')
 
 
 def _chrom_rows():
@@ -241,8 +241,8 @@ def test_compare_presents_permutation_tails_by_design(tmp_path, exact, mode):
     design = dict(reference='wt', conditions=['ko'], units={'wt': ['w1', 'w2'], 'ko': ['k1', 'k2']},
                   strata_field=None, pairs=[], within=None, level=None)
     out = api.CompareResult(tmp_path, rows, design)
-    api._compare_card(tmp_path, 'score', design, rows, out)
-    for page in (api._compare_text(out, 'score', None), out.card()):
+    compare_page.write(out, 'score', None)
+    for page in (out.text, out.card()):
         for row in rows:
             line = next(line for line in page.splitlines() if row['test'] in line and 'two-sided p' in line)
             assert all(label in line for label in (mode, 'one-sided p', 'two-sided p'))

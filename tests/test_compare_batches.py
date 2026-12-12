@@ -3,10 +3,11 @@ primary one; with no shared batch (the batches separate the conditions) a design
 is not primary; a second reading declared a fork opens one only where the two conclude differently. The job is faked with the rows and facts the
 recipe writes; the rule itself is the recipe's, checked in the asset set (tests/references/check_compare.py).
 Synthetic registry only."""
+import pytest
 import yaml
 
 import hicrun
-from hicrun import api
+from hicrun import api, compare_page
 from hicrun.result import P_COLUMNS, compared_row, problems_page
 from hicrun.run import JobResult
 
@@ -114,7 +115,7 @@ def test_strata_summary_counts_each_keyed_contrast_and_preserves_earlier_lines()
     out = _cmp()
     out.by_key = {(('part', 'left'),): above, (('part', 'right'),): _cmp(B_A=(0.1, (0.1, 0.1)))}
     page = problems_page([{'call': 1, 'name': 'earlier', 'strata': ['saved reading']},
-                          {'call': 2, 'name': 'score', 'strata': api._strata_lines(out)}])
+                          {'call': 2, 'name': 'score', 'strata': compare_page.strata_lines(out)}])
     assert 'in all strata: 2, in some: 0, in none: 1.' in page.split('- Call 1')[0]
     assert 'Earlier contrasts without recorded counts: 1.' in page and 'Call 1 earlier: saved reading' in page
     assert page.count('Call 2 score: part=left') == 2 and 'Call 2 score: part=right' in page
@@ -125,9 +126,20 @@ def _forks(main, other, declared=True):
     main.differs_by['m2'] = 'denominator'
     if declared:
         main.choose_by['m2'] = 'which denominator the question asks for'
-    recs, forks = api._compare_records(main, 'm1')
+    recs, forks = compare_page.records(main, 'm1')
     by_key = {r['key']: r for r in recs}
     return [(f['by'], [by_key[k]['conclusion'] for k in f['readings']]) for f in forks], by_key, forks
+
+
+def test_comparison_card_counts_the_same_forks_as_the_result(tmp_path):
+    main, side = _cmp(B_A=(0.3, (0.3, 0.2))), _cmp(B_A=(0.1, (0.5, -0.4)))
+    main.folder, side.folder = tmp_path, tmp_path / 'side'
+    main.design.update(conditions=['B'], units={'A': ['a'], 'B': ['b']}, strata_field='batch', pairs=[])
+    _forks(main, side)
+    compare_page.write(main, 'm1', None)
+    assert main.status == '0 problems, 1 open fork'
+    assert main.status in main.card().splitlines()[0] and main.status in main.text.splitlines()[0]
+    assert main.forks[0]['id'] == 'F1'
 
 
 def test_a_second_denominator_declared_a_fork_opens_one_where_the_two_read_a_contrast_differently():
@@ -207,3 +219,28 @@ def test_registered_pipeline_qc_that_sets_the_conditions_apart_is_a_design_probl
     reg.write_text(yaml.safe_dump(record))
     assert not [p for p in hicrun.compare(values, hicrun.dataset(str(reg)), reference='WT').problems
                 if p['object'] == 'library composition and condition']
+
+def test_comparison_runs_the_declared_rule_and_refuses_a_missing_one(tmp_path, monkeypatch):
+    from hicrun import catalog, config
+    rows = [{'contrast': 'KO vs WT', 'scope': 'all units', 'design': 'unpaired', 'primary': 'True',
+             'n_reference': 3, 'n_condition': 2, 'effect': 0.3, 'p': 0.2, 'test': 'exact rank-sum'}]
+    ds = _setup(tmp_path, monkeypatch, rows, {})
+    values = {'w1': 1, 'w2': 2, 'w3': 3, 'k1': 4, 'k2': 5}
+    rules = tmp_path / 'rules'
+    rules.mkdir()
+    monkeypatch.setattr(config, 'assets', lambda: tmp_path)
+    spec = {'comparison_check': 'coverage', 'parameters': {'minimum': {'default': 6}}}
+    monkeypatch.setattr(catalog, 'measures', lambda: {'diagnostic': spec})
+    with pytest.raises(hicrun.MeasureError, match='coverage.py'):
+        hicrun.compare(values, ds, reference='WT')
+    (rules / 'coverage.py').write_text("""
+from hicrun import problem
+
+def check(design, compared, parameters):
+    if len(compared) < parameters['minimum']['default']:
+        return [problem('design', 'coverage', design['reference'], n=len(compared))]
+    return []
+""")
+    out = hicrun.compare(values, ds, reference='WT')
+    gate, = [p for p in out.problems if p['object'] == 'coverage']
+    assert gate['n'] == 5 and gate['text'] == 'WT'

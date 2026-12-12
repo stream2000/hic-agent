@@ -11,7 +11,8 @@ import types
 
 import pytest
 
-from hicrun import catalog, config, conversion_cache, run
+from hicrun import catalog, config, conversion_cache, run, schedule
+from hicrun.run import would_run  # conftest stubs run.would_run for tests with fake recipes
 
 
 @pytest.fixture
@@ -108,11 +109,11 @@ def test_a_different_key_computes_in_the_work_folder(lab):
     assert not any('heavy_store' in json.loads(x) for x in (lab.work / 'ledger.jsonl').read_text().splitlines())
 
 
-def test_another_heavy_version_computes(lab, monkeypatch):
+def test_another_heavy_version_computes(lab):
     convert(lab)
     harvest(lab)
     lab.state['store'] = lab.store
-    monkeypatch.setitem(run.HEAVY, 'hic_to_cool.py', run.HEAVY['hic_to_cool.py'] + 1)
+    (config.assets() / 'recipes' / 'cache.yaml').write_text('hic_to_cool.py: 3\n')
     assert not convert(lab).reused and len(lab.calls) == 2
 
 
@@ -142,6 +143,47 @@ def test_a_cis_conversion_with_another_core_count_is_not_restored(lab, monkeypat
     monkeypatch.setattr(config, 'plan_only', lambda: False)
     second = convert(lab, cores=4)
     assert not second.reused and len(lab.calls) == 2
+
+
+def test_batch_preview_and_plan_respect_the_cores_of_each_cis_conversion(lab, monkeypatch):
+    lab.state['scope'] = 'cis-only'
+    convert(lab, cores=2)
+    harvest(lab)
+    monkeypatch.setattr(config, 'cores', lambda: 4)
+    job = dict(measure='hic_to_cool', label='s1', recipe_name='hic_to_cool.py', inputs={'hic': str(lab.data)},
+               params={'resolution': 10000}, references={})
+    assert not would_run([job], cores_per_job=2)
+    assert not would_run([dict(job, allocated_cores=2)], cores_per_job=4)
+    with schedule.use(2):
+        assert not would_run([job], cores_per_job=4)
+
+    jobs = [job, dict(job, label='s2', params={'resolution': 25000})]
+    preview = would_run(jobs, cores_per_job=4)
+    assert [j['label'] for j in preview] == ['s1', 's2']
+    monkeypatch.setattr(config, 'plan_only', lambda: True)
+    with pytest.raises(run.PlanOnly) as plan:
+        run.run_many(jobs, cores_per_job=4)
+    assert plan.value.jobs == preview
+    assert not (lab.work / 'jobs').exists() and len(lab.calls) == 1
+
+    monkeypatch.setattr(config, 'plan_only', lambda: False)
+    results = run.run_many(jobs, cores_per_job=4)
+    assert [str(r.folder) for r in results if not r.reused] == [j['folder'] for j in preview]
+    assert len(lab.calls) == 3
+
+
+def test_plan_only_never_launches_a_recipe_if_restoring_the_conversion_fails(lab, monkeypatch):
+    convert(lab)
+    harvest(lab)
+    monkeypatch.setattr(config, 'plan_only', lambda: True)
+
+    def fail_copy(*args, **kwargs):
+        raise OSError('cache no longer available')
+
+    monkeypatch.setattr(shutil, 'copytree', fail_copy)
+    with pytest.raises(run.PlanOnly):
+        convert(lab)
+    assert len(lab.calls) == 1
 
 
 def test_a_conversion_with_a_missing_cached_cooler_is_computed(lab):

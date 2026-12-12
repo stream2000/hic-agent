@@ -48,7 +48,7 @@ def _no_starting_line(monkeypatch):
     """Tests fake their jobs (recipes that are not in the asset set): a call counts none as to run, so it prints no
     starting line (api._start_text). The tests of that line set run.would_run themselves."""
     from hicrun import run
-    monkeypatch.setattr(run, 'would_run', lambda jobs: [])
+    monkeypatch.setattr(run, 'would_run', lambda jobs, cores_per_job=1: [])
 
 
 @pytest.fixture(autouse=True)

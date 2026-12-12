@@ -140,22 +140,43 @@ def place(path, folder, name):
     return target
 
 
-def collect(work, sid, call):
+def table_name(call, path):
+    """The name a call's table (or PDF) is copied under, the zip's results/files/ and the Tables tab's Download:
+    call-<number>-<analysis>-<sample>-<table> for a job's (jobs/<analysis>/<sample>-<key>/out/<table>),
+    call-<number>-<its path in the call's folder> for the call's own. Stable and readable: a table a script of
+    one's own reads keeps its call and sample in its name."""
+    def clean(text):
+        return re.sub(r'[^\w.+-]', '_', text)
+    parts = path.parts
+    for i in range(len(parts) - 2, 1, -1):      # a job folder, in the work folder or the heavy-job store
+        if parts[i] == 'out' and re.fullmatch(r'.+-[0-9a-f]{16}', parts[i - 1]):
+            sample = parts[i - 1].rpartition('-')[0]
+            return f'call-{call["number"]}-' + '-'.join(clean(p) for p in (parts[i - 2], sample, *parts[i + 1:]))
+    result = call['path']
+    if result and path.is_relative_to(result.parent):
+        return f'call-{call["number"]}-' + '-'.join(clean(p) for p in path.relative_to(result.parent).parts)
+    return f'call-{call["number"]}-{clean(path.name)}'
+
+
+def collect(work, sid, call, *, listed_figures_only=False):
     """When a call of session `sid` ends: its result page (RESULT.md), its figures (<call folder>/figures/) and the
     tables of its page (the call folder's own and the job tables its RESULT.md names) go into the session's calls/,
     figures/ and tables/, named after the call (call-<n>-<name>, the tables as the Tables tab names them)."""
-    from hicrun.ui import Pages
     folder = Path(work) / 'sessions' / sid
     result = Path(call['path'])
     if not folder.is_dir() or not result.is_file():
         return
     place(result, folder / 'calls', f'call-{call["number"]}-RESULT.md')
+    text = result.read_text(errors='replace')
     for picture in sorted((result.parent / 'figures').glob('*')):
+        # A reused call folder can hold pictures from an earlier call even when drawing was disabled or failed.
+        if listed_figures_only and f'figures/{picture.name}' not in text:
+            continue
         if picture.suffix.lower() in IMAGES:
             place(picture, folder / 'figures', f'call-{call["number"]}-{picture.name}')
-    named = [Path(p) for p in re.findall(r'(/[^\s()`]+\.(?:tsv|csv))\b', result.read_text(errors='replace'))]
+    named = [Path(p) for p in re.findall(r'(/[^\s()`]+\.(?:tsv|csv))\b', text)]
     for table in [*sorted(result.parent.glob('*.tsv')), *(p for p in named if p.is_file())]:
-        place(table, folder / 'tables', Pages.table_name(None, call, table))
+        place(table, folder / 'tables', table_name(call, table))
 
 
 def figures(folder):
