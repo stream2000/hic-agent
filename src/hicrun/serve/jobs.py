@@ -74,13 +74,9 @@ def _unreadable_maps(name):
     """The first registered contact-map path of a dataset that does not exist, or ''. A remote or unreadable registration
     is left to the analysis to report."""
     try:
-        for sample in data.dataset(name).samples():
-            path = str((sample.map_files() or [{}])[0].get('path') or '')
-            if path and '://' not in path and not Path(path).expanduser().exists():
-                return path
+        return data.dataset(name).missing_map()
     except Exception:
         return ''
-    return ''
 
 
 def as_chosen(profile, model=None):
@@ -458,15 +454,22 @@ class Queue(threading.Thread):
         return max_jobs()
 
     def tick(self):
+        ended = set()
         for sid, proc in list(self.children.items()):
             if proc.poll() is not None:
                 del self.children[sid]
-                folder = sessions_dir() / sid
-                record = _read(folder)
-                if record and record.get('status') in ('queued', 'running') and not _alive(record):   # ended without a record
-                    log = session_folder.found(folder, 'hic-ask.log')
-                    tail = log.read_text(errors='replace').strip().splitlines()[-3:] if log.is_file() else []
-                    _fail(folder, record, 'the run ended without recording an end' + (': ' + ' / '.join(tail) if tail else ''))
+                ended.add(sid)
+        here = os.uname().nodename
+        for record in _records():
+            # a run that ended without recording its end: one this queue started, or one running on this host that
+            # no child of this queue holds (a server restarted while it ran: the agent runs on in its own session)
+            orphan = (record.get('status') == 'running' and record['id'] not in self.children
+                      and record.get('host') == here and isinstance(record.get('pid'), int))
+            if (record['id'] in ended and record.get('status') in ('queued', 'running') or orphan) and not _alive(record):
+                folder = sessions_dir() / record['id']
+                log = session_folder.found(folder, 'hic-ask.log')
+                tail = log.read_text(errors='replace').strip().splitlines()[-3:] if log.is_file() else []
+                _fail(folder, record, 'the run ended without recording an end' + (': ' + ' / '.join(tail) if tail else ''))
         records = _records()
         # a child this queue started counts as running until its own record says so (it writes it a moment after it starts)
         running = {r['id'] for r in records if r.get('status') == 'running' and _alive(r)} | set(self.children)

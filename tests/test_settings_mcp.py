@@ -208,13 +208,13 @@ def test_the_settings_pages_carry_the_token_and_an_exported_site_has_none(tmp_pa
     site = tmp_path / 'site'
     site.mkdir()
     ui.build(History(tmp_path / 'w'), site, settings_token='tok', catalog_groups=[])
-    page = (site / 'settings.html').read_text()
-    assert 'value="tok"' in page and 'our capture design' in (site / 'settings-history.html').read_text()
-    assert (site / 'settings-asset-calls.html').is_file()
+    page = (site / 'settings' / 'index.html').read_text()
+    assert 'value="tok"' in page and 'our capture design' in (site / 'settings' / 'history' / 'index.html').read_text()
+    assert (site / 'settings' / 'analyses' / 'calls' / 'index.html').is_file()
     plain = tmp_path / 'plain'
     plain.mkdir()
     ui.build(History(tmp_path / 'w'), plain, catalog_groups=[])                 # hic ui --build, exports: none
-    assert not (plain / 'settings.html').exists() and 'settings.html' not in (plain / 'index.html').read_text()
+    assert not (plain / 'settings').exists() and 'settings' not in (plain / 'index.html').read_text()
 
 
 def test_the_server_takes_a_change_only_with_its_token_from_this_machine(tmp_path, monkeypatch, lab_config):

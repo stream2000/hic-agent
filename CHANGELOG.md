@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.11.0 (2026-12-12)
+
+### For people who use the engine
+
+- **Catalog and results**. One `hic describe --detail a b c` shares the output budget and gives one
+  continuation with the remaining count. Query results expose individual comparisons and failures.
+  Wait, methods and report respect session scope. Reused result paths are marked in the log.
+- **Depth and comparisons**. Per-bin features alone raise the Rao resolution problem. Pile-ups show the
+  depth range and pooled support. Cards name inputs remade on draws. Multi-condition draws give pair
+  targets. Comparisons show whole-map counts, nuclear trans share, effect intervals and paired weights.
+  The reference spread check applies to every measure. The run counts contrasts by how many strata exceed it.
+- **Loops**. Missing default dots layers use the nearest shared layers in 4–28 kb. A single entry fixes
+  the resolution. Strength and recovery show selection shares and caller-specific directions beside the
+  union. Recovery separates raw reference levels from fractional overshoot.
+- **Compartments**. Read own and fixed E1 together, with both retention denominators and chromosome r
+  ranges. Matched own and held-out strengths use the compared pair. Segment changes show raw and unit
+  RMS scales for each weighting, with opposite directions marked.
+- **Boundaries and profiles**. Reuse one reference for multiple loci. Fixed-domain strength by distance
+  now accompanies re-called counts and sizes. Profiles give numerical centre and flank readings, explain
+  insulation signs and distinguish minimum prominence from delta strength. Stripe windows give their own
+  support. Interval checks identify conflicting aliases, missing track chromosomes and partial gene coverage.
+  `end_background_above` controls display of the chromosome-end background.
+- **Decay and chromosome contacts**. Coverage labels distinguish diagonal filters. Pages give fit limits,
+  the far-cis comparison with trans and within-map autosome length correlations. P(s) maxima identify the
+  count space. Measured median minutes per 100 kb job are 1.02 for slope, 1.06 for curve and 0.41 for DLR.
+  `drf` explains single and pooled controls and shows the control–control correlation.
+- **Redrawing results**. Use `hic figure render` to export PNG, SVG or PDF from saved tables.
+  Switching map layout or colour limits reuses the computation. Figures use the recorded reference and
+  label each equal-depth draw separately. Ratio panels preserve the measure's median filter.
+  Map and profile images now live in the call's `figures/` folder. Python callers can still use
+  `job.files` for the generated images. Earlier map tables may lack the axes needed for an exact redraw.
+- **Python outputs**. Select result sections and session collectors with `hicrun.outputs.use`.
+  An optional figure can fail without invalidating the analysis.
+- **Figures**. Region panels find tracks in the same session. Boundary profiles match the call, layer
+  and window. Captions identify track sources. Saddle limits count maps across layouts.
+- **Files and reuse**. Folder names escape separators and controls, preserving labels in records.
+  Reference lookup falls back by assembly. Registered SIFs are checked on first use. The conversion cache
+  rechecks fresh `.hic` rewrites even with unchanged size and timestamps. Loop reuse tracks the full recipe
+  and imported helpers. Replay distinguishes jobs with no files from missing digests.
+- **Live session view**: active runs (`queued`, `running`, `paused`, `asking`) open on a conversation thread with
+  folded tool stretches and a bottom dock (current step, background `hic` call progress, queue position, or reply box).
+  Active pages update in place and switch to **Overview** when finished.
+- **Reviewer Overview and call pages**: Overview adds **To keep in mind** (distinct problems once each), **Choices**
+  (analysis-choice table, agent settings first, defaults folded), **Made outside the library** (agent scripts and
+  unattributed outputs), and per-figure provenance notes; **Log** shows the same thread. Call pages title by analysis
+  with a copyable command, show Choices as a table, and read their session's saved snapshot.
+- **On-demand server and clean URLs**: `hic ui` and `hic serve` render pages on demand and serve files directly at
+  work-folder paths. Routes use `/`, `/sessions/<id>` (`/figures`, `/log`, `/files`, `.zip`), `/calls/<n>`,
+  `/datasets`, `/analyses`, and `/settings`, with short `/<id>` redirects; offline exports keep relative links.
+  Restarting `hic serve` preserves queued, paused, and asking runs.
+- **Public static UI export**: `hic ui --build --public [--session ID ...] [--max-asset-kb N]` writes a clean static
+  site for selected sessions without local paths, server commands, credentials, cost/submitter metadata, unreferenced
+  datasets, or oversized job tables.
+- **Latest channel and versioned docs**: `/latest/install.sh` tracks `dev`, and the documentation site serves both the
+  tagged stable release (`/docs/`) and `latest` (`/latest/docs/`) via a version selector.
+
 ## 0.10.1 (2026-12-12)
 
 ### For people who use the engine
@@ -133,9 +189,6 @@ a colleague.
   (`codex --sandbox danger-full-access`); `hic doctor` and the FAQ say so. The Codex rules file
   (`~/.codex/rules/hicagent.rules`) is no longer written; `hic setup agents` (the installer runs it) removes the one an
   earlier version wrote. A `hic serve` profile that still sets `own_code` is refused with a line that says to remove it.
-
-- **From a trial with CustardPy users.** An agent whose own sandbox stops `hic` says what access it needs instead of
-  redoing the analysis. `hic serve` runs as many questions at a time as the machine has 16-core shares (at
 - **One place for a session's figures and tables; the answer shown as written.** When a call of a session ends, its
   figures and the tables its page names are placed in the session's `figures/` and `tables/` (hard links, named
   `call-<n>-…`); the agent's own are written there, and pictures or tables its answer names from elsewhere join them
@@ -153,10 +206,8 @@ a colleague.
   so its pictures show (they were all missing under `hic serve`). A call's result page is placed in the session's
   `calls/` when the call ends and the report links it there, so the zip holds it once; "More figures" lists only the
   figures the answer does not show; and `hic compare` links its measure's figure rather than drawing the same one again.
-- **From a trial with CustardPy users.** Codex runs hic's analysis commands without asking and outside its sandbox:
-  `hic setup agents` writes `~/.codex/rules/hicagent.rules` from the same list the Claude Code skill allows (the
-  sandbox mode and approval setting are not changed); an agent whose own sandbox stops `hic` says what access it needs
-  instead of redoing the analysis. `hic serve` runs as many questions at a time as the machine has 16-core shares (at
+- **From a trial with CustardPy users.** An agent whose own sandbox stops `hic` says what access it needs instead of
+  redoing the analysis. `hic serve` runs as many questions at a time as the machine has 16-core shares (at
   least 2; `serve_max_jobs` still wins), a queued question's reply and page say what it waits behind, and the links
   in its replies use the address the agent reached it at, so a tunnel on another port needs no `serve_public_url`.
   `hic register` prints a proposed `--condition … --replicate …` line when sample names read as replicates

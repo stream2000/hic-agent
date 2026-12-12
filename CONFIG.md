@@ -1,59 +1,92 @@
 # Runtime configuration
 
-hicrun (`src/hicrun/config.py`) takes its settings from environment variables, then from one YAML file, then from
-defaults. An environment variable wins over the file. The file is the first that exists of `HICRUN_CONFIG`,
-`~/.hicagent/config.yaml` and `/etc/hicrun/config.yaml` ([config.example.yaml](config.example.yaml) shows the keys).
+hicrun (`src/hicrun/config.py`, `src/hicrun/settings.py`) resolves settings in order: **environment variable > settings
+database (`settings.db`) > YAML config file > default** for runtime settings managed by `hic settings`. Path, `engine`,
+`conversion_cache`, and `plan_only` keys follow **environment variable > YAML config file > default**. The config file
+is the first that exists of `HICRUN_CONFIG`, `~/.hicagent/config.yaml`, and `/etc/hicrun/config.yaml`
+([config.example.yaml](config.example.yaml)).
 
-The installer writes `~/.hicagent/config.yaml` with `hic setup config`, and keeps it on a rerun. It names three
-folders under `~/.hicagent/`: `images`, `references`, `registry` (what `hic register` writes), and the
-asset set of the installed checkout. It writes no `work`: results, the run log and the sessions of `hic ask` (what
-`hic ui` shows) go to `./hic` in the folder a command runs in, so each project keeps its own.
-`hic setup config --set images=/data/sif` changes one key and keeps the rest; `--force` writes the file again.
-`hic doctor` prints the file in use and every folder.
+The installer writes `~/.hicagent/config.yaml` via `hic setup config` (preserved on upgrade), setting `images`,
+`references`, `registry`, `assets`, and `prefer_light_images: true`. It leaves `work` unset so results, the run log,
+and `hic ask` sessions default to `./hic` in the current project folder. Use `hic setup config --set images=/data/sif`
+to update one key (`--force` rewrites the file), and `hic doctor` to inspect active paths and settings.
 
-| YAML key | Environment variable | Default or purpose |
+## Config file keys
+
+| YAML key | Environment variable | Default and purpose |
 | --- | --- | --- |
-| assets | HICRUN_ASSETS | The asset set: `measures/`, `queries/`, `recipes/`, `images.yaml`. Default `assets/` of this checkout (the assets submodule). |
-| references | HICRUN_REFERENCES | The references root: `<assembly>/gc.<bin>.parquet`, `<assembly>/arms.tsv`. Default `~/.hicagent/references`. hg38, hg19, mm10 and mm39 are prepared there from UCSC when a job first needs them and the assembly has no folder yet (`hic setup references <assembly>` does it ahead); a folder hic did not make is used as it is and never changed. |
-| images | HICRUN_IMAGES | The folder with the SIF files `images.yaml` names (Apptainer). Default `~/.hicagent/images`. An image a job needs is fetched there the first time from the source `images.yaml` registers (`hic setup images [names\|--all]` does it ahead); Docker and Podman pull a registry image into their own store, and an image the project builds is downloaded there as an archive and loaded. |
-| data | HICRUN_DATA | Where `hic register` downloads a contact map given by its public URL (`<data>/<dataset>/<file>`). Default `~/.hicagent/data`. |
-| engine | HICRUN_ENGINE | The container engine: `apptainer`, `docker` or `podman`. Default: the first of them that works, in that order. |
-| registry | HICRUN_REGISTRY | A folder of dataset registrations (`<name>.yaml`), or several folders or files separated by `:` (a list in YAML). `hic register` writes to the first folder. How to write one by hand: [data/registry/FIELDS.md](data/registry/FIELDS.md). |
-| work | HICRUN_WORK | Where job folders, cards, reports, the run log, the ledger and the `hic ask` sessions go. Default `./hic` under the current folder, so each project keeps its own results and history (the installer writes no `work`; a config file from an installer before 12-10 sets `~/.hicagent/work`, one folder for every project). |
-| cores | HICRUN_CORES | Cores this session may use; the jobs of a call, and of a replay, share them. Default: the cores this process may run on (its CPU affinity, as set by `taskset` or a batch scheduler), else the CPU count. `cores=<n>` on a `hic query` or `hic measure` sets it for that one call. |
-| gpu | HICRUN_GPU | A CUDA device (an index such as `0`, or a GPU UUID) for measures whose `cost` asks for one. Default: none. Read on each call. |
-| cache | (file only) | A read-only folder of finished heavy job folders (`<measure>/<label>-<key>/`, for example kept from earlier runs). A heavy job that misses in the work folder is copied in from it when its folder is there, then reused as usual. Default: none. |
-| heavy_store | HICRUN_HEAVY_STORE | A read-only folder of finished heavy job folders shared across work folders (`<measure>/<label>-<key>/`). A heavy job (`.hic` conversion, loop calls, site-pair pile-ups) that misses in the work folder and the cache is answered in place from the store folder of its key, under any label: only the same input files, parameters, references, image (its registered content) and heavy-step version hit. Nothing is written there; a miss computes in the work folder as usual. A hit is recorded in the ledger (`heavy_store: {folder, key}`) and in the measure's `jobs.tsv`. Default: none. |
-| prefer_light_images | HICRUN_PREFER_LIGHT_IMAGES | `true` runs a job of a measure that an image's `same_results_as` in `images.yaml` lists in that image, instead of the one the measure names: 71 measures and the compare step run in `custardpy-slim-3.6.1` (1.4 GB) instead of `custardpy-3.6.1` (a 27.6 GB download), the configuration the evaluation ran; the two are registered as giving the same outputs. Such a job is keyed by the image it runs in, so a change of the setting computes those jobs again once. job.json and the ledger record `substitute_for`, and the result card and `hic methods` say where the job ran. The environment variable wins over the file either way (`1` or `0`). Default: off; `hic setup config` writes `true` into a new file (the installer's), and an existing file keeps its value. `hic doctor` shows the setting. |
-| agent | (file only) | The coding agent `hic ask` starts: `claude` or `codex`. Default: the first one logged in, Claude Code before Codex. |
-| plan_only | HICRUN_PLAN_ONLY | `true` (or `1`) runs no new job: a call is checked and keyed as usual, a finished job is reused, and a call that would have to run a job is recorded instead (`<work>/PLAN-CALLS.jsonl` and its run log line), prints a short page saying so and ends the process (exit 0). On when any source sets it (the environment, the config file in use, `/etc/hicrun/config.yaml`). Default: off. |
+| `assets` | `HICRUN_ASSETS` | Asset set (`measures/`, `queries/`, `recipes/`, `images.yaml`). Default: `assets/` of this checkout. |
+| `references` | `HICRUN_REFERENCES` | Reference root (`<assembly>/gc.<bin>.parquet`, `<assembly>/arms.tsv`). Default: `~/.hicagent/references`. `hg38`, `hg19`, `mm10`, and `mm39` are built from UCSC on first use (`hic setup references <assembly>` ahead of time). |
+| `images` | `HICRUN_IMAGES` | Apptainer SIF directory for `images.yaml`. Default: `~/.hicagent/images`. Images are fetched on first use (`hic setup images [names\|--all]` ahead of time); Docker/Podman pull registry images into their own store and load project-built archives from here. |
+| `data` | `HICRUN_DATA` | Download directory for public-URL maps passed to `hic register` (`<data>/<dataset>/<file>`). Default: `~/.hicagent/data`. |
+| `engine` | `HICRUN_ENGINE` | Container engine: `apptainer`, `docker`, or `podman`. Default: first working engine in that order. |
+| `registry` | `HICRUN_REGISTRY` | Dataset registration folder (`<name>.yaml`), or `:`-separated folders/files (YAML list). `hic register` writes to the first folder. Format: [data/registry/FIELDS.md](data/registry/FIELDS.md). |
+| `work` | `HICRUN_WORK` | Job folders, cards, reports, run log, ledger, and `hic ask` sessions. Default: `./hic` in the current folder (installers before 12-10 set `~/.hicagent/work`). |
+| `cores` | `HICRUN_CORES` | Cores shared across jobs in a session. Default: process CPU affinity (`taskset`/scheduler), else CPU count. Override per call with `cores=<n>`. |
+| `gpu` | `HICRUN_GPU` | CUDA device index or UUID for measures requiring a GPU. Default: none. Read on each call. |
+| `cache` | *(file / `settings.db`)* | Read-only folder of finished heavy jobs (`<measure>/<label>-<key>/`). On a miss in `work`, matching folders are copied in and reused. Default: none. |
+| `heavy_store` | `HICRUN_HEAVY_STORE` | Read-only folder of finished heavy jobs (`<measure>/<label>-<key>/`, e.g. `.hic` conversion, loop calls, pile-ups) shared across work folders. On a miss in `work` and `cache`, matching keys (same inputs, parameters, references, image content, and heavy-step version, under any label) are served in place without copying; hits are logged in the ledger (`heavy_store: {folder, key}`) and `jobs.tsv`. Default: none. |
+| `conversion_cache` | `HICRUN_CONVERSION_CACHE` | Writable cache of completed `.hic` conversions (`hic_to_cool`), keyed by content and shared across work folders. Default: `$XDG_CACHE_HOME/hicagent/conversions` (or `~/.cache/hicagent/conversions`). Set to `off` to disable. |
+| `prefer_light_images` | `HICRUN_PREFER_LIGHT_IMAGES` | When `true`, measures listed under another image's `same_results_as` in `images.yaml` run in that lighter image (71 measures and `compare` use `custardpy-slim-3.6.1`, 1.4 GB, instead of `custardpy-3.6.1`, 27.6 GB). Jobs are keyed by the image actually run (toggling recomputes once); `job.json`, ledger (`substitute_for`), result cards, and `hic methods` record it. Env var wins either way (`1`/`0`). Default: `false` (`hic setup config` writes `true` to a new file). |
+| `agent` | *(file / `settings.db`)* | Coding agent `hic ask` starts: `claude` or `codex`. Default: first logged in (`claude` before `codex`). |
+| `plan_only` | `HICRUN_PLAN_ONLY` | When `true` (`1`), checks and reuses finished jobs as usual, but records uncomputed calls to `<work>/PLAN-CALLS.jsonl` and exits 0 without running new jobs. Enabled if set in any source (env, active config file, or `/etc/hicrun/config.yaml`). Default: `false`. |
 
-`bin/hic` runs `python3 -m hicrun` with `src/` on `PYTHONPATH`. It uses `/usr/bin/python3` unless `HICRUN_PYTHON`
-names another interpreter (the installer sets it to the Python it found or made); that interpreter needs PyYAML.
-Each job runs in its image with the configured engine, which must be on `PATH`. A job's key holds the image's registered content (its `sha256` in `images.yaml`) whichever engine runs it, so a job finished under Apptainer is reused under Docker; only a Docker or Podman build from the image's Dockerfile is keyed apart. job.json and the ledger record the digest that ran (`image_digest`).
+`bin/hic` runs `python3 -m hicrun` with `src/` on `PYTHONPATH`, using `/usr/bin/python3` unless `HICRUN_PYTHON` names
+another interpreter with PyYAML (the installer sets this automatically). Each job runs in the configured container
+engine on `PATH`. Job keys record the image's registered `sha256` from `images.yaml`, so results are portable across
+Apptainer and Docker (only locally built Dockerfile images are keyed separately); `job.json` and the ledger record
+`image_digest`.
 
-Settings changed from `hic settings` or the Settings page of `hic ui` (kept in `settings.db` beside the config file) include
-`ui_port`, the port of `hic ui` (8765; `HICRUN_UI_PORT`). When it is in use, `hic ui` takes the next free one of
-the 19 ports after it and says so.
+`HICRUN_DEBUG=1`, or `--debug` anywhere on a `hic` command line, prints full tracebacks for known failures (downloads,
+container engine errors, refused calls) instead of a single-line message.
 
-`HICRUN_DEBUG=1`, or `--debug` anywhere on a `hic` command line, shows the whole traceback of a known failure (a
-download, the container engine, a refused call), which otherwise prints as one line with what to do.
+Assembly lookup tries `HICRUN_REFERENCES`, the configured root and then `~/.hicagent/references`. Keep
+`genome.fa` and its index together. Setup and cleanup use the first root. A writable fallback managed by
+hicrun can build missing GC tables from its own FASTA. Otherwise a missing table can trigger a full UCSC
+preparation in the first root. Its assembly then takes precedence at every bin size, as the call reports.
+Manually managed folders stay read-only.
+
+The first use of a registered SIF reads the image to check SHA-256. Later calls reuse the check while
+the file is unchanged. For a missing local map, `hic doctor` names the dataset and the first missing path,
+including a missing resolution file.
+
+## Runtime settings (`hic settings`)
+
+Runtime settings can be changed without editing `config.yaml` via `hic settings set <key> <value> --reason "..."` or
+the **Settings** page of `hic ui` / `hic serve`. Changes are stored in `settings.db` beside the active config file
+(with who/when/why history via `hic settings history`) and take precedence over `config.yaml` but below environment
+variables. `hic settings` also stores laboratory defaults (`<measure or query>.<parameter>`) for `convention`-level
+parameters (`hic settings parameters`).
+
+| Key | Environment variable | Default | Purpose |
+| --- | --- | --- | --- |
+| `cores` | `HICRUN_CORES` | `0` (CPU affinity / count) | Cores a session may use. |
+| `gpu` | `HICRUN_GPU` | *(empty)* | CUDA device index or UUID for GPU measures. |
+| `prefer_light_images` | `HICRUN_PREFER_LIGHT_IMAGES` | `false` (`true` in installer config) | Run listed measures in lighter `same_results_as` images. |
+| `heavy_store` | `HICRUN_HEAVY_STORE` | *(empty)* | Read-only shared folder of finished heavy jobs. |
+| `cache` | — | *(empty)* | Read-only folder of finished heavy jobs copied in on a miss. |
+| `agent` | — | *(empty: auto)* | Coding agent for `hic ask` (`claude`, `codex`, or auto). |
+| `ui_port` | `HICRUN_UI_PORT` | `8765` | Local port for `hic ui` / `hic serve` (`127.0.0.1`); tries the next 19 ports if busy. |
+| `serve_max_jobs` | `HICRUN_SERVE_MAX_JOBS` | `0` (no limit) | Max concurrent `hic serve` questions; excess wait in the queue. |
+| `serve_resume_on_wait` | `HICRUN_SERVE_RESUME_ON_WAIT` | `true` | Hand long `hic wait` calls (>1 min) to `hic serve` and resume when calls end; `false` waits inline. |
+| `serve_asset_refs` | — | *(empty)* | Comma-separated `assets` git refs offered on the Submit page (e.g. `main,bench`). |
+| `serve_public_url` | — | *(empty)* | Base URL for links returned by `hic serve` MCP tools (empty uses incoming request host). |
+| `history_lines` | — | `20` | Default sessions/calls shown by `hic history` (`0` = all). |
+| `wait_max` | `HICRUN_WAIT_MAX` | `9m` | Default timeout before `hic wait` returns (calls keep running). |
+| `wait_every` | — | `1m` | Interval between `hic wait` progress lines. |
+| `download_timeout` | `HICRUN_DOWNLOAD_TIMEOUT` | `120` | Seconds an image or reference download waits for the server before failing. |
 
 ## Disk
 
-Before a large download (an image, an assembly's genome) hic prints its size and the free space where it goes, and
-stops with the setting to change when there is not enough: an Apptainer conversion of a registry image needs about
-five times the download, a Docker or Podman load about four times, in the engine's store. An interrupted download
-keeps what it has and goes on at the next use. `hic doctor` shows the free space; `hic doctor --disk` adds the disk
-used by the images, the references, the work folder and the engine's store. `hic clean --dry-run` lists what
-`hic clean` would remove, only among what hic fetched: partial downloads, images it fetched that are no longer
-registered, and a genome FASTA it downloaded once its tables are made. Files it did not fetch are listed as not
-ours and kept, as are registered data, the work folder's results and the images in use; a folder whose download is
-running is skipped.
+Before a large download (an image or assembly genome), hic checks free space and stops with the setting to change if
+room is tight (Apptainer conversion needs ~5× download size; Docker/Podman load ~4× in the engine store). Interrupted
+downloads resume on next use. `hic doctor` reports free space; `hic doctor --disk` breaks down usage across images,
+references, work, and engine store. `hic clean --dry-run` previews what `hic clean` removes—only hic-fetched artifacts
+(partial downloads, unregistered images, and genome FASTAs whose tables are already built), keeping user files,
+registered data, work results, active downloads, and images in use.
 
 ## The test runner's settings
 
-`src/hicagent_config.py` is a separate settings module. hicrun does not read it. `scripts/test/tier.sh` reads its
-`runs` setting (`HICAGENT_RUNS`, default `~/.local/share/hicagent/runs`) for the test record directory, and the
-hicagent-bench repository reads it for its own settings. It takes `HICAGENT_CONFIG` or
-`$XDG_CONFIG_HOME/hicagent/config.yaml`.
+`src/hicagent_config.py` is separate and not read by hicrun. `scripts/test/tier.sh` reads its `runs` setting
+(`HICAGENT_RUNS`, default `~/.local/share/hicagent/runs`) for test records, and `hicagent-bench` reads its own
+settings from `HICAGENT_CONFIG` or `$XDG_CONFIG_HOME/hicagent/config.yaml`.

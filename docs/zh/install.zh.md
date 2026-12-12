@@ -1,10 +1,10 @@
 ---
 title: "安装"
 status: current
-source: "docs/install.md (git blob 90b7971393d4)"
+source: "docs/install.md (git blob 5232682597ca)"
 ---
 
-> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 90b7971393d4，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 5232682597ca，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 安装
 
@@ -16,12 +16,14 @@ source: "docs/install.md (git blob 90b7971393d4)"
 curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
 ```
 
+这一行装的是最近打了标签的版本。把它换成 `/latest/install.sh` 的同一行，装的是 `dev` 分支最新的提交；重跑你当初用的那一行，就沿着同一条线升级。
+
 要一个普通用户账号和一个容器引擎（Apptainer、Docker 或 Podman）；没有引擎时，安装程序打印把 Apptainer 装进你 home 的那条命令。所有东西都装进你的 home（`~/.hicagent/` 和命令 `~/.local/bin/hic`）；分析软件在容器镜像里，某个作业第一次用到时才下载。安装程序把 HiCAgent 技能链接进它找到的编码 agent，检查这台机器，最后给出下一步：
 
 ```text
 Ready: nothing blocks a run.
 Next:
-    cd to your project folder, run claude (or codex, agy) and say what you want, e.g. "Register the two example maps at https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool and https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool (RAD21 degron mouse ES cells, untreated UT and auxin IAA, mm10) as demo_rad21, then tell me what changes when cohesin is removed."
+    cd to your project folder, run claude (or codex, agy) and say what you want, e.g. "Register the two example maps at https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool and https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool (RAD21 degron mouse ES cells, untreated UT and auxin IAA, mm10) as demo_rad21, then tell me what changes when cohesin is removed.". Start Codex with full access so hic can run: codex --sandbox danger-full-access
 ```
 
 没就绪的行以修好它的命令结尾；`hic doctor` 随时重做同样的检查。哪里不对：[排查问题](../faq.md#troubleshooting)。
@@ -30,7 +32,7 @@ Next:
 
 ```sh
 cd ~/my-project
-claude
+claude                                 # 或：codex --sandbox danger-full-access
 ```
 
 ```text
@@ -48,7 +50,7 @@ agent 就地登记这些图，告诉你它读到了什么，然后运行分析�
 
 | 你的情况 | 装在哪里 | 怎么用 | 你的 agent 能做什么 |
 |---|---|---|---|
-| 接触图在一台你能连上的服务器上（常见情况；推荐） | 那台服务器 | 任何让 agent 在那台机器上运行的方式：ssh 进去的终端、VS Code 或 Cursor 的 Remote-SSH，或者工作区放在服务器上的 agent app。`cd` 到项目里运行 `claude` 或 `codex`：安装程序已经把技能链接进去。不需要 `hic serve`；`hic ui` 显示结果页（转发它的端口） | 什么都能做。它用你的权限在自己的 shell 里调用 hic，读每一个结果文件，在库旁边写自己的代码并运行，也用你的其他工具。这就是评测测的那个 agent |
+| 接触图在一台你能连上的服务器上（常见情况；推荐） | 那台服务器 | 任何让 agent 在那台机器上运行的方式：ssh 进去的终端、VS Code 或 Cursor 的 Remote-SSH，或者工作区放在服务器上的 agent app。`cd` 到项目里运行 `claude` 或 `codex --sandbox danger-full-access`：安装程序已经把技能链接进去。不需要 `hic serve`；`hic ui` 显示结果页（转发它的端口） | 什么都能做。它用你的权限在自己的 shell 里调用 hic，读每一个结果文件，在库旁边写自己的代码并运行，也用你的其他工具。这就是评测测的那个 agent |
 | 想留在笔记本上的 app 里用（Claude Code、Codex、Claude 桌面 app） | 那台服务器，再在上面运行 `hic serve` | 照 `hic serve --print-mcp-config` 打印的几行建 SSH 隧道、登记端点，然后在你的 app 里问（[从笔记本上的 app 用](serve.zh.md#from-your-laptops-app)） | 通过 MCP 工具用库里的分析。整个问题可以交给服务器上的 agent，它在那里以完全访问运行，就是管理者自己的 agent。笔记本上的 agent 读不到服务器上的文件；它把一个 session 下载下来在本地处理 |
 | 不用终端 | 不用装：实验室的服务器运行 `hic serve` | 在浏览器里用它的 Submit 页和 session 页 | 提一个问题；读答案、答案靠什么成立、图 |
 | 想在 Mac 上试一试 | Mac 本机，用 Colima（镜像在它的虚拟机里约 20 GB） | 用来在[示例图](../your-data.md#example-data)上试用；真实数据装在存放数据的服务器上 | 和第一行一样，用在小数据上 |
@@ -158,7 +160,7 @@ codex exec --sandbox danger-full-access --skip-git-repo-check "Register my maps 
 
 ```text
 ==> Doctor
-HiCAgent doctor: hicrun 0.10.1 (6dfe870052) at ~/.hicagent/hic-agent (12 items ok)
+HiCAgent doctor: hicrun 0.11.0 (9f4bcdfbfd) at ~/.hicagent/hic-agent (12 items ok)
   warn  claude  2.1.340 (Claude Code); not logged in (its login has expired, or was never made); skill installed
                 -> On the server, as the account that runs hic, run claude auth login (for a service that runs unattended: claude setup-token, and set CLAUDE_CODE_OAUTH_TOKEN in the profile's environment); then run hic doctor again
   warn  codex   codex-cli 0.172.0; not logged in (its login has expired, or was never made); skill installed
@@ -168,11 +170,12 @@ HiCAgent doctor: hicrun 0.10.1 (6dfe870052) at ~/.hicagent/hic-agent (12 items o
 
 Ready for analyses. Before an agent runs here (hic ask, hic serve), act on: claude, codex, agy (above).
 
-HiCAgent is installed in ~/.hicagent (~/.local/bin/hic; config ~/.hicagent/config.yaml).
+HiCAgent is installed in ~/.hicagent (config ~/.hicagent/config.yaml).
+  Command:  ~/.local/bin/hic (on PATH)
   Agents:   claude (not logged in), codex (not logged in), agy (not logged in)
   Engine:   apptainer
   Next:
-    cd to your project folder, run claude (or codex, agy) and say what you want, e.g. "Register the two example maps at https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool and https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool (RAD21 degron mouse ES cells, untreated UT and auxin IAA, mm10) as demo_rad21, then tell me what changes when cohesin is removed."
+    cd to your project folder, run claude (or codex, agy) and say what you want, e.g. "Register the two example maps at https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_UT.mm10.mapq_30.mcool and https://hicagent.japaneast.cloudapp.azure.com/data/demo/dRAD21_IAA.mm10.mapq_30.mcool (RAD21 degron mouse ES cells, untreated UT and auxin IAA, mm10) as demo_rad21, then tell me what changes when cohesin is removed.". Start Codex with full access so hic can run: codex --sandbox danger-full-access
 ```
 
 
@@ -182,10 +185,15 @@ HiCAgent is installed in ~/.hicagent (~/.local/bin/hic; config ~/.hicagent/confi
 
 ## 卸载
 
-安装程序的 `--uninstall` 只删它记录过自己创建的东西；`hic setup agents --remove` 只删你的 agent 里的技能链接：
+安装程序的 `--uninstall` 删掉它记录过自己创建的东西，包括你 agent 里的技能链接：
 
 ```sh
 bash ~/.hicagent/hic-agent/install.sh --uninstall
+```
+
+只删技能链接、保留 HiCAgent：
+
+```sh
 hic setup agents --remove
 ```
 

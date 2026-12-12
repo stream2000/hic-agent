@@ -1,10 +1,10 @@
 ---
 title: "例子"
 status: current
-source: "docs/examples.md (git blob c75171ce139f)"
+source: "docs/examples.md (git blob 67fedbdf3ada)"
 ---
 
-> 中文镜像，以英文原文 `docs/examples.md` 为准（git blob c75171ce139f，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。图在英文页上。
+> 中文镜像，以英文原文 `docs/examples.md` 为准（git blob 67fedbdf3ada，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。图在英文页上。
 
 # 例子
 
@@ -25,6 +25,10 @@ Register the two example maps at https://hicagent.japaneast.cloudapp.azure.com/d
 agent 登记了两张图，运行了区室和 TAD 边界的复合分析，在两张图上各叫环并在两张图上都读，测了接触衰减；因为两张图深度相差 3.8 倍，区室分析在等深度下做。session 页面画出的图里有环的 pileup：两张示例图任一张上叫出的 858 个环（chr1 和 chr12，10 kb），在每张图上按各自的期望值堆叠，再加 log2 比值。没有黏连蛋白时中心的富集减半（2.93 → 1.46），比值图里的蓝色十字是环的条纹随之变淡。
 
 **HiCAgent 指出了什么：** 每个条件一张图，所以这些数是两张图之间的差别，没有检验；边界在未处理的图上叫出又在它上面读，偏向那张图。**下一步：** "How does contact frequency fall with distance in the two? Show me the curves."（图在[快速开始](quickstart.zh.md)）。
+
+要指定参照布局，只在参照样本上做 `compartment_baseline`，把结果作为 `track=` 传给跨条件的 `compartment_strength`。表里把该布局上的强度和 `strength_own` 按全深度并排给出。登记的时间序列传自身 E1 时还可给出 `strength_pooled`。区室查询设 `depth_draws=1` 时，自身和留出强度都按染色体匹配参照和主比较条件。把 `strength_heldout_equal_depth` 与 `strength_heldout` 对照。两条件的目标旁还给全部图的目标。其他条件仍用全深度。
+
+有重复时，分别以起始平均 E1 符号和起始全部样本一致的 A 或 B 类 bin 为分母看保留率。混合结果会拉低一致保留率。一致转换计数要求两边分别同号。看各染色体的 r 范围和最低的一对。
 
 ## 文库和重复
 
@@ -58,6 +62,28 @@ agent 用批次 1 的四张图画出这个区域（`contact_map`、`contact_map_
 怎么读：结构域边界是三角形一角下方绝缘曲线的低谷；区室变化是某个条件里 E1 变号的一段。session 页面还画出每个敲低对对照的比值，观察值和观察值/期望值各一张。
 
 **HiCAgent 指出了什么：** 每个条件一张图，所以这是这四张图之间的差别。把十张图按条件合并来画，要先合并并重新平衡每个条件的整张图（四个条件约一小时）；每个条件一张图就都不用。**下一步：** "Which boundaries depend on cohesin and which on CTCF, genome-wide?"（`boundary_comparison`）。
+
+这四张接触图来自调用 12，25 kb 绝缘轨道来自调用 5，100 kb E1 来自调用 4。同一会话里后算轨道时，运行 `hic figure render region_tracks 12`。显式指定的轨道调用对相应的量优先。报告保留保存时的图。
+
+## 边界、域和区间
+
+`boundary_comparison` 默认绝缘窗口为 500,000 bp。单重复漏检与同条件内的漏检比较，所有重复形成的共识之间的共享率另有分母。合并的 TADCompare 份额描述合并图。设计允许时，用 `tadcompare=pooled+units` 看同条件范围。
+
+例如四张 50 kb 小鼠胚胎干细胞图上，2,042 个固定域的域内与域间 O/E 之比按单位比较变化 −0.0357（p = 0.333）。各图等权时变化 −2.14%。六个距离带与这个描述性变化同向，反向的 8–16 Mb 带（+0.543）占权重的 0.021%。各带可用图数可能较少。逐图行会指出与设计效应反向的情况。`domain_rescaled_pileup` 的 `domain_over_flank` 是每张图上两个算术均值的比。
+
+要在同一个完成的 `reference_boundaries` 结果里查两个位置，把 `ref` 设为结果目录。
+
+```bash
+hic measure reference_boundaries chandra_wi38 mode=lookup locus=18:58700000 reference="$ref"
+hic measure reference_boundaries chandra_wi38 mode=lookup locus=chr18:58700000-67700000 reference="$ref"
+```
+
+坐标以 bp 计，从 0 起，区间左闭右开。每次查找有自己的 `containing.tsv`，共用全表。不传 `reference=` 时，在 lookup 模式下重复给同样的样本和设置，首次查找可以生成参照。
+
+- 绝缘 `center` 为负或正，表示跨过这个 bin 的接触少于或多于染色体基准。`center_minus_flank` 对照两侧。边界强度看局部最低点的突出程度（Li、Otsu 或数值阈值）或过零处的 delta 强度（`crane_delta`）。边界位点表带有筛选规则时剖面才写调用方法。
+- `site_track_profile` 看区间主体均值用 `mode=scale_regions grid=site`，`grid=track_bins` 配 `mode=reference_point`。它的 `compare_to` 和 `anchor_overlap` 的 `against` 分别数坐标完全相同和至少重叠 1 bp（含完全相同）的行。环的两端要命中同一条背景环。
+- `interval_class_contacts` 默认 `end_background_above=0.5`，有一类在最近末端带内的有效 bin 比例严格大于一半才显示背景。设 0 时有正份额就显示，设 1 隐藏。
+- `oci_feature_association` 的变化看 `paired.tsv` 和 `figures/oci_change.png`。`by_sample` 看单个样本的 OCI 水平与特征的相关。
 
 ## 用盘上已有的环
 

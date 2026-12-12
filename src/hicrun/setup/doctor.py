@@ -198,11 +198,11 @@ def check_light_images():
 
 def check_references():
     root = config.references()
-    have = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(('_', '.'))) \
-        if root.is_dir() else []
+    roots = [r for r in config.reference_roots() if r.is_dir()]
+    have = sorted({p.name for r in roots for p in r.iterdir() if p.is_dir() and not p.name.startswith(('_', '.'))})
     if have:
         shown = ', '.join(have[:8]) + (f' and {len(have) - 8} more' if len(have) > 8 else '')
-        return 'ok', 'References', f'{root}: {shown}', ''
+        return 'ok', 'References', f'{", ".join(map(str, roots))}: {shown}', ''
     return 'warn', 'References', f'none at {root}; made for an assembly when an analysis first needs it', \
         'hic setup references hg38   (optional: prepare one now)'
 
@@ -213,7 +213,11 @@ def check_registry():
     if not roots:
         return 'warn', 'Registry', 'no registry folder configured', 'hic setup config'
     try:
-        names = sorted(data.datasets())
+        registry = data.datasets()
+        names = sorted(registry)
+        for name in names:
+            if missing := data.Dataset(name, registry[name]).missing_map():
+                return 'fail', 'Registry', f'{name}: missing map {missing}', 'check the registered path and environment'
     except Exception as exc:
         return 'fail', 'Registry', f'{":".join(map(str, roots))}: {exc}', 'fix the registration named above'
     shown = ', '.join(names[:6]) + (f' and {len(names) - 6} more' if len(names) > 6 else '')

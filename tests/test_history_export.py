@@ -52,7 +52,7 @@ def test_history_finds_the_calls_of_a_relocated_folder_and_groups_them_by_the_ho
     target = tmp_path / 'site'
     target.mkdir()
     build(history, target, datasets={})
-    assert all((target / f'call-{n}.html').exists() for n in (1, 2, 3, 4))
+    assert all((target / 'calls' / str(n) / 'index.html').exists() for n in (1, 2, 3, 4))
 
 
 def test_export_replays_bound_jobs_and_checks_inputs_and_output_digests(tmp_path, monkeypatch, capsys):
@@ -168,8 +168,9 @@ def test_ui_keeps_links_to_archived_companion_tables(tmp_path):
     (archive / 'tables' / 'spatial.tsv').write_text('bin\tcount\n1\t2\n')
     target = tmp_path / 'site'
     assert main(['ui', '--work', str(archive), '--build', str(target)]) == 0
-    download, = (target / 'files').glob('*-spatial.tsv')
-    assert f'href="files/{download.name}"' in (target / 'session-example.html').read_text()
+    download, = target.rglob('spatial.tsv')
+    rel = download.relative_to(target).as_posix()
+    assert f'href="../../{rel}"' in (target / 'sessions' / 'example' / 'index.html').read_text()   # a copy: relative
     assert download.read_text() == 'bin\tcount\n1\t2\n'
 
 
@@ -264,6 +265,22 @@ def test_replay_fails_despite_matching_table_when_original_has_a_gap(tmp_path, m
     export.dump(state / '1.json', {'tables': {'table': str(table)}})
     assert export.verify(bundle, fresh) == 1
     assert manifest['incomplete'] and manifest['gaps']
+
+
+def test_verify_accepts_a_completed_check_without_files_but_requires_declared_digests(tmp_path, monkeypatch):
+    monkeypatch.setattr(export, '_state', lambda *_: (tmp_path, {}))
+    job = {'id': 1, 'measure': 'check', 'label': 'sample', 'outputs': []}
+    export.dump(tmp_path / 'replay.json', {'jobs': [job]})
+    assert export.verify(tmp_path, tmp_path) == 1  # no replay
+    export.dump(tmp_path / '1.json', {'failed': True})
+    assert export.verify(tmp_path, tmp_path) == 1
+    export.dump(tmp_path / '1.json', {'failed': False, 'tables': {}, 'files': {}})
+    assert export.verify(tmp_path, tmp_path) == 0
+    export.dump(tmp_path / '1.json', {'files': {'map': 'map.cool'}})
+    assert export.verify(tmp_path, tmp_path) == 1
+    job['outputs'].append({'group': 'files', 'name': 'map'})
+    export.dump(tmp_path / 'replay.json', {'jobs': [job]})
+    assert export.verify(tmp_path, tmp_path) == 1
 
 
 def test_verify_rejects_a_gap_even_if_the_manifest_says_complete(tmp_path, monkeypatch):
@@ -454,15 +471,16 @@ def test_a_shared_snapshot_redacts_the_text_files_of_a_session_report(tmp_path):
     target.mkdir()
     pages = Pages(SimpleNamespace(work=tmp_path / 'work'), target, transform=export.redact)
     link = pages.report_link({'id': 's1', 'directory': report.parent})
-    copied = (target / link).parent                     # sessions/s1/report/
+    copied = (target / link.lstrip('/')).parent        # sessions/s1/report/
     assert '/home/' not in (copied / 'report.html').read_text()
     assert (copied / 'files' / 'RESULT.md').read_text() == 'Folder: [local path]'
     assert (copied / 'files' / 'fig.png').read_bytes() == b'\x89PNG/home/kept'
 
 
-def test_a_calls_tables_are_named_by_the_call_and_the_sample_in_the_bundle(tmp_path):
-    """The zip's results/files/: a table read by a script of one's own keeps its call and sample (a 12-10 trial's P(s)
-    plot read 00006-curve.tsv, 00012-curve.tsv, ... in alphabetical job order and scrambled the samples)."""
+def test_a_calls_tables_are_at_their_paths_and_downloaded_named_by_the_call_and_the_sample(tmp_path):
+    """A table is at its path in the work folder, beside the pages in a copy; it is downloaded named by its call and
+    sample, so a table a script of one's own reads keeps them (a 12-10 trial's P(s) plot read 00006-curve.tsv,
+    00012-curve.tsv, ... and scrambled the samples)."""
     from hicrun import ui
     (tmp_path / 'site').mkdir()
     pages = ui.Pages(SimpleNamespace(work=tmp_path), tmp_path / 'site')
@@ -477,7 +495,32 @@ def test_a_calls_tables_are_named_by_the_call_and_the_sample_in_the_bundle(tmp_p
     names = [pages.table_name(call, p) for p in (job, again, stored, own)]
     assert names == ['call-3-decay_curve-Control_1-curve.tsv', 'call-3-decay_curve-Control_1-curve.tsv',
                      'call-3-decay_curve-Rad21KD_1-curve.tsv', 'call-3-tables-summary.tsv']
-    links = [pages.asset(p, n) for p, n in zip((job, again, stored, own), names)]
-    assert links == ['files/call-3-decay_curve-Control_1-curve.tsv', 'files/call-3-decay_curve-Control_1-curve-2.tsv',
-                     'files/call-3-decay_curve-Rad21KD_1-curve.tsv', 'files/call-3-tables-summary.tsv']
-    assert pages.asset(job, 'other') == links[0]                     # one copy a file, named where it was first listed
+    links = [pages.asset(p) for p in (job, again, stored, own)]
+    assert links == ['/' + p.relative_to(tmp_path).as_posix().replace(' ', '%20') for p in (job, again, stored, own)]
+    assert all((tmp_path / 'site' / p.relative_to(tmp_path)).read_text() == 'a\tb\n1\t2\n' for p in (job, stored))
+
+
+def test_methods_and_report_skip_newer_unfinished_sessions(tmp_path, monkeypatch):
+    from hicrun import ledger, methods, report, runlog
+
+    monkeypatch.setattr(config, 'work', lambda: tmp_path)
+    for n, status in enumerate(('done', 'running', 'queued'), 1):
+        session = tmp_path / 'sessions' / status
+        session.mkdir(parents=True)
+        export.dump(session / 'session.json', {'id': status, 'status': status, 'call_attribution': 'session_id',
+                                                'started': f'2026-12-0{n}T00:00:00Z'})
+        monkeypatch.setenv('HICRUN_SESSION_ID', status)
+        with runlog.call('query', 'test'):
+            ledger.append(kind='query', query='test', folder=str(session))
+            runlog.write('query', 'test', 'ok', session / 'RESULT.md')
+    monkeypatch.delenv('HICRUN_SESSION_ID')
+    assert methods.run_rows()[0] == 'session done'
+    reports = []
+    monkeypatch.setattr(report, 'build', lambda work, sid, *args: reports.append(sid))
+    for args in ([], ['last'], ['running']):
+        report.main(args)
+    assert reports == ['done', 'done', 'running']
+    monkeypatch.setenv('HICRUN_SESSION_ID', 'running')
+    assert methods.run_rows()[0] == 'session running'
+    with pytest.raises(SystemExit, match='no finished session'):
+        report.main([])

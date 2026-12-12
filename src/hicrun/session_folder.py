@@ -140,22 +140,43 @@ def place(path, folder, name):
     return target
 
 
-def collect(work, sid, call):
+def table_name(call, path):
+    """The name a call's table (or PDF) is copied under, the zip's results/files/ and the Tables tab's Download:
+    call-<number>-<analysis>-<sample>-<table> for a job's (jobs/<analysis>/<sample>-<key>/out/<table>),
+    call-<number>-<its path in the call's folder> for the call's own. Stable and readable: a table a script of
+    one's own reads keeps its call and sample in its name."""
+    def clean(text):
+        return re.sub(r'[^\w.+-]', '_', text)
+    parts = path.parts
+    for i in range(len(parts) - 2, 1, -1):      # a job folder, in the work folder or the heavy-job store
+        if parts[i] == 'out' and re.fullmatch(r'.+-[0-9a-f]{16}', parts[i - 1]):
+            sample = parts[i - 1].rpartition('-')[0]
+            return f'call-{call["number"]}-' + '-'.join(clean(p) for p in (parts[i - 2], sample, *parts[i + 1:]))
+    result = call['path']
+    if result and path.is_relative_to(result.parent):
+        return f'call-{call["number"]}-' + '-'.join(clean(p) for p in path.relative_to(result.parent).parts)
+    return f'call-{call["number"]}-{clean(path.name)}'
+
+
+def collect(work, sid, call, *, listed_figures_only=False):
     """When a call of session `sid` ends: its result page (RESULT.md), its figures (<call folder>/figures/) and the
     tables of its page (the call folder's own and the job tables its RESULT.md names) go into the session's calls/,
     figures/ and tables/, named after the call (call-<n>-<name>, the tables as the Tables tab names them)."""
-    from hicrun.ui import Pages
     folder = Path(work) / 'sessions' / sid
     result = Path(call['path'])
     if not folder.is_dir() or not result.is_file():
         return
     place(result, folder / 'calls', f'call-{call["number"]}-RESULT.md')
+    text = result.read_text(errors='replace')
     for picture in sorted((result.parent / 'figures').glob('*')):
+        # A reused call folder can hold pictures from an earlier call even when drawing was disabled or failed.
+        if listed_figures_only and f'figures/{picture.name}' not in text:
+            continue
         if picture.suffix.lower() in IMAGES:
             place(picture, folder / 'figures', f'call-{call["number"]}-{picture.name}')
-    named = [Path(p) for p in re.findall(r'(/[^\s()`]+\.(?:tsv|csv))\b', result.read_text(errors='replace'))]
+    named = [Path(p) for p in re.findall(r'(/[^\s()`]+\.(?:tsv|csv))\b', text)]
     for table in [*sorted(result.parent.glob('*.tsv')), *(p for p in named if p.is_file())]:
-        place(table, folder / 'tables', Pages.table_name(None, call, table))
+        place(table, folder / 'tables', table_name(call, table))
 
 
 def figures(folder):
@@ -290,6 +311,52 @@ def script_io(path, folder, work, listed, commands=()):
                 reads.append(shown + ('/' if candidate.is_dir() else ''))
                 break
     return list(dict.fromkeys(reads)), list(dict.fromkeys(writes))
+
+
+def origins(work, session):
+    """{name in the session folder: (where it came from, what, more)} of its figures and tables, from the record:
+    ('call', n, '' or 'copy') for a call's (named call-<n>- when the call ended, or the same bytes as one: a copy the
+    agent made), ('script', its name, [what the script reads]) for what a script of the session writes (script_io),
+    ('agent', '', '') for one the agent put there with no script recorded. A reviewer checks the last two as they
+    would a colleague's own code."""
+    import hashlib
+    work, folder = Path(work), Path(session['directory'])
+    listed = files(folder)
+    kept = {name: path for name, path in listed.items() if name.split('/')[0] in ('figures', 'tables')}
+    out, by_bytes = {}, {}
+
+    def digest(path):
+        try:
+            return hashlib.sha1(path.read_bytes()).hexdigest()
+        except OSError:
+            return ''
+    def size(path):
+        try:
+            return path.stat().st_size
+        except OSError:
+            return -1
+    calls_ = {}
+    for name, path in kept.items():
+        if match := re.match(r'call-(\d+)-', Path(name).name):
+            out[name] = ('call', int(match[1]), '')
+            calls_.setdefault(size(path), []).append((path, int(match[1])))
+    from hicrun.ui.history import trajectory
+    commands = [value for what, value in trajectory(session, '') if what == 'command']
+    for name, path in listed.items():
+        if name.split('/')[0] == 'scripts' or (kind(path) == 'scripts' and name.split('/')[0] != 'report'
+                                                and not is_log(name)):
+            reads, writes = script_io(path, folder, work, listed, commands)
+            for made in writes:
+                out.setdefault(made, ('script', name, reads))
+    for name, path in kept.items():         # a copy of a call's file: the same bytes (read only where sizes match)
+        if name not in out:
+            same = calls_.get(size(path), [])
+            if same:
+                for other, n in same:
+                    by_bytes.setdefault(digest(other), n)
+            n = by_bytes.get(digest(path)) if same else None
+            out[name] = ('call', n, 'copy') if n else ('agent', '', '')
+    return out
 
 
 def _rerun(work, sid):

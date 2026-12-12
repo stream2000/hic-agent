@@ -2,6 +2,7 @@
 (hicrun.report), the run mode, the queue (hicrun.serve.jobs) and its MCP endpoint (hicrun.serve.mcp_http). Synthetic
 records only; no agent, engine or network: the queue's child process and the agent's detection are faked."""
 import json
+import re
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -89,9 +90,27 @@ def test_the_session_page_uses_the_answer_html_the_run_wrote_without_its_scripts
     site.mkdir()
     (folder / 'answer.html').write_text('<html><body><p class="x">HTML answer</p><script>alert(1)</script></body></html>')
     build(History(work), site, datasets={}, catalog_groups=[])
-    page = (site / 'session-20261209-000000-abcd.html').read_text()
+    page = (site / 'sessions' / '20261209-000000-abcd' / 'index.html').read_text()
     assert 'HTML answer' in page and 'Boundaries weaken.' not in page and 'alert(1)' not in page
-    assert 'call-1.html' in (site / 'session-20261209-000000-abcd-calls.html').read_text()
+    assert 'calls/1/index.html' in page and not (site / 'sessions' / '20261209-000000-abcd' / 'calls' / 'index.html').exists()
+
+
+def test_the_overview_says_each_choice_and_problem_once_with_who_set_it(work, monkeypatch):
+    _two_calls(work, monkeypatch)
+    site = work / 'site'
+    site.mkdir()
+    build(History(work), site, datasets={}, catalog_groups=[])
+    page = (site / 'sessions' / '20261209-000000-abcd' / 'index.html').read_text()
+    keep = page.split('id="keep"')[1].split('</section>')[0]
+    assert keep.count('<li>') == 1 and 'href="#call-1"' in keep and 'href="#call-2"' in keep   # once, both calls
+    choices = page.split('id="choices"')[1].split('</section>')[0]
+    rows = re.findall(r'<tr[^>]*><td><span class="meta">q</span> <code>(\w+)</code></td><td>([^<]*)</td>'
+                      r'<td class="nowrap">([^<]*)</td>', choices)
+    # what the agent set comes first; window is read from the call's record (the agent set 3), not its default
+    assert rows == [('callers', 'insulation', 'the agent'), ('window', '3', 'the agent'), ('flank', '5', 'lab default')]
+    assert "at the library's default" not in choices and 'Which square.' in choices
+    assert ('>Problems</span><span class="v"><a class="warn" href="../../sessions/20261209-000000-abcd/index.html#keep">'
+            '1</a>') in page                                         # a copy for elsewhere: relative
 
 
 def test_the_conclusion_has_its_values_marked_and_nothing_else():
@@ -101,21 +120,22 @@ def test_the_conclusion_has_its_values_marked_and_nothing_else():
     assert marks == ['\u22121.12', '0.7%', '2.5e7']
 
 
-def test_the_log_pairs_each_command_with_what_it_printed(tmp_path):
-    from hicrun.ui.history import steps
+def test_the_log_is_the_thread_each_command_with_what_it_printed(work, monkeypatch):
+    folder = _two_calls(work, monkeypatch)
     claude = [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 't1', 'name': 'Bash',
-                                                             'input': {'command': 'hic guide'}}]}},
+                                                             'input': {'command': 'hic query q d'}}]}},
               {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 't1',
-                                                        'content': [{'type': 'text', 'text': 'the guide'}]}]}},
-              {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'Done.'}]}}]
-    codex = [{'type': 'item.started', 'item': {'id': 'i1', 'type': 'command_execution', 'command': 'false'}},
-             {'type': 'item.completed', 'item': {'id': 'i1', 'type': 'command_execution', 'command': 'false',
-                                                 'aggregated_output': 'no', 'exit_code': 1}}]
-    for events, want in ((claude, [('command', 'hic guide', 'the guide', False), ('agent', 'Done.', '', False)]),
-                         (codex, [('command', 'false', 'no', True)])):
-        (tmp_path / 'transcript.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
-        got = steps({'directory': tmp_path})
-        assert [(s['kind'], s['text'], s['output'], s['failed']) for s in got] == want
+                                                        'content': [{'type': 'text', 'text': 'the result page'}]}]}},
+              {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'Boundaries weaken.'}]}}]
+    (folder / 'transcript.jsonl').write_text('\n'.join(json.dumps(e) for e in claude))
+    site = work / 'site'
+    site.mkdir()
+    build(History(work), site, datasets={}, catalog_groups=[])
+    log = (site / 'sessions' / '20261209-000000-abcd' / 'log' / 'index.html').read_text()
+    assert '<section class="thread-page">' in log and 'Do boundaries weaken?' in log
+    assert '<details class="work" data-key="wg-1"><summary><span class="work-label">Ran 1 command' in log
+    assert 'hic query q d' in log and 'the result page' in log and 'href="../../../calls/1/index.html"' in log   # the call it ran
+    assert 'read it on the overview' in log and 'Boundaries weaken.</p>' not in log   # the answer is read there
 
 
 def test_a_result_html_beside_result_md_is_used_as_it_is(work, monkeypatch):
@@ -125,8 +145,8 @@ def test_a_result_html_beside_result_md_is_used_as_it_is(work, monkeypatch):
     site = work / 'site'
     site.mkdir()
     build(History(work), site, datasets={}, catalog_groups=[])
-    assert 'Our own result page' in (site / 'call-1.html').read_text()
-    assert 'Our own result page' not in (site / 'call-2.html').read_text()
+    assert 'Our own result page' in (site / 'calls' / '1' / 'index.html').read_text()
+    assert 'Our own result page' not in (site / 'calls' / '2' / 'index.html').read_text()
 
 
 def test_a_session_without_spec_or_mode_still_has_a_page(work, monkeypatch):
@@ -139,7 +159,7 @@ def test_a_session_without_spec_or_mode_still_has_a_page(work, monkeypatch):
     site = work / 'site'
     site.mkdir()
     build(History(work), site, datasets={}, catalog_groups=[])
-    assert 'Boundaries weaken.' in (site / 'session-20261209-000000-abcd.html').read_text()
+    assert 'Boundaries weaken.' in (site / 'sessions' / '20261209-000000-abcd' / 'index.html').read_text()
 
 
 def test_the_report_is_one_standalone_page_and_the_public_one_leaves_out_the_agents_steps(work, monkeypatch):
@@ -299,7 +319,7 @@ def test_a_finished_job_reads_back_with_its_answer_and_what_it_rests_on(queue_en
     _two_calls(queue_env, monkeypatch)
     text = mcp_http.job_text('20261209-000000-abcd')
     assert 'Boundaries weaken.' in text and 'Set by the agent: window 3 (1, 2)' in text
-    assert '/session-20261209-000000-abcd' in text
+    assert '/sessions/20261209-000000-abcd\n' in text
 
 
 def test_the_server_serves_the_submit_page_and_refuses_a_bad_submission(queue_env, monkeypatch):
@@ -635,7 +655,7 @@ def test_a_job_lists_its_figures_and_returns_one_as_an_image_and_links_the_downl
     (folder / 'figures').mkdir()
     (folder / 'figures' / 'call-1-decay_curve.png').write_bytes(b'\x89PNG\r\n\x1a\n')
     text = mcp_http.job_text('20261209-000000-abcd')
-    assert '/export-20261209-000000-abcd.zip' in text and 'figures/call-1-decay_curve.png' in text
+    assert '/sessions/20261209-000000-abcd.zip' in text and 'figures/call-1-decay_curve.png' in text
     content, error = mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 1})
     assert not error and content[0]['type'] == 'image'
     assert mcp_http.call('hic_job', {'id': '20261209-000000-abcd', 'figure': 2})[1]       # no second figure: an error
@@ -728,12 +748,13 @@ def test_a_finished_hic_run_gives_the_session_page_and_its_download(work, monkey
     _fake_hic(monkeypatch, 'print("ok")')
     text, _ = mcp_http.call('hic_run', {'question': 'q', 'argv': ['query', 'x', 'd']})
     sid = text.split('Session ')[1].split(',')[0]
-    assert f'/session-{sid}.html' in text and f'/export-{sid}.zip' in text
+    assert f'/sessions/{sid}\n' in text
+    assert f'/sessions/{sid}.zip' in text
     _fake_hic(monkeypatch, 'import time; time.sleep(2)')
     still, _ = mcp_http.call('hic_run', {'session': sid, 'argv': ['query', 'x', 'd'], 'wait': 0})
     assert 'still running' in still and 'export-' not in still
     done, _ = mcp_http.call('hic_run', {'session': sid, 'answer': 'An answer.'})
-    assert f'/export-{sid}.zip' in done and 'its report is made' in done             # as hic session answer does
+    assert f'/sessions/{sid}.zip' in done and 'its report is made' in done             # as hic session answer does
     assert (config.work() / 'sessions' / sid / 'report' / 'report.html').is_file()
     reply = mcp_http.handle_body(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
                                              'params': {'name': 'hic_job', 'arguments': {'id': sid}}}))
@@ -812,3 +833,36 @@ def test_a_hic_run_call_is_followed_after_a_restart_and_can_be_cancelled(work):
     assert call.wait(10) == -2                                        # SIGINT, as Ctrl-C
     text, _ = mcp_http.call('hic_cancel', {'id': sid})
     assert 'nothing running' in text
+
+
+def test_a_page_is_reached_by_its_address_and_a_session_by_its_id_or_the_end_of_it():
+    from hicrun.ui import links
+    sid = '20261212-121712-8757'
+    ids = [sid, '20261212-110243-1c2d', '20261212-120000-ab57']
+    assert links.route(f'/sessions/{sid}', ids) == (f'/sessions/{sid}', None)
+    assert links.route('/8757', ids)[1] == f'/sessions/{sid}' and links.route(f'/{sid}', ids)[1] == f'/sessions/{sid}'
+    assert links.route('/57', ids) == ('/57', None)                    # too short to name one
+    assert links.route(f'/sessions/{sid}.zip', ids) == (f'/export-{sid}.zip', None)
+    assert links.route('/calls/9/files?path=a', ids) == ('/files?call=9&path=a', None)
+    assert links.route('/datasets', ids) == ('/datasets', None)
+
+
+def test_a_copy_for_elsewhere_links_its_pages_relatively_and_opens_from_the_disk():
+    from hicrun.ui import links
+    html = '<a href="/">S</a><a href="/calls/9#r">c</a><img src="/files/a.png"><a href="https://x.org/">e</a>'
+    assert links.relative(html, '/sessions/abc/figures') == (
+        '<a href="../../../index.html">S</a><a href="../../../calls/9/index.html#r">c</a>'
+        '<img src="../../../files/a.png"><a href="https://x.org/">e</a>')
+    assert links.relative('<a href="/datasets">d</a>', '/') == '<a href="datasets/index.html">d</a>'
+
+
+def test_the_server_sends_a_file_of_a_session_a_call_or_a_job_at_its_path_and_nothing_else(tmp_path):
+    for rel in ('sessions/s1/figures/a.png', 'loop_strength/abc/RESULT.md', 'jobs/m/x-1/out/t.tsv', 'RUNLOG.md',
+                'jobs/m/x-1/log.txt', 'secrets.txt', '.calls/c.json', 'other/z.tsv'):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text('x')
+    calls = lambda: [{'path': tmp_path / 'loop_strength' / 'abc' / 'RESULT.md'}]
+    sent = [rel for rel in ('sessions/s1/figures/a.png', 'loop_strength/abc/RESULT.md', 'jobs/m/x-1/out/t.tsv',
+                            'RUNLOG.md', 'jobs/m/x-1/log.txt', 'secrets.txt', '.calls/c.json', 'other/z.tsv',
+                            'sessions/../secrets.txt', 'sessions/s1/none.png') if ui.served(tmp_path, rel, calls)]
+    assert sent == ['sessions/s1/figures/a.png', 'loop_strength/abc/RESULT.md', 'jobs/m/x-1/out/t.tsv', 'RUNLOG.md']

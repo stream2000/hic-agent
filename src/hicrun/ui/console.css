@@ -191,7 +191,7 @@ img{max-width:100%}
 /* prose stops at the measure line by line (p, lists above; headings and quotes here); a table in it (an answer's
    table) takes the whole column and scrolls inside it when wider */
 .prose > :is(h1,h2,h3,h4,h5,h6,blockquote,dl){max-width:var(--measure)}
-.prose td:first-child{white-space:nowrap}       /* a row's name (a sample, a library) on one line */
+.prose td:first-child{overflow-wrap:normal;min-width:10ch}   /* a name (a sample) is not cut; a long one wraps */
 .prose th{white-space:normal}                   /* an answer's long column heading wraps, not cut at the edge */
 .prose h1,.prose h2,.prose h3,.prose h4{font-size:var(--fs-body);line-height:var(--lh-tight);color:var(--ink);
   margin:var(--sp-5) 0 var(--sp-2);font-weight:650}
@@ -215,25 +215,6 @@ img{max-width:100%}
 .tree li:last-child{border-bottom:0}
 .tree li a,.tree li span:first-child{font-family:var(--mono);font-size:var(--fs-code)}
 .tree .meta{white-space:nowrap}
-
-/* the Log: the steps on the left, the chosen one on the right (#s-<n>; the first when none is chosen) */
-.logview{display:grid;grid-template-columns:minmax(280px,34%) minmax(0,1fr);gap:var(--sp-5);align-items:start}
-.steptree{list-style:none;margin:0;padding:0;max-width:none;position:sticky;top:var(--sp-4);
-  max-height:calc(100vh - 2 * var(--sp-4));overflow:auto;border-right:1px solid var(--line);padding-right:var(--sp-3)}
-.steptree li{margin:0}
-.steptree a{display:flex;gap:var(--sp-2);align-items:center;padding:5px var(--sp-2);border-radius:6px;color:var(--ink);
-  font-size:var(--fs-second);min-width:0}
-.steptree a:hover{background:var(--hover);text-decoration:none}
-.steptree .no{color:var(--muted);font-size:var(--fs-small);min-width:1.8em;text-align:right;
-  font-variant-numeric:tabular-nums}
-.steptree code{background:none;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.steptree .said{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.steptree li.failed code{color:var(--fail)}
-.steps .step{display:none}
-.steps .step:target,.steps:not(:has(.step:target)) .step:first-child{display:block}
-.step h3{margin-top:0}
-.step pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:70vh}
-.step pre.out{background:#fafaf8;border:1px solid var(--line)}
 
 /* forms: one solid button, the page's main action */
 .form{max-width:800px}
@@ -262,3 +243,118 @@ td code,td .meta{overflow-wrap:break-word}
 .choices td:first-child{min-width:12rem}
 .choices td:nth-child(2){min-width:6rem}
 .choices td:nth-child(3){min-width:11rem}
+
+/* the live page of a session still going (ui/live.py): a coding agent's thread. The thread is one centred column
+   on the page itself, no card: the person's messages as bubbles on the right, the agent's words as body text, each
+   stretch of tool work one muted line that opens; the dock is fixed at the bottom of the column */
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.dot.pulse{animation:pulse 1.6s ease-in-out infinite}
+main:has(.live) h1{font-size:19px;max-width:none}
+main:has(.live) .attrs{margin-top:var(--sp-1)}
+main:has(.live) .attrs + .where{margin-top:0}
+.live{max-width:780px;margin:0 auto;min-height:calc(100vh - 220px);display:flex;flex-direction:column}
+.thread{display:flex;flex-direction:column;gap:var(--sp-4);padding-bottom:var(--sp-5);flex:1}
+.msg{min-width:0}
+.msg-label{font-size:var(--fs-small);color:var(--muted);margin-bottom:var(--sp-1)}
+.msg-user{align-self:flex-end;max-width:85%;display:flex;flex-direction:column;align-items:flex-end}
+.bubble{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:10px var(--sp-4)}
+.bubble p{margin:0;max-width:none;white-space:pre-wrap}
+.msg-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:var(--sp-2)}
+.msg-agent{line-height:1.65}
+.msg-agent .prose > :first-child{margin-top:0}
+.msg-agent .prose > :last-child{margin-bottom:0}
+.msg-agent p{max-width:none}
+.msg-asks{border-left:3px solid #e2b96f;padding-left:var(--sp-3)}
+.msg-error{color:var(--fail);background:#fdf3f2;border-radius:8px;padding:var(--sp-2) var(--sp-3);
+  font-size:var(--fs-second)}
+.divider{display:flex;align-items:center;gap:var(--sp-3);color:var(--muted);font-size:12.5px}
+.divider::before,.divider::after{content:'';flex:1;height:1px;background:var(--line)}
+
+/* a stretch of tool work: one line; open, its steps hang on a thin rule */
+details.work,details.step{margin:0}
+details.work[open] > summary,details.step[open] > summary{margin-bottom:0}
+.step > summary{font-weight:400}
+details.work > summary{font-weight:400;display:flex;align-items:center;gap:var(--sp-2);width:fit-content;max-width:100%;
+  padding:2px var(--sp-2) 2px 0;color:var(--muted);font-size:var(--fs-second);list-style:none;cursor:pointer}
+details.work > summary::-webkit-details-marker{display:none}
+details.work > summary::after{content:'›';font-size:16px;line-height:1;transition:transform .12s ease}
+details.work[open] > summary::after{transform:rotate(90deg)}
+details.work > summary:hover{color:var(--ink)}
+details.work.is-running > summary{color:var(--ink)}
+.work-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wg-meta{color:var(--muted)}
+.work-body{margin:var(--sp-2) 0 0 3px;padding-left:var(--sp-3);border-left:1px solid var(--line);
+  display:flex;flex-direction:column}
+.step > summary,.step > .row{display:flex;align-items:center;gap:var(--sp-2);padding:3px var(--sp-2);
+  border-radius:6px;font-size:13.5px;list-style:none;min-width:0}
+.step > summary{cursor:pointer}
+.step > summary::-webkit-details-marker{display:none}
+.step > summary:hover,.step[open] > summary{background:var(--hover)}
+.step .mk{width:12px;flex:none;text-align:center;color:var(--muted);font-size:12px}
+.step .mk.fail{color:var(--fail);font-weight:700}
+.step .dot{width:7px;height:7px;flex:0 0 7px;margin:0 2.5px}
+.step .verb{flex:none;min-width:48px;color:var(--muted);font-size:12.5px}
+.step .desc{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.step .desc.mono{font-family:var(--mono);font-size:12.5px}
+.step .desc.soft{color:var(--muted)}
+.step.is-failed .desc{color:var(--fail)}
+.step-body{margin:var(--sp-1) 0 var(--sp-2) 28px}
+.step-body pre{max-height:320px;margin:0 0 var(--sp-1);white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px}
+.step-body pre.out{background:var(--surface);border:1px solid var(--line)}
+.step-body .thought{color:var(--muted);font-style:italic;white-space:pre-wrap;font-size:var(--fs-second)}
+.call-chip{display:inline-flex;align-items:center;gap:5px;flex:none;padding:0 8px;border-radius:999px;
+  border:1px solid var(--line);background:var(--surface);font-size:12px;color:var(--muted)}
+.call-chip:hover{color:var(--ink);text-decoration:none}
+.call-chip .dot{width:6px;height:6px;flex:0 0 6px;margin:0}
+.plan{font-size:var(--fs-second)}
+.plan-head{color:var(--muted);margin-bottom:var(--sp-1)}
+.plan ul{list-style:none;padding:0;margin:0;max-width:none}
+.plan li{display:flex;gap:var(--sp-2);margin:2px 0}
+.plan li span{color:var(--accent);flex:none;width:12px}
+.plan li.done{color:var(--muted)}
+
+/* the dock: what the agent does now, held at the bottom of the window */
+.dock-slot{position:sticky;bottom:0;padding:var(--sp-3) 0 var(--sp-4);
+  background:linear-gradient(to bottom,rgba(246,246,243,0),var(--bg) 30%)}
+.dock-slot:empty{display:none}
+.dock{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:var(--sp-3) var(--sp-4);
+  box-shadow:0 4px 18px rgba(31,35,40,.07)}
+.dock-head{display:flex;align-items:center;gap:var(--sp-2);min-width:0}
+.dock-head b{font-weight:600;flex:none}
+.dock-head .meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dock-call{display:grid;grid-template-columns:9px auto 1fr 120px auto;align-items:center;gap:var(--sp-2);
+  margin-top:var(--sp-2);font-size:var(--fs-second)}
+.dock-call code{background:none;padding:0;font-weight:600}
+.dock-call .meta{font-size:var(--fs-small)}
+.dock-call .bar{height:4px;background:var(--code);border-radius:99px;overflow:hidden}
+.dock-call .bar span{display:block;height:100%;background:var(--accent);transition:width .3s ease}
+.dock-call .jobs{font-size:var(--fs-small);color:var(--muted);font-variant-numeric:tabular-nums;text-align:right}
+.dock-ask{border-color:#e2b96f;box-shadow:0 4px 22px rgba(154,91,0,.10)}
+.ask-q{margin:var(--sp-2) 0 var(--sp-3);max-height:40vh;overflow:auto}
+.ask-q > :first-child{margin-top:0}
+.ask-q > :last-child{margin-bottom:0}
+.reply textarea{width:100%;margin:0;resize:vertical;min-height:72px}
+.reply-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);margin-top:var(--sp-2)}
+
+/* what a reviewer checks (ui.reading): where a figure came from, the problems once each, the choices, the agent's code */
+.src{display:inline-block;font-size:12px;font-weight:600;border-radius:4px;padding:0 6px;margin-right:6px;
+  vertical-align:1px}
+.src.lib{background:var(--mark);color:var(--accent)}
+.src.lib .m{margin:0}
+.src.own{background:#fbf0dc;color:var(--warn)}
+.card.review h2{margin-top:0}
+ul.keep,ul.own{list-style:none;padding:0;max-width:none}
+ul.keep > li{padding:var(--sp-2) 0;border-bottom:1px solid var(--line)}
+ul.keep > li:last-child{border-bottom:0}
+ul.keep p{margin:var(--sp-1) 0 0;color:var(--muted);font-size:var(--fs-second);max-width:110ch}
+ul.keep details,.choice-table details{margin:var(--sp-1) 0 0;font-size:var(--fs-second)}
+ul.keep summary,.choice-table summary{font-weight:400;color:var(--muted);font-size:var(--fs-small)}
+ul.own > li{padding:var(--sp-1) 0}
+.choice-table td{font-size:var(--fs-second)}
+.choice-table td:first-child{white-space:nowrap}
+.choice-table td:nth-child(4){min-width:28ch;color:var(--muted)}
+.choice-table tr.mine td:first-child{box-shadow:inset 3px 0 0 #e2b96f;padding-left:var(--sp-2)}
+.attrs button.copy{font-size:var(--fs-small)}
+.thread-page{max-width:780px;margin:0 auto}
+.src-note{display:block;margin-top:2px;font-size:12.5px;color:var(--muted);line-height:1.45}
+.src-note .m{font-size:11px}

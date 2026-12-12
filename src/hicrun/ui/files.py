@@ -4,8 +4,8 @@ its kind, read-only and drawn on the server: a picture shown, code and logs as t
 rows, Markdown rendered, anything else its size and a download link. What may be opened is what those listings hold
 (mcp.pick, hic_result's rule): another session's file, a name outside them or a path that climbs out is refused.
 
-  files?session=<id>[&path=<name>]    the session's files, a folder of them, or one file
-  files?call=<n>[&path=<name>]        a call's files, or one of them
+  /sessions/<id>/files[?path=<name>]  the session's files, a folder of them, or one file (files?session=<id>)
+  /calls/<n>/files[?path=<name>]      a call's files, or one of them (files?call=<n>)
   file?session=<id>&path=<name>       the file itself (a picture shown in a page, a download); call=<n> likewise
 
 Nothing is written, uploaded or deleted here."""
@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 from hicrun import mcp, session_folder
 from hicrun.session_folder import IMAGES, TABLES
-from hicrun.ui import markdown
+from hicrun.ui import links, markdown
 
 LIMIT = 300            # names shown in one folder
 ROWS = 200             # rows of a table
@@ -78,22 +78,23 @@ def page(pages, query):
     listed, session, call = source(history, query)
     name = query.get('path', '').strip('/')
     what = f'session={quote(session["id"])}' if session else f'call={call["number"]}'
-    link = lambda path, label=None: f'<a href="files?{what}&amp;path={quote(path)}">{escape(label or path)}</a>'
+    here = links.session_page(session, 'files') if session else links.call_page(call['number'], 'files')
+    link = lambda path, label=None: f'<a href="{here}?path={quote(path)}">{escape(label or path)}</a>'
     if session:
-        head = pages.session_head(session, session['items'], f'files?{what}')
+        head = pages.session_head(session, session['items'], here)
     else:
         owner = next((s for s in history.sessions if call in s['items']), None)
-        parent = (owner['id'], f'session-{quote(owner["id"])}.html') if owner else ('Calls outside a session', 'index.html')
-        head = pages.call_head(call, parent, f'files?{what}')
+        parent = (owner['id'], links.session_page(owner)) if owner else ('Calls outside a session', '/')
+        head = pages.call_head(call, parent, here)
     if name and not any(n.startswith(name + '/') for n in listed):        # a file, not a folder of the listing
         path = opened(history, query)
         name = next(k for k, v in listed.items() if v == path)
-    trail = ['<a href="files?' + what + '">Files</a>'] + [
+    trail = [f'<a href="{here}">Files</a>'] + [
         link('/'.join(name.split('/')[:i + 1]), part) for i, part in enumerate(name.split('/')[:-1])] if name else []
     folder = name not in listed
     body = [f'<p class="crumb">{" / ".join(trail + [escape(name.split("/")[-1])]) if name else "Files"}</p>']
     if folder:
-        body.append(_folder(listed, name, what, link))
+        body.append(_folder(listed, name, what, link, here))
         if session and not name:
             body.append(_calls(session['items']))
     else:
@@ -101,7 +102,7 @@ def page(pages, query):
     return pages.html(head, ''.join(body))
 
 
-def _folder(listed, prefix, what, link):
+def _folder(listed, prefix, what, link, here):
     """One level of the listing under `prefix`, in the listing's order (the layout's): each folder with its count,
     each file with its size; a folder of pictures only (figures/) as a grid of thumbnails."""
     entries = {}            # name at this level -> the files under it (a folder) or None (a file)
@@ -117,8 +118,8 @@ def _folder(listed, prefix, what, link):
     files = [top for top, under in entries.items() if under is None]
     if files and len(files) == len(entries) and all(Path(n).suffix.lower() in IMAGES for n in files):
         return '<div class="gallery">' + ''.join(
-            f'<figure><a href="files?{what}&amp;path={quote(full(n))}"><img loading="lazy" alt="{escape(Path(n).stem)}" '
-            f'src="file?{what}&amp;path={quote(full(n))}"></a><figcaption>{escape(n)}</figcaption></figure>'
+            f'<figure><a href="{here}?path={quote(full(n))}"><img loading="lazy" alt="{escape(Path(n).stem)}" '
+            f'src="/file?{what}&amp;path={quote(full(n))}"></a><figcaption>{escape(n)}</figcaption></figure>'
             for n in files[:LIMIT]) + '</div>' + _more(len(files))
     rows = [f'<li>{link(full(top), top + "/")}<span class="meta">{len(under)} file{"" if len(under) == 1 else "s"}</span></li>'
             if under is not None else
@@ -138,17 +139,17 @@ def _calls(calls):
         return ''
     return ('<h2>The calls\' files</h2><p class="meta">hic writes each call\'s result in the work folder.</p>'
             '<ul class="tree">' + ''.join(
-                f'<li><a href="files?call={c["number"]}">Call {c["number"]} · {escape(c["name"])}</a>'
+                f'<li><a href="{links.call_page(c["number"], "files")}">Call {c["number"]} · {escape(c["name"])}</a>'
                 f'<span class="meta">{escape(c["status"])}</span></li>' for c in calls if c.get('path')) + '</ul>')
 
 
 def _file(path, what, name, listed, link):
     suffix = path.suffix.lower()
     size = path.stat().st_size
-    download = f'<a href="file?{what}&amp;path={quote(name)}&amp;download=1">Download</a>'
+    download = f'<a href="/file?{what}&amp;path={quote(name)}&amp;download=1">Download</a>'
     facts = f'<p class="meta">{_size(size)} · {download}</p>'
     if suffix in IMAGES:
-        return facts + f'<figure class="seen"><img alt="{escape(path.stem)}" src="file?{what}&amp;path={quote(name)}"></figure>'
+        return facts + f'<figure class="seen"><img alt="{escape(path.stem)}" src="/file?{what}&amp;path={quote(name)}"></figure>'
     if suffix in TABLES:
         with path.open(encoding='utf-8', errors='replace', newline='') as handle:
             rows = list(islice(csv.reader(handle, delimiter='\t' if suffix == '.tsv' else ','), ROWS + 1))

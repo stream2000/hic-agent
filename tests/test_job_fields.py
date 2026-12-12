@@ -4,6 +4,7 @@ sample's map normalization (its record, else the registration's defaults), a dat
 inputs bound from results, and an image's interpreter (images.yaml `interpreter:`, for an image without Python). Each
 that changes a result is in the key when set and absent when not, so a job that does not get it keeps its key; sources
 name where an input came from and are not keyed (the bound path already names the job folder that wrote it)."""
+import hashlib
 import json
 import types
 from pathlib import Path
@@ -11,11 +12,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hicrun import api, catalog, config, data, maps, run
+from hicrun import api, measure_inputs, catalog, config, data, maps, run
 from hicrun.run import JobResult
 
-PY = {'local': 'py.sif', 'sha256': 'abc', 'size': 10, 'python': '/usr/bin/python3'}
-R = {'local': 'r.sif', 'sha256': 'def', 'size': 10, 'python': '/usr/bin/false', 'interpreter': ['Rscript']}
+PY = {'local': 'py.sif', 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10, 'python': '/usr/bin/python3'}
+R = {'local': 'r.sif', 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10, 'python': '/usr/bin/false', 'interpreter': ['Rscript']}
 LG = ['LGI', 'LGII', 'LGIII', 'LGIV', 'LGV', 'LGVI', 'LGVII']
 
 
@@ -131,11 +132,11 @@ def _result(name, per, labels, tmp_path):
 
 def test_the_source_of_a_bound_result(tmp_path):
     e1 = _result('compartment_eigenvector', 'sample', ['s1', 's2'], tmp_path)
-    assert api._source(e1, 's2') == {'measure': 'compartment_eigenvector', 'label': 's2'}
-    assert api._source(e1) == {'measure': 'compartment_eigenvector'}             # every sample's, read by a group job
+    assert measure_inputs.source(e1, 's2') == {'measure': 'compartment_eigenvector', 'label': 's2'}
+    assert measure_inputs.source(e1) == {'measure': 'compartment_eigenvector'}             # every sample's, read by a group job
     base = _result('compartment_baseline', 'group', ['reference'], tmp_path)
-    assert api._source(base, 's1') == {'measure': 'compartment_baseline', 'label': 'reference'}
-    assert api._source(str(tmp_path / 'track.tsv'), 's1') is None and api._source({'a': 'x'}) is None
+    assert measure_inputs.source(base, 's1') == {'measure': 'compartment_baseline', 'label': 'reference'}
+    assert measure_inputs.source(str(tmp_path / 'track.tsv'), 's1') is None and measure_inputs.source({'a': 'x'}) is None
 
 
 def test_sources_reach_the_job_not_its_key(lab):

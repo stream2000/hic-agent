@@ -11,7 +11,7 @@ to check. HiCAgent never changes your files.
 
 ## What to tell your agent
 
-In your project folder (`cd <project>`, then `claude` or `codex`), say in one message:
+In your project folder (`cd <project>`, then `claude` or `codex --sandbox danger-full-access`), say in one message:
 
 ```text
 My Hi-C maps are the CustardPy folders in /data/hic/huvec/ (hg38): Control_rep1 and Control_rep2 are untreated,
@@ -72,7 +72,8 @@ TNF_1h_rep1   TNF_1h     TNF_1h_rep1   registered biological_unit  1          50
 TNF_1h_rep2   TNF_1h     TNF_1h_rep2   registered biological_unit  2          5000,10000,25000,50000,100000,…
 ```
 
-It also found, beside each map, the pipeline's QC and its loop calls; later analyses use them.
+It also found, beside each map, the pipeline's QC, its loop calls, and its own result folders (`pipeline_outputs`);
+later analyses use them.
 
 ///
 

@@ -21,6 +21,7 @@ def _depth(tmp_path, maps):
 def test_targets_match_chromosomes_with_or_without_chr(tmp_path):
     depth = _depth(tmp_path, {'old': [('1', 500), ('2', 300), ('MT', 9)], 'new': [('chr1', 400), ('chr2', 350),
                                                                                  ('chrM', 7), ('chrUn', 5)]})
+    assert maps.target_size(maps.targets(depth, ['old', 'new'])) == (707, 3)
     assert maps.targets(depth, ['old', 'new']) == {'1': 400, 'chr1': 400, '2': 300, 'chr2': 300, 'MT': 7, 'chrM': 7}
 
 

@@ -185,10 +185,10 @@ allowed-tools: {', '.join(CLAUDE_RULES)}
 **Before your first `hic` call, run `hic guide` and read it whole**: how to find the analysis, how to read the page
 every call prints (problems, choices, readings side by side, forks), the Python API. This skill is only its start.
 
-The way in is always the same three steps: `hic list [keyword]` (the registered queries, measures and method notes)
--> `hic describe <name>` (what each answers and does not; choose) -> `hic describe <name> --detail` (parameters,
-decisions, limits: read before calling). Prefer a registered query when one covers the question: its steps, decisions
-and readings are the accumulated, checked way to do it, and a rerun reuses every job already computed.
+Find candidates with `hic list [keyword]` and choose with `hic describe <name> ...`. Prefer a registered query
+when one covers the question. Before writing calls, run `hic describe --detail a b c` once, most important name
+first. All pages share one budget. Read parameters, decisions and limits. If pages remain, it gives their count.
+Run the one follow-up command it prints in a separate shell call. Parallel detail commands can overflow the client reply.
 
 ## Record the conversation
 

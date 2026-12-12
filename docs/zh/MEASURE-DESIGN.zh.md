@@ -1,10 +1,10 @@
 ---
 title: "资产集怎样设计量"
 status: current
-source: "assets/MEASURE-DESIGN.md (git blob 94dab9bffe6d)"
+source: "assets/MEASURE-DESIGN.md (git blob fcd3842eb2de)"
 ---
 
-> 中文镜像，以英文原文 `assets/MEASURE-DESIGN.md` 为准（git blob 94dab9bffe6d，2026-12-08 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/MEASURE-DESIGN.md` 为准（git blob fcd3842eb2de，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 资产集怎样设计量
 
@@ -212,7 +212,7 @@ depth_sensitive:
 
 **怎么保证，以及要说实话的地方。** 15 个量声明了 `depth_sensitive`，抽样由运行时完成。`robust` 一行是旧写法：只有四个不做比较的量还带着它（`hic_to_cool`、`contact_map`、`contact_correlation_map`、`compartment_profiles`）；其余每个量都在 `readings:`（3.15）里说，运行时会带上这次调用的数值把它印出来。这类主张背后的证据强弱不一，也没有任何审计：
 
-- **按构造成立。** held-out 读数不可能复用当初选出这些位置的噪声。这包括 held-out 的 `boundary_insulation_change` 和 `compartment_split_half`。这类选择偏差是教科书结论（Kriegeskorte et al. 2009，量里引用了）。loop 的读数没有 held-out 列：一组 loop 带着它是在哪些图上挑出来的（`selected_on`），读数同时读了挑过它的图和没挑过它的图时出一个门，整组和每一类各按自己的来源判；出路是独立来源的集合、所有被读图的叫环的并集，或者在每张图的一半上挑类、在另一半上读（`map_halves`）。
+- **按构造成立。** held-out 读数不可能复用当初选出这些位置的噪声。这包括 held-out 的 `boundary_insulation_change` 和 `compartment_split_half`。这类选择偏差是教科书结论（Kriegeskorte et al. 2009，量里引用了）。loop 的读数没有 held-out 列：一组 loop 带着它是在哪些图上挑出来的（`selected_on`），读数同时读了挑过它的图和没挑过它的图时出一个门，整组和每一类各按自己的来源判；可用独立来源的集合，或者在每张图的一半上挑类、在另一半上读（`map_halves`）。
 - **有数字支撑。** 例如，在每个条件只有一张图的稀疏数据上，运行记录发现，用这张图自己的特征向量读出的 saddle 强度明显高于 held-out 强度（在最稀疏的图上约为两倍）。`compartment_split_half` 正是因此而建。
 - **说得通，但没测过。** `decay_slope` 的 "it barely moves with depth" 讲得通，但资产集里没有记录过这项测量。
 
@@ -398,7 +398,7 @@ not_for: 'How a boundary changed (shift, merge, split, strength): tadcompare_bou
 
 **Loop 和位点对。**
 
-- loop 用 cooltools dots 在 10 和 25 kb 两层叫，两层照 HiCCUPS 合并各层的办法用种子规则合在一起（`loop_calls`）；Juicer HiCCUPS（实验室流程的叫环器）是另一种做法，代价（GPU、Juicer pre）写在页面上。叫出的 loop 数只在同一个叫环器、同一组层之间比。每个样本都在上面读的固定集合（`reference_loops`）默认是各条件叫环的并集，每个条件的重复先合成一张图再叫（每个条件、每层一个缓存的 `loop_calls` 作业），所以没有哪个条件比别的条件更多地挑了这个集合；参照条件的叫环和条件特有的叫环是另外两种集合。只做一次的集合在等深下照原样读（`equal_depth_branch: as_given`）。
+- loop 用 cooltools dots 在 10 和 25 kb 叫环（缺层时取 4–28 kb 内最近的共用层），不同层照 HiCCUPS 合并各层的办法用种子规则合在一起（`loop_calls`）；Juicer HiCCUPS（实验室流程的叫环器）是另一种做法，代价（GPU、Juicer pre）写在页面上。叫出的 loop 数只在同一个叫环器、同一组层之间比。每个样本都在上面读的固定集合（`reference_loops`）默认是各条件叫环的并集，每个条件的重复先合成一张图再叫（每个条件、每层一个缓存的 `loop_calls` 作业）。各图贡献可能不等。即使所有图都参加了选择，也要看每张图的选择份额，并在各自叫出的环上比较同一变化（`by_set.tsv`）。每个对比都给出方向一致还是取决于集合的读数。参照条件的叫环和条件特有的叫环是另外两种集合。只做一次的集合在等深下照原样读（`equal_depth_branch: as_given`）。
 - 变化在 loop 的哪个窗口（调出的像素，还是它周围的窗口）放在主读数旁边读：中心周围 `center_window` 个像素、有的量给的单个中心像素，以及中心对它自己的甜甜圈（`center_over_donut`，HiCCUPS 的核；loop 的放在 More 里，位点对的放在主读数旁边）。位点对的主读数是对同间距上自己的平移拷贝读的，旁边是对距离期望的读数，再按间距分类（对数尺度上等分、近的在前）、按结构域内和跨结构域分开读：近的和远的对可能变得不一样。这些是尺度和子集，不是同一个读数的不同选法。位点带 CTCF 基序方向时，读的是相向的对（`motif_class: auto`）；没有方向时读全部对。
 - 条纹在两个窗口上读：长窗口（`flank`）上读它伸多远，短窗口（`near_flank`）上读锚点附近有多强，因为条纹可以在锚点附近变强、在远处变短。
 - 「变弱的对象」有三种定义，数据定不下选哪个：任何下降、至少 `min_fold` 的下降、或计数检验在 FDR 下调出的下降（`object_change`）；三种一起印。单个 loop 的恢复（`loop_recovery`）同样按三种数（回来一点、至少一半、全回），只用一种分母：这一组里三个值都有的全部 loop，各带染色体块区间：最松的那种把单个 loop 读数的噪声也算进去了。loop 是在被读的图上挑出来的时，恢复比例挪到主读数旁边，主读数留空并写明原因。

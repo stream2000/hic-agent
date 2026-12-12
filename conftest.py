@@ -48,17 +48,17 @@ def _no_starting_line(monkeypatch):
     """Tests fake their jobs (recipes that are not in the asset set): a call counts none as to run, so it prints no
     starting line (api._start_text). The tests of that line set run.would_run themselves."""
     from hicrun import run
-    monkeypatch.setattr(run, 'would_run', lambda jobs: [])
+    monkeypatch.setattr(run, 'would_run', lambda jobs, cores_per_job=1: [])
 
 
 @pytest.fixture(autouse=True)
 def _no_user_config(tmp_path, monkeypatch):
-    """The installer's ~/.hicagent/config.yaml of whoever runs the tests is not read (a test that wants one sets
-    config.user_config or HOME itself)."""
+    """Keep the config, settings database and fallback ~/.hicagent/references inside the test's own home."""
     if os.environ.get('HICAGENT_TEST_KEEP_ENV') == '1':
         return
     from hicrun import config
-    monkeypatch.setattr(config, 'user_config', lambda: tmp_path / 'no-user-config' / 'config.yaml')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setattr(config, 'SYSTEM_CONFIG', tmp_path / 'etc' / 'hicrun' / 'config.yaml')
     config.config.cache_clear()
 
 

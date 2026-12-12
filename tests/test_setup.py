@@ -1,6 +1,7 @@
 """Setting up and starting (hicrun.setup): the default config file, the skill made from USAGE.md and linked into the
 agents' skills folders (and removed again exactly), the doctor's lines, the headless `hic ask` with fake agents (the
 progress view, the session record) and the CLI dispatch. No real agent, engine or network."""
+import hashlib
 import json
 import os
 import stat
@@ -31,11 +32,13 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'user_config', lambda: h / '.hicagent' / 'config.yaml')
     monkeypatch.setattr(config, 'work', REAL_WORK)
     monkeypatch.chdir(tmp_path)        # the work folder is ./hic where a command runs (the config writes none)
-    config.config.cache_clear()
-    catalog.images.cache_clear()       # an earlier test in this process read another asset set's images.yaml
+    # Doctor reads the whole catalog. Its synthetic measures must not reach the next describe or UI build.
+    caches = (config.config, catalog.images, catalog.measures, catalog.queries, catalog.methods)
+    for cached in caches:
+        cached.cache_clear()
     yield h
-    config.config.cache_clear()
-    catalog.images.cache_clear()
+    for cached in caches:
+        cached.cache_clear()
 
 
 # A fake agent answers its login status as the real CLIs do (claude auth status: JSON; codex login status: the exit
@@ -189,7 +192,7 @@ def _assets(tmp_path, local='a.sif'):
     (root / 'measures').mkdir(parents=True)
     (root / 'queries').mkdir()
     (root / 'measures' / 'm.yaml').write_text('name: m\n')
-    (root / 'images.yaml').write_text(yaml.safe_dump({'img': {'local': local, 'sha256': '0' * 64, 'size': 10}}))
+    (root / 'images.yaml').write_text(yaml.safe_dump({'img': {'local': local, 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10}}))
     return root
 
 
@@ -592,3 +595,16 @@ def test_hic_version_prints_the_doctors_first_line(capsys):
     from hicrun import cli
     for argv in (['--version'], ['version']):
         assert cli.main(argv) == 0 and capsys.readouterr().out.strip() == doctor.version()
+
+
+def test_doctor_checks_each_registered_map_layer(home, tmp_path, monkeypatch):
+    path = tmp_path / 'cohort.yaml'
+    first, second = tmp_path / 'a.cool', tmp_path / 'b.cool'
+    first.touch()
+    layers = {1000: {'path': str(first)}, 5000: {'path': str(second)}}
+    path.write_text(yaml.safe_dump({'samples': {'A': {'files': {'cool': {'resolutions': layers}}}}}))
+    monkeypatch.setattr(config, 'registry_roots', lambda: [path])
+    state, _, message, _ = doctor.check_registry()
+    assert state == 'fail' and 'cohort' in message and str(second) in message
+    second.touch()
+    assert doctor.check_registry()[0] == 'ok'

@@ -209,10 +209,10 @@ def links(sid):
     its folder on the server, for the user who works there over ssh (the paths the tools take stay relative)."""
     from hicrun.serve import base_url
     return (f'Result page (give it to the user; it opens in their browser through the same tunnel): '
-            f'{base_url()}/session-{sid}.html\n'
+            f'{base_url()}/sessions/{sid}\n'
             f'The session as a zip (its folder: answer, figures, tables, scripts; the result pages of the calls the answer '
             f'cites), for your own code: '
-            f'{base_url()}/export-{sid}.zip\n'
+            f'{base_url()}/sessions/{sid}.zip\n'
             f'{FOLDER}{_folder(sid)}')
 
 

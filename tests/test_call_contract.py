@@ -6,14 +6,14 @@ import importlib
 
 import pytest
 
-from hicrun import api, cli, result
+from hicrun import api, comparison, cli, result
 
 describe = importlib.import_module('hicrun.describe')     # the module (hicrun.describe is also the function)
 
 
 def test_effect_kind_is_checked_at_the_call_with_its_values_and_an_example(tmp_path):
     with pytest.raises(api.MeasureError) as e:
-        api._compare(str(tmp_path / 'v.tsv'), 'ds', value='center_oe', reference='WT', effect_kind='ratio')
+        comparison.evaluate(api.run_job, str(tmp_path / 'v.tsv'), 'ds', value='center_oe', reference='WT', effect_kind='ratio')
     text = str(e.value)
     assert 'log2_ratio' in text and 'difference' in text
     assert f"hic.compare({str(tmp_path / 'v.tsv')!r}, ds, value='center_oe', reference='WT', effect_kind=" in text
@@ -33,6 +33,7 @@ def test_input_forms_follow_the_binder():
 
 def test_the_contract_page_is_generated_from_the_code(capsys):
     text = describe.api_text()
+    assert '.jobs field is a dict' in text and '.results dict maps step names' in text
     assert "hic.compare(values, ds, value=None" in text and "effect_kind: one of ['difference', 'log2_ratio']" in text
     assert 'hic.measure(name, ds=None, samples=None' in text and '_draw=' not in text
     assert '.samples(names=None, **where)' in text and '.stratum_field(samples)' in text       # Dataset methods
@@ -65,3 +66,11 @@ def test_problems_page_gives_a_meaning_every_call_shares_once():
     text = result.problems_page(calls)
     assert text.count('f they are technical repeats') == 1
     assert all(x in text for x in ('No unit for EG1', 'No unit for MG1', '/w/c4/RESULT.md', '/w/c5/RESULT.md'))
+
+
+def test_query_exposes_each_result_with_its_folder_and_keeps_errors(tmp_path):
+    step = api.MeasureResult('x', {}, {}, {}, {}, tmp_path / 'x')
+    compare = api.CompareResult(tmp_path / 'c', [], {})
+    out = api.QueryResult('q', tmp_path, {'x': step, 'comparisons': {'effect': compare, 'other': 'no pairs'}})
+    assert {k: s.folder for k, s in out.results.items()} == {'x': step.folder, 'comparisons.effect': compare.folder}
+    assert out.step_errors == {'comparisons.other': 'no pairs'}

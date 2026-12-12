@@ -43,6 +43,17 @@ in the ratio is the loops' stripes fading with it.</figcaption>
 boundaries called on the untreated map and read on it favour that map. **Next:** "How does contact frequency fall with
 distance in the two? Show me the curves." (its figure is in the [Quick start](quickstart.md#s-4-ask-a-follow-up)).
 
+To read a particular reference layout, make `compartment_baseline` on the reference samples alone.
+Give that result as `track=` to `compartment_strength` across conditions. The table pairs strength on
+that layout with `strength_own` at full depth. An own E1 track in a registered time series can add
+`strength_pooled`. In the compartment queries, `depth_draws=1` matches the reference and primary condition
+per chromosome for own and held-out strength. Compare `strength_heldout_equal_depth` with
+`strength_heldout`. The all-map target appears beside the pair target. Other conditions stay at full depth.
+
+With replicates, compare retention among starting A or B bins by mean E1 sign with retention among
+unanimous starts. Mixed outcomes lower unanimous retention. The switch count requires agreement on both
+sides. Read the r range for each chromosome and the lowest pair.
+
 ## Libraries and replicates
 
 ```text
@@ -112,6 +123,10 @@ domains mostly stay and the border at 26.8 Mb weakens; the E1 track, the compart
 condition: these are differences between these four maps.</figcaption>
 </figure>
 
+Map call 12 picked up 25 kb insulation from call 5 and 100 kb E1 from call 4 for the four maps shown.
+For tracks added later in that session, run `hic figure render region_tracks 12`. Naming the track calls
+explicitly gives them precedence for their measures. The report keeps its saved figure.
+
 How to read it: a domain border is a dip of the insulation track under a corner of a triangle; a compartment change
 is a stretch where E1 changes sign in one condition. The session's page also draws each knockdown over the control,
 on observed and on observed over expected contacts.
@@ -120,6 +135,42 @@ on observed and on observed over expected contacts.
 all ten maps pooled by condition merges and rebalances each condition's whole map first (about an hour for four
 conditions); one map per condition needs neither. **Next:** "Which boundaries depend on cohesin and which on CTCF,
 genome-wide?" (`boundary_comparison`).
+
+## Boundaries, domains and intervals
+
+`boundary_comparison` uses a 500,000 bp insulation window by default. Compare single-replicate misses
+with misses within the same condition. Sharing between all-replicate consensuses has a different denominator.
+Pooled TADCompare shares describe the pooled maps. Use `tadcompare=pooled+units` for a same-condition
+range when the design supports it.
+
+For example, in four mouse ES cell maps at 50 kb, the change in inside/between O/E on 2,042 fixed domains
+was −0.0357 over units (p = 0.333). Giving each map equal weight gave −2.14%. Six bands agreed with that
+descriptive change. The opposite 8–16 Mb band (+0.543) held 0.021% of the weight. Check each band's map
+count, which can be smaller. The map row flags disagreement with the design effect. In
+`domain_rescaled_pileup`, `domain_over_flank` divides the two arithmetic means on each map.
+
+To look up two loci in one completed `reference_boundaries` result, set `ref` to its folder.
+
+```bash
+hic measure reference_boundaries chandra_wi38 mode=lookup locus=18:58700000 reference="$ref"
+hic measure reference_boundaries chandra_wi38 mode=lookup locus=chr18:58700000-67700000 reference="$ref"
+```
+
+Use zero-based positions and half-open intervals in bp. Each lookup writes its own `containing.tsv` and
+shares the full tables. Without `reference=`, repeat the samples and settings in lookup mode. The first
+lookup can build the reference.
+
+- Read a negative or positive insulation `center` as fewer or more contacts across the bin than the
+  chromosome baseline. `center_minus_flank` compares with the two flanks. Boundary strength measures
+  minimum prominence (Li, Otsu or numeric cutoff) or delta strength at a zero crossing (`crane_delta`).
+  The profile names the caller only for a boundary site table carrying the selection rule.
+- For a body mean in `site_track_profile`, give `mode=scale_regions grid=site`. Use `grid=track_bins`
+  with `mode=reference_point`. Its `compare_to` and `anchor_overlap`'s `against` give exact matches and
+  overlaps of at least 1 bp (including exact matches). Both anchors must hit the same background loop.
+- In `interval_class_contacts`, `end_background_above=0.5` shows the background when any class has
+  strictly more than half its valid bins in the nearest end band. Set 0 for any positive share or 1 to hide it.
+- For `oci_feature_association`, inspect changes in `paired.tsv` and `figures/oci_change.png`.
+  `by_sample` correlates each sample's OCI level with the feature.
 
 ## Loops from the calls on disk
 

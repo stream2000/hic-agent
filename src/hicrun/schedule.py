@@ -55,12 +55,14 @@ def reserve(cores):
             yield
 
 
-def batch(calls, workers, done=None):
+def batch(calls, workers, done=None, device_jobs=()):
     """Run one batch in input order. A batch's waiting jobs cannot block another batch from entering reserve()."""
     if not calls:
         return []
-    with ThreadPoolExecutor(max_workers=min(workers, len(calls))) as pool:
-        futures = [_submit(pool, call) for call in calls]
+    # The one configured device has its own worker. Waiting for its cross-process lock occupies no CPU
+    # worker. Both pools still reserve cores from the same Schedule after taking any device lock.
+    with ThreadPoolExecutor(max_workers=min(workers, len(calls))) as pool, ThreadPoolExecutor(max_workers=1) as gpu:
+        futures = [_submit(gpu if i in device_jobs else pool, call) for i, call in enumerate(calls)]
         if done:
             for future in futures:
                 future.add_done_callback(done)

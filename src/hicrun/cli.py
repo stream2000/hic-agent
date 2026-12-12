@@ -6,8 +6,9 @@ The analysis (what an agent runs):
   hic list [keyword]                          every composite analysis, analysis and method note, one line each, by
                                               keyword (an analysis area such as compartments, or a narrower one)
   hic describe <name> [<name> ...]            for choosing: what each answers, what not, a composite analysis's steps
-  hic describe <name> --detail                for running one, before you write its call: parameters, choices,
-                                              readings, limits, the call, outputs, sources (not what the first part gives)
+  hic describe --detail <name> [<name> ...]   before writing calls, give all names in one command, most needed first.
+                                              Parallel commands can overflow a single reply. Run the suggested
+                                              follow-up separately for remaining pages (parameters, readings, outputs).
   hic describe --api                          the call contract of import hicrun (signatures, argument values, result
                                               fields and methods), generated from the code
   hic datasets                                registered datasets
@@ -257,8 +258,8 @@ def known_errors():
     """The failures that say what happened and what to do in their message (an image or a download that could not be
     made ready, no usable engine, a call refused, a lost connection): printed as one line, not a traceback."""
     import urllib.error
-    from hicrun import engine, fetch, result, settings
-    return (fetch.FetchError, engine.EngineError, result.MeasureError, result.AssetError, settings.SettingError,
+    from hicrun import definitions, engine, fetch, settings
+    return (fetch.FetchError, engine.EngineError, definitions.MeasureError, definitions.AssetError, settings.SettingError,
             urllib.error.URLError, ConnectionError, TimeoutError)
 
 
@@ -304,8 +305,8 @@ def _main(argv):
         import importlib
         return importlib.import_module(f'hicrun.{argv[0]}').main(argv[1:])
     if argv[0] == 'figure':
-        from hicrun import figures
-        return figures.main(argv[1:])
+        from hicrun import figure_cli
+        return figure_cli.main(argv[1:])
     if argv[0] in ('history', 'ledger') and threading.current_thread() is threading.main_thread():
         import signal      # a listing read through `| head` ends quietly (not in hic serve's request threads)
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -328,7 +329,12 @@ def _main(argv):
     parser = argparse.ArgumentParser(prog='hic', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('list'); p.add_argument('keyword', nargs='?')
-    p = sub.add_parser('describe'); p.add_argument('names', nargs='*'); p.add_argument('--detail', action='store_true')
+    p = sub.add_parser('describe', description=(
+        'Choose with hic describe a b c. Before writing calls, run hic describe --detail a b c once, most needed '
+        'first. Parallel commands can overflow a single reply. Run the suggested follow-up separately for '
+        'remaining pages.'))
+    p.add_argument('names', nargs='*', help='one or more measures, queries or method notes')
+    p.add_argument('--detail', action='store_true', help='show whole definition pages within one shared output budget')
     p.add_argument('--code', action='store_true', help='with --detail: print the code behind the one analysis named, numbered')
     p.add_argument('--from-line', type=int, default=1, help='with --code: start at this line (a long file comes in parts)')
     p.add_argument('--api', action='store_true')
@@ -352,6 +358,15 @@ def _main(argv):
                    'settings changed it; when it is in use, the next free one, said on the first line); on a remote '
                    'machine forward it: ssh -L 8765:localhost:8765 <host>')
     p.add_argument('--build', metavar='DIRECTORY', help='write a static site to DIRECTORY instead of serving it')
+    p.add_argument('--public', action='store_true', help='with --build: strip local paths, server commands, '
+                   'credentials, cost, profile/submitter metadata, log file listings, internal thoughts and '
+                   'unreferenced datasets for public hosting')
+    p.add_argument('--session', action='append', default=[], metavar='ID',
+                   help='with --build: include only this session (repeatable; full ID or unique suffix/prefix), its '
+                   'calls and its datasets')
+    p.add_argument('--max-asset-kb', type=int, default=None, metavar='KB',
+                   help='with --build: skip copying non-figure assets larger than KB kilobytes (preview tables stay; '
+                   '0 = unlimited; default 512 with --public)')
     p = sub.add_parser('export', help='bundle a session or work folder for checked replay')
     p.add_argument('source', metavar='SESSION_OR_WORK', help='a session id (hic history lists them) or a work folder')
     p.add_argument('output', metavar='DIRECTORY', help='a new folder for the bundle (reproduce.sh, verify.sh, ...)')

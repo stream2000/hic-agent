@@ -233,3 +233,16 @@ def test_wait_takes_several_calls_as_its_own_hint_names_them(tmp_path, monkeypat
     monkeypatch.setattr(calls, 'wait', lambda key, most, every: seen.append(key) or 0)
     assert calls.main(['wait', 'abc123', 'def456']) == 0 and seen == [['abc123', 'def456']]
     assert calls.main(['wait']) == 0 and seen[-1] is None
+
+
+def test_wait_only_defaults_to_its_own_calls(tmp_path, monkeypatch):
+    monkeypatch.setenv('HICRUN_SESSION_ID', 'mine')
+    folder = tmp_path / runlog.CALLS
+    folder.mkdir()
+    rec = {'id': 'abc123', 'session_id': 'theirs', 'state': 'running', 'kind': 'query', 'name': 'q',
+           'started': '2026-12-08T05:00:00+09:00'}
+    (folder / 'abc123.json').write_text(json.dumps(rec))
+    lines = []
+    assert calls.wait(work=tmp_path, most=0, out=lines.append) == 0
+    assert 'abc123' not in ''.join(lines)
+    assert calls.wait('abc123', work=tmp_path, most=0, out=lines.append) == 3

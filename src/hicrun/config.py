@@ -73,7 +73,7 @@ def _defaults():
     repo = HERE.parents[1]
     return {
         'assets': os.environ.get('HICRUN_ASSETS', str(repo / 'assets')),
-        'references': os.environ.get('HICRUN_REFERENCES', str(Path.home() / '.hicagent/references')),
+        'references': str(Path.home() / '.hicagent/references'),
         'images': os.environ.get('HICRUN_IMAGES', str(Path.home() / '.hicagent/images')),
         'data': os.environ.get('HICRUN_DATA', str(Path.home() / '.hicagent/data')),
         'registry': os.environ.get('HICRUN_REGISTRY', ''),
@@ -91,6 +91,7 @@ def config():
         values.update({k: v for k, v in loaded.items() if v not in (None, '')})
     from hicrun import settings        # the settings database (hic settings, hic ui) over the file, under the env
     values.update(settings.database_values())
+    values['_configured_references'] = values['references']
     for key in ('HICRUN_ASSETS', 'HICRUN_REFERENCES', 'HICRUN_IMAGES', 'HICRUN_DATA', 'HICRUN_REGISTRY', 'HICRUN_WORK'):
         if os.environ.get(key):
             values[key.split('_', 1)[1].lower()] = os.environ[key]
@@ -107,6 +108,12 @@ def gpu():
 
 def assets():
     return Path(config()['assets'])
+
+
+def rule_root():
+    """Use the bundled rules only for asset sets that predate the rules directory."""
+    local = assets() / 'rules'
+    return local if local.is_dir() else HERE.parents[1] / 'assets' / 'rules'
 
 
 def data():
@@ -158,12 +165,18 @@ def assets_text():
     if _ASSETS_TEXT.get():
         return _ASSETS_TEXT.get()
     used, configured = assets(), configured_assets()
-    text = f'Assets: {used} (content sha256 {assets_digest(used)})'
+    ours = assets_digest(used)
+    text = f'Assets: {used} (content sha256 {ours})'
+    rules = rule_root()
+    fallback = None
+    if rules.parent.resolve() != used.resolve() and rules.is_dir():
+        fallback = assets_digest(rules.parent)
+        text += f'; compatibility rules and display defaults: {rules.parent} (content sha256 {fallback})'
     if used.resolve() != configured.resolve():
-        theirs = assets_digest(configured)
+        theirs = fallback if configured.resolve() == rules.parent.resolve() else assets_digest(configured)
         if theirs is None:       # no configured set to hold it against: HICRUN_ASSETS is the configuration
             pass
-        elif theirs == assets_digest(used):
+        elif theirs == ours:
             text += f'; set by HICRUN_ASSETS, the same content as the configured {configured}'
         else:
             text += (f'; set by HICRUN_ASSETS, NOT the configured {configured} (content sha256 {theirs}): '
@@ -173,6 +186,23 @@ def assets_text():
 
 def references():
     return Path(config()['references'])
+
+
+def reference_roots():
+    """Read in precedence order. Only references() is a destination for setup and cleanup."""
+    default = Path.home() / '.hicagent/references'
+    configured = Path(config().get('_configured_references', default))
+    return list(dict.fromkeys((references(), configured, default)))
+
+
+def reference_folder(assembly):
+    """Select one folder for the whole assembly, even when some files are missing."""
+    folders = [root / str(assembly) for root in reference_roots()]
+    return next((folder for folder in folders if folder.is_dir()), folders[0])
+
+
+def reference_path(assembly, name):
+    return reference_folder(assembly) / name
 
 
 def images():

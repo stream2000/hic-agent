@@ -1,10 +1,10 @@
 ---
 title: "快速开始"
 status: current
-source: "docs/quickstart.md (git blob 8de0841062ae)"
+source: "docs/quickstart.md (git blob 1778281e317d)"
 ---
 
-> 中文镜像，以英文原文 `docs/quickstart.md` 为准（git blob 8de0841062ae，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。图在英文页上。
+> 中文镜像，以英文原文 `docs/quickstart.md` 为准（git blob 1778281e317d，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。图在英文页上。
 
 # 快速开始
 
@@ -20,7 +20,7 @@ hic doctor
 claude
 ```
 
-`hic doctor` 说明什么已经就绪、哪些 agent 装了 HiCAgent 技能（缺的话 `hic setup agents` 把它链接进去）；`codex` 和 `claude` 用法一样。
+`hic doctor` 说明什么已经就绪、哪些 agent 装了 HiCAgent 技能（缺的话 `hic setup agents` 把它链接进去）；`codex --sandbox danger-full-access` 和 `claude` 用法一样。
 
 /// details | 结果放在哪、长时间运行、模型看到什么
 
@@ -58,7 +58,7 @@ I registered both maps as demo_rad21, with conditions UT and IAA on mm10. [...]
 hic ui
 ```
 
-打开 `http://127.0.0.1:8765`（从笔记本上要先 `ssh -L 8765:127.0.0.1:8765 <host>`）。agent 记下的每个回答都会生成 session 的页面和图；后来的回答刷新即可看到。英文页上的截图标出三块：**1** agent 的回答；**2** 限制它的问题；**3** 它依赖的选择以及每个由谁定。回答是 agent 写的；它依据的东西来自运行记录，点结论旁的调用编号就打开那次调用的记录。
+打开 `http://127.0.0.1:8765`（从笔记本上要先 `ssh -L 8765:127.0.0.1:8765 <host>`）。进行中的 session 会实时更新，回答和图随到随显，结束后切到 **Overview**。英文页上的截图标出三块：**1** agent 的回答，内联调用链接（来自 `(call N)` 引用）指向下方的调用列表；**2** **To keep in mind**，库找出的每个独立问题各列一次；**3** **Choices**，各次调用依赖的分析选择以及每个由谁定。回答是 agent 写的；它下面的各节来自运行记录。
 
 ## 4. 追问
 
@@ -70,7 +70,7 @@ How does contact frequency fall with distance in the two? Show me the curves.
 
 ## 5. HiCAgent 指出了什么
 
-页面把问题汇在 **2** 下，agent 也把它们带进回答：
+Overview 把每个独立问题汇在 **To keep in mind**（**2**）下，agent 也把它们带进回答：
 
 - **每个条件一张图**：每个数都是这两张图之间的差别，还不是去掉黏连蛋白的效应。每个条件有两个或更多生物学重复时，同样的调用会在条件之间检验。
 - **边界在叫出它们的图上读**：在未处理的图上叫出、又在它上面读，偏向那张图。

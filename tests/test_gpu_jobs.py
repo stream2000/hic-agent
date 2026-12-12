@@ -1,5 +1,6 @@
 """A measure that asks for a CUDA device (cost gpu) runs with --nv and its device when HICRUN_GPU names one, keyed by
-the backend; loop_calls is a heavy step (hand-kept version)."""
+the backend; loop_calls is a heavy step (content version)."""
+import hashlib
 import json
 import os
 import time
@@ -32,7 +33,7 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'assets', lambda: assets)
     monkeypatch.setattr(config, 'images', lambda: images)
     monkeypatch.setattr(config, 'work', lambda: work)
-    monkeypatch.setattr(catalog, 'images', lambda: {'custardpy-3.6.1': {'local': 'fake.sif', 'sha256': 'abc', 'size': 10,
+    monkeypatch.setattr(catalog, 'images', lambda: {'custardpy-3.6.1': {'local': 'fake.sif', 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10,
                                                                          'python': '/usr/bin/python3'}})
     monkeypatch.setattr(catalog, 'get', lambda name: ('measure', MEASURES[name]))
     monkeypatch.setenv('HOME', str(tmp_path / 'home'))
@@ -66,7 +67,7 @@ def test_no_device_runs_on_the_cpu(lab):
     argv = lab.calls[0]
     assert '--nv' not in argv and not any('CUDA_VISIBLE_DEVICES' in a for a in argv)
     job = json.loads((result.folder / 'job.json').read_text())
-    assert 'backend' not in job and job['heavy_version'] == run.HEAVY['loop_calls.py']
+    assert 'backend' not in job and len(job['heavy_version']) == 64
 
 
 def test_device_binds_nv_and_its_index_and_keys_the_backend(lab, monkeypatch):
@@ -105,10 +106,12 @@ def test_device_only_for_jobs_that_call(lab, monkeypatch):
     assert run.gpu_device('loop_calls', PARAMS, {'map': 'x', **registered}) is None
 
 
-def test_helper_edit_keeps_the_calls_and_a_cpu_folder_is_not_reused_for_the_gpu(lab, monkeypatch):
+def test_helper_edit_invalidates_calls_and_a_cpu_folder_is_not_reused_for_the_gpu(lab, monkeypatch):
     first = call()
     (lab.assets / 'recipes' / '_loops.py').write_text('def stats():\n    return 2\n')
-    assert call().reused
+    edited = call()
+    assert not edited.reused and edited.folder != first.folder
+    (lab.assets / 'recipes' / '_loops.py').write_text('def stats():\n    return 1\n')
     moved = first.folder.with_name('s-0000000000000000')        # an earlier key of the same CPU job
     first.folder.rename(moved)
     assert call(label='t').folder == moved
@@ -133,3 +136,22 @@ def test_one_job_per_device_at_a_time(lab, monkeypatch):
     run.fcntl.flock(lock, run.fcntl.LOCK_UN)
     worker.join(10)
     assert done and not done[0].error
+
+
+def test_gpu_wait_leaves_the_worker_and_core_for_cpu(lab, monkeypatch):
+    import threading
+    from hicrun import schedule
+
+    monkeypatch.setenv('HICRUN_GPU', '0')
+    ready = threading.Event()
+
+    def job(measure, params, cores):
+        if measure == 'loop_calls':
+            assert ready.wait(5)
+        with schedule.reserve(cores):
+            ready.set()
+            return measure
+
+    monkeypatch.setattr(run, 'run_job', job)
+    jobs = [{'measure': 'loop_calls', 'params': {'caller': 'hiccups'}}, {'measure': 'plain', 'params': {}}]
+    assert run.run_many(jobs, total_cores=1) == ['loop_calls', 'plain']

@@ -28,6 +28,25 @@ def when(value):
         return None
 
 
+def image_size(path):
+    """(width, height) of a PNG, read from its header, or None."""
+    import struct
+    try:
+        with open(path, 'rb') as handle:
+            head = handle.read(24)
+    except (OSError, TypeError):
+        return None
+    if head[:8] != b'\x89PNG\r\n\x1a\n' or len(head) < 24:
+        return None
+    return struct.unpack('>II', head[16:24])
+
+
+def size_attrs(path):
+    """The width and height of an <img> (a PNG's own), so the page keeps its place before the picture loads."""
+    size = image_size(path)
+    return f' width="{size[0]}" height="{size[1]}"' if size and all(size) else ''
+
+
 def read_text(path):
     return path.read_text(encoding='utf-8', errors='replace') if path and path.is_file() else ''
 
@@ -103,53 +122,6 @@ def trajectory(session, answer):
                 if block.get('type') == 'text':
                     said = block.get('text') or ''
                     yield from add('agent', said, ('agent', said))
-
-
-def steps(session):
-    """The agent's steps for the Log, in stream order: {'kind': 'command' | 'agent', 'text', 'output', 'failed'}, a
-    command with what it printed (Claude Code's tool result, Codex's aggregated output) when the transcript has it."""
-    path = local(session['directory'], session.get('transcript') or 'transcript.jsonl')
-    out, by_id = [], {}
-
-    def text_of(content):
-        if isinstance(content, list):
-            return '\n'.join(str(c.get('text') or '') for c in content if isinstance(c, dict))
-        return str(content or '')
-
-    for line in read_text(path).splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        kind = event.get('type')
-        item = event.get('item') or {}
-        if kind in {'item.started', 'item.completed'} and item.get('type') == 'command_execution':
-            step = by_id.get(item.get('id'))
-            if step is None:
-                step = by_id.setdefault(item.get('id') or len(out), {'kind': 'command', 'text': item.get('command') or '',
-                                                                     'output': '', 'failed': False})
-                out.append(step)
-            if kind == 'item.completed':
-                step['output'] = item.get('aggregated_output') or ''
-                step['failed'] = item.get('exit_code') not in (0, None)
-        elif kind == 'item.completed' and item.get('type') == 'agent_message' and item.get('text'):
-            out.append({'kind': 'agent', 'text': item['text'], 'output': '', 'failed': False})
-        elif kind in {'assistant', 'user'}:
-            for block in (event.get('message') or {}).get('content') or []:
-                if not isinstance(block, dict):
-                    continue
-                if block.get('type') == 'tool_use' and block.get('name') == 'Bash':
-                    step = {'kind': 'command', 'text': (block.get('input') or {}).get('command') or '', 'output': '',
-                            'failed': False}
-                    by_id[block.get('id')] = step
-                    out.append(step)
-                elif block.get('type') == 'tool_result' and block.get('tool_use_id') in by_id:
-                    step = by_id[block['tool_use_id']]
-                    step['output'] = text_of(block.get('content'))
-                    step['failed'] = bool(block.get('is_error'))
-                elif block.get('type') == 'text' and block.get('text') and kind == 'assistant':
-                    out.append({'kind': 'agent', 'text': block['text'], 'output': '', 'failed': False})
-    return [step for step in out if step['text']]
 
 
 def local(root, value, *, moved=False):
@@ -313,6 +285,26 @@ class History:
             self.outside[-1].append(call)
             previous, previous_clock = moment, current_clock
         self.outside.reverse()
+
+    def latest(self, *, methods=False):
+        """Default report or methods target. Never fall through to someone else's session in a scoped run."""
+        from hicrun import runlog
+        current = runlog.session_id(self.work)
+        eligible = [s for s in self.sessions if s.get('status') == 'done' and
+                    (not current or s['id'] == current)]
+        if not methods:
+            return eligible[0]['id'] if eligible else None
+
+        def usable(call):
+            return call.get('record') and call.get('status') != 'failed'
+
+        # An agent may write methods from its own completed calls while answering.
+        if current:
+            return current if any(s['id'] == current for s in self.sessions) else None
+        choices = [(last_activity(s), s['id']) for s in eligible if any(map(usable, s['items']))]
+        choices += [(c['when'], str(c['number'])) for group in self.outside for c in group if usable(c)]
+        floor = datetime.min.replace(tzinfo=timezone.utc)
+        return max(choices, key=lambda item: item[0] or floor, default=(None, None))[1]
 
     def _session_calls(self, session):
         if session.get('call_attribution') == 'session_id':

@@ -20,12 +20,11 @@ HERE = Path(__file__).parent
 CSS = (HERE / 'console.css').read_text()
 SCRIPT = (HERE / 'console.js').read_text()
 SCRIPT_HASH = "'sha256-" + base64.b64encode(hashlib.sha256(SCRIPT.encode()).digest()).decode() + "'"
-POLICY = f"default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src {SCRIPT_HASH}"
+POLICY = f"default-src 'none'; img-src 'self' file:; connect-src 'self'; style-src 'unsafe-inline'; script-src {SCRIPT_HASH}"
 # Sessions is the home page (most people come to read results; their own agent is the main route), then what they
 # have and what they can ask; on the right the one solid button of the shell (hic serve only) and Settings
-NAV = (('sessions', 'index.html', 'Sessions'), ('datasets', 'datasets.html', 'Datasets'),
-       ('analyses', 'catalog.html', 'Analyses'))
-RIGHT = (('submit', 'submit', 'New question'), ('settings', 'settings.html', 'Settings'))
+NAV = (('sessions', '/', 'Sessions'), ('datasets', '/datasets', 'Datasets'), ('analyses', '/analyses', 'Analyses'))
+RIGHT = (('submit', '/submit', 'New question'), ('settings', '/settings', 'Settings'))
 LONG_TITLE = 240       # characters of a title shown; a longer question is cut (the page shows it whole elsewhere)
 
 
@@ -102,19 +101,22 @@ def _tabs(head):
 
 def _carded(body):
     """Contents in cards: a body that does not start with one is put in one."""
-    return body if body.lstrip().startswith(('<section class="card', '<div class="card')) or not body.strip() \
+    return body if body.lstrip().startswith(('<section class="card', '<div class="card', '<section class="live"',
+                                                          '<section class="thread-page"')) \
+        or not body.strip() \
         else f'<div class="card">{body}</div>'
 
 
 def render(head, body, *, items=('sessions', 'datasets'), host='', bare=False, refresh=0):
     """The page: `items` are the top bar's entries this site has (of NAV and RIGHT; a static copy has no New question
     or Settings), `host` is named on its right (the live pages), `bare` leaves its links out (the report), `refresh`
-    reloads the page after so many seconds."""
+    marks a page that changes while a session goes: the script pulls it again in the background and changes only
+    what changed (console.js); with the script off it reloads after so many seconds."""
     links = '' if bare else ''.join(_link(label, href, key == head.nav) for key, href, label in NAV if key in items)
     right = '' if bare else ''.join(_link(label, href, key == head.nav, 'btn primary' if key == 'submit' else '')
                                     for key, href, label in RIGHT if key in items)
     about = '' if bare else escape(' · '.join(filter(None, [host, version()])))
-    top = (f'<header class="top"><a class="brand" href="{"#" if bare else "index.html"}">HiCAgent</a>'
+    top = (f'<header class="top"><a class="brand" href="{"#" if bare else "/"}">HiCAgent</a>'
            f'<nav aria-label="Main">{links}</nav><span class="sp"></span>'
            + (f'<span class="host">{about}</span>' if about else '') + (f'<nav aria-label="Settings">{right}</nav>'
                                                                        if right else '') + '</header>')
@@ -122,10 +124,11 @@ def render(head, body, *, items=('sessions', 'datasets'), host='', bare=False, r
     if head.aside:
         contents = (f'<div class="layout"><nav class="aside" aria-label="This page">{head.aside}</nav>'
                     f'<div class="col">{contents}</div></div>')
+    refresh_tag = f'<noscript><meta http-equiv="refresh" content="{refresh}"></noscript>' if refresh else ''
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<meta http-equiv="Content-Security-Policy" content="{POLICY}; base-uri \'none\'">'
-            + (f'<meta http-equiv="refresh" content="{refresh}">' if refresh else '')
+            + refresh_tag
             + f'<title>{escape(head.title)} · HiCAgent</title><style>{CSS}</style></head>'
-            f'<body class="{"bare" if bare else "app"}">{top}<main>{head_html(head)}{contents}</main>'
+            f'<body class="{"bare" if bare else "app"}"' + (f' data-refresh="{refresh}"' if refresh else '') + f'>{top}<main>{head_html(head)}{contents}</main>'
             f'<script>{SCRIPT}</script></body></html>')

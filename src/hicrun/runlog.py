@@ -27,7 +27,7 @@ result file (planned()).
 
 The run's problems: <work>/PROBLEMS.md, every problem the calls of the run raised, once, in three sections (to handle;
 facts of the maps; the library's decisions the calls used), each naming the calls that
-raised it and the result file that holds it in full (result.problems_page), then the open forks of the run's calls
+raised it and the result file that holds it in full (problem_page.problems_page), then the open forks of the run's calls
 (page.forks_section): each fork once per call name, with every call's readings and their conclusions. It is rendered again from
 <work>/.problems.json, the structure of each call's problems and decisions, when each of the agent's own calls ends,
 under the run log's lock, so calls ended side by side are all in it. `hic problems` prints it."""
@@ -41,14 +41,15 @@ import sys
 import time
 from pathlib import Path
 
-from hicrun import config, ledger, result
+from hicrun import config, ledger, problem_page, problems as gates
+from hicrun.choices import is_decision
 
 _ACTIVE = contextvars.ContextVar('hicrun_runlog_active', default=False)
 _FRAME = contextvars.ContextVar('hicrun_runlog_frame', default=None)   # the call this code runs in (starting())
 # a compared value's name may hold spaces ('O/E site-to-flank mean'): the name runs to the label or the ': ' before the
 # status. A line the full pattern missed still counts for the numbering (NUMBER): before, the next call took the last
 # matched number + 1 again and again ('41.' on 10 lines)
-LINE = re.compile(r'^(\d+)\. (\d\d:\d\d:\d\d) (\S+) (.+?)(?: \(label ([^)]*)\))?: (.*?)(?: — (.*))?$')
+LINE = re.compile(r'^(\d+)\. (\d\d:\d\d:\d\d) (\S+) (.+?)(?: \(label ([^)]*)\))?(?: \(reused\))?: (.*?)(?: — (.*))?$')
 NUMBER = re.compile(r'^(\d+)\. \d\d:\d\d:\d\d ')
 STATUS = re.compile(r'^(ok|failed|\d+ problems?(?:, \d+ open forks?)?(?:, \d+ settled)?)(?: \((.*)\))?$')
 HEADER = ('# Run log\n\nOne line per call (measure, compare, query), appended when the call ends (time UTC): number, '
@@ -173,10 +174,10 @@ def alive(pid, start=None):
     return start is None or now is None or now == start
 
 
-def session_id():
+def session_id(work=None):
     """The session a call started now belongs to: the one of its process (HICRUN_SESSION_ID: hic ask, hic serve),
     else the open question of a chat (hic session), else None."""
-    return os.environ.get(SESSION_ENV) or chat_session()
+    return os.environ.get(SESSION_ENV) or chat_session(work)
 
 
 def identify(entry):
@@ -250,6 +251,11 @@ def once(key):
     return True
 
 
+def top_level():
+    """True for the caller's own request, outside the steps of a query or a measure."""
+    return bool((_FRAME.get() or {}).get('top'))
+
+
 def running():
     """The record (Running) of the agent's call this code runs in, or None."""
     return (_FRAME.get() or {}).get('running')
@@ -311,7 +317,8 @@ def entries(work=None):
     return out
 
 
-def write(kind, name, status, where, work=None, label=None, problems=None, choices=None, forks=None, readings=None):
+def write(kind, name, status, where, work=None, label=None, problems=None, choices=None, forks=None, readings=None,
+          strata=None, sources=()):
     """Append one line (`where`: the call's RESULT.md, or the error of a call that raised; `problems`: the call's
     problems, named after the status; `choices`: the call's choices, whose decisions go to PROBLEMS.md); returns its
     number. `forks` and `readings`: a query's records (hicrun.page), whose open forks are named after the problems,
@@ -320,7 +327,7 @@ def write(kind, name, status, where, work=None, label=None, problems=None, choic
     again."""
     from hicrun import page
     raised = list(problems or [])
-    named = [x for x in (result.runlog_problems(problems) if problems else '', page.runlog_forks(forks or [])) if x]
+    named = [x for x in (problem_page.runlog_problems(problems) if problems else '', page.runlog_forks(forks or [])) if x]
     if named:
         status = f'{status} ({"; ".join(named)})'
     p = path(work)
@@ -329,12 +336,16 @@ def write(kind, name, status, where, work=None, label=None, problems=None, choic
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             handle.seek(0)
-            numbers = [int(m.group(1)) for m in map(NUMBER.match, handle.read().splitlines()) if m]
+            lines = handle.read().splitlines()
+            numbers = [int(m.group(1)) for m in map(NUMBER.match, lines) if m]
+            reused = (str(where).endswith('/RESULT.md') and not status.startswith('failed')
+                      and any(m and m.group(7) == str(where) and not m.group(6).startswith('failed')
+                              for m in map(LINE.match, lines)))
             number = max(numbers, default=0) + 1
             if handle.tell() == 0:
                 handle.write(_header())
             handle.write(f'{number}. {time.strftime("%H:%M:%S", time.gmtime())} {kind} {name}'
-                         + (f' (label {label})' if label else '') + f': {status} — {where}\n'
+                         + (f' (label {label})' if label else '') + (' (reused)' if reused else '') + f': {status} — {where}\n'
                          + ''.join(f'   {c["text"]}\n' for c in choices or [] if c.get('how') == 'lab'))
             handle.flush()
             record = running()
@@ -344,8 +355,10 @@ def write(kind, name, status, where, work=None, label=None, problems=None, choic
                                **({'session_id': record.record['session_id'], 'ledger_id': record.ledger_id}
                                   if record else {}),
                                'result': str(where), 'problems': [_stored(x) for x in raised],
+                               **({'strata': strata} if strata else {}),
+                               **({'sources': sources} if sources else {}),
                                'forks': page.stored_forks(forks or [], readings or []),
-                               'decisions': [_decision(c, name) for c in choices or [] if result.is_decision(c)]})
+                               'decisions': [_decision(c, name) for c in choices or [] if is_decision(c)]})
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
     return number
@@ -361,9 +374,9 @@ def problems_path(work=None):
 
 def _stored(p):
     """A problem as .problems.json keeps it: its fields, and whether the call only pointed to it (carried from an input
-    whose result holds it in full, result.pointer)."""
+    whose result holds it in full, gates.pointer)."""
     keep = ('kind', 'object', 'measure', 'n', 'of', 'unit', 'items', 'text', 'means', 'action', 'from', 'via')
-    return {**{k: p.get(k) for k in keep if k in p}, 'carried': result.pointer(p)}
+    return {**{k: p.get(k) for k in keep if k in p}, 'carried': gates.pointer(p)}
 
 
 def _decision(c, name):
@@ -390,7 +403,7 @@ def _record(work, call):
     lock)."""
     calls = calls_of(work) + [call]
     _replace(work / PROBLEMS_STORE, json.dumps({'calls': calls}, default=str, indent=1) + '\n')
-    _replace(work / PROBLEMS_PAGE, result.problems_page(calls))
+    _replace(work / PROBLEMS_PAGE, problem_page.problems_page(calls))
 
 
 def problems_text(work=None, session=None):
@@ -401,7 +414,7 @@ def problems_text(work=None, session=None):
         mine = [c for c in calls_of(work) if c.get('session_id') == session]
         if not mine:
             return f'No call of session {session} has ended yet.\n'
-        return result.problems_page(mine).replace('# Problems of this run', f'# Problems of session {session}', 1)
+        return problem_page.problems_page(mine).replace('# Problems of this run', f'# Problems of session {session}', 1)
     return p.read_text() if p.exists() else f'No call has ended in {p.parent} yet: {p.name} is written when one does.\n'
 
 
@@ -463,3 +476,28 @@ def planned(kind, name, stop, call, label=None, work=None, out=None):
         f'4. End. Your final message: that the plan is in {work / PLAN_FILE}, and one line per part of the question.',
     ]), out)
     return number
+
+
+# problems whose text does not change from call to call in a run (no biological unit registered for these
+# libraries): written in full by the first call that raises one, then carried from that call's result file
+ONCE_A_RUN = {('design', 'units')}
+
+
+def once_a_run(problems, here):
+    """`problems` with each ONCE_A_RUN problem that an earlier call of this run (not one whose result is `here`, the
+    file this call writes) wrote in full, word for word, carried from that call (gates.carried: one line pointing to its
+    result file, as a problem of an input)."""
+    if not any((p['kind'], p['object']) in ONCE_A_RUN for p in problems):
+        return problems
+    said = lambda p: (p['kind'], p['object'], p.get('measure') or '', p.get('text'), p.get('means'), p.get('action'))
+    earlier = {}
+    for c in calls_of():
+        if c['result'] != str(here):
+            for q in c.get('problems') or []:
+                if not q.get('carried'):
+                    earlier.setdefault(said(q), c)
+    out = []
+    for p in problems:
+        c = earlier.get(said(p)) if (p['kind'], p['object']) in ONCE_A_RUN and not p.get('from') else None
+        out += gates.carried([p], 'an earlier call', c['result'], c['call']) if c else [p]
+    return out

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from hicrun import catalog, config
 from hicrun.catalog import param_entry  # noqa: F401  (describe prints it; tests and checks import it here)
-from hicrun.result import reading_base, neutral_of, reading_name
+from hicrun.definitions import input_form, neutral_of, reading_base, reading_name
 
 
 def _para(text, indent=''):
@@ -312,7 +312,7 @@ def describe(*names, detail=False):
     (catalog.brief_text: what each answers and what not, a query's steps; a method note's report). detail=True, for
     running one: the definition page of each name, read before writing its call, without what the first part gives
     (a query's steps are given in full here, by measure name there). Pages are printed whole, in the order named,
-    while they fit PAGES_BUDGET; each page after that is named with its size and the command that prints it, so no
+    while they fit PAGES_BUDGET; remaining names are grouped in one follow-up command, so no
     page reaches the reader cut in the middle."""
     if not detail:
         return catalog.brief_text(names)
@@ -323,16 +323,30 @@ def describe(*names, detail=False):
         page = _describe(name, seen)
         if held or (out and used + len(page) > PAGES_BUDGET):
             seen.texts = before       # not printed here: printed whole on its own, nothing named above
-            held.append((name, _describe(name)))
+            held.append(name)
         else:
             out.append(page)
             used += len(page)
     if held:
-        out.append('Not printed here, so that no page reaches you cut (a long shell output is cut in the middle); '
-                   'each prints whole on its own:\n'
-                   + '\n'.join(f'  hic describe {name} --detail   ({page.count(chr(10)) + 1} lines, about '
-                                f'{max(1, round(len(page) / 4000))},000 tokens)' for name, page in held))
+        pages = 'page' if len(held) == 1 else 'pages'
+        out.append(f'For the remaining {len(held)} {pages}, run this one command in the next shell call so the reply fits:\n'
+                   + '  hic describe --detail ' + ' '.join(held))
     return '\n\n'.join(out)
+
+
+def _companion_cost(record):
+    """Extra jobs on a direct call, in the same measured units as each definition's cost."""
+    def job(measure):
+        minutes = (measure.get('cost') or {}).get('minutes_per_sample_100kb')
+        unit = 'group job' if measure.get('per') == 'group' else 'sample'
+        timing = f'{minutes} min per {unit}' if minutes is not None else 'time unmeasured'
+        return f'{measure["name"]} ({timing})'
+
+    for source, rule in (record.get('beside_input') or {}).get('sources', {}).items():
+        companion = catalog.measures()[rule['measure']]
+        when = 'in a time series' if rule.get('series') else 'across conditions'
+        yield _para(f'Additional cost for {rule["column"]} with {source} {when} (direct calls, 100 kb): '
+                    f'{job(companion)} plus a second {job(record)}.')
 
 
 def _describe(name, seen=None):
@@ -399,7 +413,6 @@ def _describe(name, seen=None):
                         'and, when it reads maps, depth_draws= (equal-depth draws)', 'units= and depth_draws=', '  '),
                   f'  per {r.get("per", "sample")}; recipe {r["recipe"]} in image {r.get("image")}']
         if r.get('inputs'):
-            from hicrun.api import input_form
             forms = {}
             for k in r['inputs']:
                 forms.setdefault(input_form(r, k), []).append(k)
@@ -414,7 +427,8 @@ def _describe(name, seen=None):
         depth = r.get('depth_sensitive')
         if depth:
             draws = int(depth.get('draws', 0) or 0)
-            lines += [_para(f'Depth: this measure follows depth. depth_draws default {draws}'
+            meaning = depth.get('reading', 'this measure follows depth')
+            lines += [_para(f'Depth: {meaning}. depth_draws default {draws}'
                             + (' (when the compared depths differ, every map is drawn to the lowest cis contacts and the '
                                'measure redone beside full depth)' if draws else '')
                             + f'; source: {depth.get("source", "")}'
@@ -430,7 +444,8 @@ def _describe(name, seen=None):
                                 for x in r['sources']], '']
     cost = r.get('cost')
     if cost:
-        lines += ['Cost: ' + ('; '.join(f'{k} {v}' for k, v in cost.items()) if isinstance(cost, dict) else str(cost)), '']
+        lines += ['Cost: ' + ('; '.join(f'{k} {v}' for k, v in cost.items()) if isinstance(cost, dict) else str(cost)),
+                  *_companion_cost(r), '']
     lines.append(f'Definition: {r["_path"]}' + (f'; code: {catalog.recipe_path(r)}' if kind == 'measure' else
                                                 f'; code: {catalog.query_code(r)}')
                  + f' (hic describe {name} --code prints it)')

@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api, cli, config, design, maps, page, result as rs, runlog
+from hicrun import api, measure_findings, measure_page, cli, config, design, maps, page, result as rs, runlog
 from hicrun.run import JobResult
 
 from test_given_sets import _two_maps
@@ -91,10 +91,92 @@ def test_a_resolution_finer_than_the_map_is_a_problem_naming_each_map_and_the_un
     record = _record('frac', ['A'], readings={'main': {'column': 'A', 'answers': 'a'}})
     _fake(tmp_path, monkeypatch, {'frac': record}, lambda m, l: {'A': 1.0})
     (p,) = [x for x in hicrun.measure('frac', ds, resolution=1000).problems if x['kind'] == 'resolution']
-    assert (p['n'], p['of']) == (2, 2)
+    assert (p['n'], p['of']) == (2, 2) and 'per-bin criterion for local features' in p['text']
+    assert 'aggregate readings' in p['means']
     assert not [x for x in hicrun.measure('frac', ds, resolution=5000).problems if x['kind'] == 'resolution']
     finer, _ = maps.depth_status({'a': {'map_resolution_bp': ''}, 'b': {'map_resolution_bp': 5000}}, 1000, ['a', 'b'])
     assert finer == ['a', 'b']        # an unknown resolution is listed
+
+
+def test_resolution_uses_the_depth_jobs_cutoffs_on_the_card_and_in_the_gate(tmp_path, monkeypatch):
+    ds = _registry(tmp_path, n=1)
+    seen = _fake(tmp_path, monkeypatch, {'frac': _record('frac', ['A'])}, lambda m, l: {'A': 1})
+    result = hicrun.measure('frac', ds, resolution=1000)
+    params = next(j['params'] for j in seen if j['measure'] == 'map_depth')
+    labels = list(result.depth)
+    for label, diff in zip(labels, (-0.001, 0)):
+        result.depth[label].update(map_resolution_bp='', finest_examined_bp=5000,
+                                   fraction_enough_at_finest_examined=params['min_fraction'] + diff)
+    problem = maps.resolution_problem(result.depth, labels, 1000, 'd')
+    assert problem['items'] == labels[:1] and problem['n'] == 1
+    for text in (result.depth_line, problem['text']):
+        assert f"{params['min_contacts']:,}" in text and f"{params['min_fraction'] * 100:g} %" in text
+
+
+def test_homolog_rows_are_the_same_on_depth_and_downstream_calls(tmp_path):
+    rows = {'a': 0, 'b': 13}
+    jobs = {}
+    for label, count in rows.items():
+        path = tmp_path / f'{label}.tsv'
+        path.write_text(f'homolog_contigs\thomolog_contacts\tlayer_bp\nX1,X2\t{count}\t5000\n')
+        jobs[label] = SimpleNamespace(error=None, tables={'depth': path})
+    jobs['failed'] = SimpleNamespace(error='no map')
+    result = SimpleNamespace(record={}, readings=[], depth={}, jobs=jobs, name='map_depth',
+                             dataset=SimpleNamespace(path=tmp_path / 'd.yaml'))
+    direct, _, _ = measure_page.records(result, [])
+    result.name = 'downstream'
+    result.depth = {k: maps.depth_rows(j) for k, j in jobs.items()}
+    downstream, _, _ = measure_page.records(result, [])
+    assert direct == downstream and len(direct) == 2
+    assert str(result.dataset.path) in direct[0]['value'] and str(result.dataset.path) not in direct[1]['value']
+
+
+def test_aggregate_measures_keep_depth_line_without_raising_the_per_bin_resolution_problem(tmp_path, monkeypatch):
+    ds = _registry(tmp_path, n=1)
+    agg = _record('agg', ['A'], readings={'main': {'column': 'A', 'answers': 'a'}}, resolution_scope='aggregate')
+    per_bin = _record('loc', ['A'], readings={'main': {'column': 'A', 'answers': 'a'}}, resolution_scope='per_bin')
+    down = {'name': 'down', '_path': 'down.yaml', 'per': 'group', 'recipe': 'r.py', 'image': 'i',
+            'inputs': {'tracks': 'per-sample tracks'},
+            'outputs': {'summary': {'file': 'summary.tsv', 'columns': {'A': 'a'}}},
+            'summary': {'table': 'summary', 'columns': ['A']}, 'parameters': {},
+            'readings': {'main': {'column': 'A', 'answers': 'a'}}}
+    _fake(tmp_path, monkeypatch, {'agg': agg, 'loc': per_bin, 'down': down}, lambda m, l: {'A': 1.0})
+    r_agg = hicrun.measure('agg', ds, resolution=1000)
+    assert not [x for x in r_agg.problems if x['kind'] == 'resolution']
+    assert 'per-bin map resolution' in r_agg.depth_line and 'aggregate reading' in r_agg.depth_line
+    r_down_agg = hicrun.measure('down', ds, tracks=r_agg)
+    assert not [x for x in r_down_agg.problems if x['kind'] == 'resolution']
+    assert 'aggregate reading' in r_down_agg.depth_line
+    r_loc = hicrun.measure('loc', ds, resolution=1000)
+    assert len([x for x in r_loc.problems if x['kind'] == 'resolution']) == 1
+    r_down_loc = hicrun.measure('down', ds, tracks=r_loc)
+    assert len([x for x in r_down_loc.problems if x['kind'] == 'resolution']) == 1
+    with pytest.raises(rs.AssetError, match='resolution_scope'):
+        rs.check_record({'name': 'bad', 'resolution_scope': 'other'})
+
+
+def test_aggregate_windows_are_counted_without_a_resolution_gate(tmp_path, monkeypatch):
+    ds = _registry(tmp_path, n=1)
+    record = _record('pile', ['A', 'windows'], readings={'main': {'column': 'A', 'answers': 'a'}},
+                     resolution_scope='aggregate', pools='windows')
+    _fake(tmp_path, monkeypatch, {'pile': record}, lambda m, l: {'A': 1, 'windows': 12 if l.startswith('wt') else 25})
+    result = hicrun.measure('pile', ds, resolution=1000)
+    assert '12 to 25 windows per row (windows)' in result.text
+    assert 'per-bin rule' not in result.text and 'Each value pools' not in result.text
+    assert not any(p['kind'] == 'resolution' for p in result.problems)
+    assert 'Depth:' not in result.text and 'aggregate reading' in (result.folder / 'CARD.md').read_text()
+
+
+def test_beside_input_requires_a_known_input_and_complete_companion_rules():
+    rule = {'measure': 'fixed', 'column': 'other', 'answers': 'fixed', 'given_answers': 'own'}
+    spec = {'input': 'track', 'inherit': [], 'params': ['resolution'], 'sources': {'own': rule}}
+    record = _record('strength', ['A'], readings={'main': {'column': 'A', 'answers': 'a'}}, beside_input=spec)
+    rs.check_record(record)
+    for change in ({'input': 'missing'}, {'params': ['typo']}, {'inherit': 'resolution'}, {'when': 'x'},
+                   {'sources': {}}, {'sources': {'own': {}}}, {'sources': {'own': dict(rule, series='yes')}},
+                   {'sources': {'own': dict(rule, column='A')}}):
+        with pytest.raises(rs.AssetError, match='beside_input'):
+            rs.check_record(dict(record, beside_input={**spec, **change}))
 
 
 def test_the_resolution_at_full_and_at_equal_depth_is_one_problem(tmp_path, monkeypatch):
@@ -165,6 +247,22 @@ def test_depth_on_a_measure_that_says_why_it_is_off_is_a_choice_not_a_problem(tm
     assert [p for p in again.problems if p['kind'] == 'depth']
 
 
+def test_pileup_depth_is_a_reading_at_any_ratio_and_only_without_a_draw(tmp_path, monkeypatch):
+    spec = {'draws': 0, 'source': 's', 'reading': 'noise shifts the crossing'}
+    ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 127, 'b': 10, 'c': 10, 'd': 11}, depth_sensitive=spec)
+    for sample, high, ratio in [('a', 127, '12.7'), ('d', 11, '1.1'), ('c', 10, '1')]:
+        full = api.measure('calls', ds, samples=[sample, 'b'])
+        assert not [p for p in full.problems if p['kind'] == 'depth'] and not full.equal_depth
+        assert f'10 (b) to {high} ({sample}) cis contacts ({ratio}×)' in full.text
+        assert 'noise shifts the crossing' in full.text and 'depth_draws=1 redoes it at equal depth' in full.text
+    spec['why_off'] = 'fixed positions'
+    full = api.measure('calls', ds, samples=['a', 'b'])
+    assert 'depth_draws=0 [fixed positions]' in full.text
+    assert 'depth range' in full.text and not [p for p in full.problems if p['kind'] == 'depth']
+    drawn = api.measure('calls', ds, samples=['a', 'b'], depth_draws=1)
+    assert drawn.equal_depth and 'depth range' not in drawn.text and 'depth range' not in drawn.equal_depth[0].text
+
+
 def test_depth_past_the_ratio_a_measure_checks_from_is_a_choice_the_data_decide(tmp_path, monkeypatch):
     ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 380, 'b': 100})
     record = api.catalog.get('calls')[1]
@@ -227,7 +325,7 @@ def test_method_flags_of_many_samples_are_one_problem_counting_samples(tmp_path)
     record = {'name': 'm', 'summary': {'columns': ['p']}}
     jobs = {s: Job(s, z) for s, z in (('a', '-1.72'), ('b', '-1.10'), ('c', '+1.40'))}
     result = api.MeasureResult('m', record, {}, {}, jobs, tmp_path)
-    api._findings(result, [], [], [], {}, {}, [], None, [], {}, 0, 'registry')
+    measure_findings.collect(result, [], [], [], {}, {}, [], None, [], {}, 0, 'registry')
     flag = [p for p in result.problems if p['kind'] == 'validity']
     assert len(flag) == 1 and (flag[0]['n'], flag[0]['of'], flag[0]['unit']) == (3, 3, 'samples')
 

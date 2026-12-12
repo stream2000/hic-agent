@@ -40,17 +40,13 @@ def _value(v):
 def run_rows(key=None, work=None):
     """(title, question, [top ledger rows], every ledger row of the run) for a session id, a run log number or the
     last session or call."""
-    from hicrun import calls as calls_mod
     from hicrun.ui.history import History
     h = History(Path(work or config.work()))
     sessions = {s['id']: s for s in h.sessions}
     if key is None:
-        found = calls_mod.items(work)
-        if not found:
-            raise ValueError('no session or call in this work folder yet')
-        last = found[-1][1]
-        m = re.search(r'  (session (\S+)|call (\d+):)', last)
-        key = m.group(2) or m.group(3)
+        key = h.latest(methods=True)
+        if not key:
+            raise ValueError('no completed session or call with a ledger entry in this work folder yet')
     if key in sessions:
         s = sessions[key]
         # a failed or stopped call made no result the answer reads: its jobs are not part of the methods

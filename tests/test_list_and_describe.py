@@ -97,9 +97,30 @@ def test_detail_pages_past_the_budget_are_named_not_cut(assets, monkeypatch):
     three = describe('retention', 'association', 'boundary_query', detail=True)
     assert three.startswith(one)                                           # the first page whole, as alone
     assert '[measure association]' not in three and '[query boundary_query]' not in three
-    assert 'hic describe association --detail' in three and 'hic describe boundary_query --detail' in three
+    assert 'remaining 2 pages' in three
+    assert three.endswith('hic describe --detail association boundary_query')
+    assert 'remaining 1 page,' in describe('retention', 'association', detail=True)
     monkeypatch.setattr(describe_mod, 'PAGES_BUDGET', 10)                  # one page is printed whole however long
     assert describe('boundary_query', detail=True) == describe_mod._describe('boundary_query')
+
+
+@pytest.mark.parametrize('field, invalid', [('sources', 'missing_source'), ('measure', 'missing_companion'),
+                                             ('when', 'bad_condition'), ('inherit', 'bad_parameter')])
+def test_companion_links_are_checked_after_all_measures_load(assets, field, invalid):
+    source = invalid if field == 'sources' else 'retention'
+    rule = {'measure': invalid if field == 'measure' else 'association', 'column': 'other',
+            'answers': 'other', 'given_answers': 'given',
+            'when': [{'tolerance': 1}, {invalid if field == 'when' else 'tolerance': 2}]}
+    record = {'name': 'a_first', 'per': 'sample', 'inputs': {'track': 'a track'},
+              'summary': {'table': 'summary', 'columns': ['n']},
+              'readings': {'main': {'column': 'n', 'answers': 'a count'}},
+              'beside_input': {'input': 'track', 'params': [], 'sources': {source: rule},
+                               'inherit': [invalid if field == 'inherit' else 'tolerance']}}
+    (assets / 'measures/a_first.yaml').write_text(yaml.safe_dump(record))
+    with pytest.raises(catalog.AssetError) as error:
+        catalog.measures()
+    message = str(error.value)
+    assert 'a_first.yaml' in message and 'beside_input.' in message and field in message and invalid in message
 
 
 def test_the_cli_lists_and_describes_in_two_parts(assets, capsys):

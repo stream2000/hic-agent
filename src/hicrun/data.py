@@ -240,7 +240,7 @@ class Dataset:
         bad = [f'{k}={v!r}' for k, vs in given.items() for v in ([] if vs is None else [vs] if isinstance(vs, str) else vs)
                if v not in self.conditions]
         if bad:
-            from hicrun.result import MeasureError
+            from hicrun.definitions import MeasureError
             raise MeasureError(f'{who}: {", ".join(bad)} ' + ('is not a condition' if len(bad) == 1 else
                                                                 'are not conditions') + f' of {self.name}; conditions '
                                '(their samples): ' + '; '.join(
@@ -284,12 +284,23 @@ class Dataset:
         computes GC from the sequence). With registered_only, consider only the registration."""
         candidates = [self.record.get('genome_fasta'), self.record.get('fasta')]
         if self.assembly and not registered_only:
-            candidates.append(config.references() / str(self.assembly) / 'genome.fa')
+            candidates.append(config.reference_path(self.assembly, 'genome.fa'))
         for c in candidates:
             if c and str(c).endswith(('.fa', '.fasta', '.fna', '.fa.gz', '.fasta.gz')) and Path(c).is_file() \
                     and Path(f'{c}.fai').is_file():
                 return Path(c).resolve()
         return None
+
+    def missing_map(self):
+        """First missing local map, including registrations with one file per resolution."""
+        for sample in self.samples():
+            if not {'mcool', 'cool', 'hic'}.intersection(sample.record.get('files') or {}):
+                continue
+            for item in sample.map_files():
+                path = str(item['path']).split('::', 1)[0]
+                if '://' not in path and not Path(path).expanduser().is_file():
+                    return path
+        return ''
 
     def nuclear_chromosomes(self):
         """The assembly's nuclear chromosomes, or None: the registration's `nuclear_chromosomes:` list, else the same
@@ -297,7 +308,7 @@ class Dataset:
         each job of a measure (job field nuclear_chromosomes): a chromosome scope that selects nothing on a map whose
         chromosomes are not numbered (Neurospora LGI..LGVII) falls back to it, with a note."""
         listed = self.record.get('nuclear_chromosomes')
-        ref = config.references() / str(self.assembly) / 'reference.yaml'
+        ref = config.reference_path(self.assembly, 'reference.yaml')
         if not listed and self.assembly and ref.is_file():
             try:
                 doc = yaml.safe_load(ref.read_text()) or {}
@@ -330,9 +341,9 @@ class Dataset:
             return found
         if kind not in ('gc', 'arms'):
             raise ValueError(f'unknown reference kind {kind!r} (gc, arms, fasta)')
-        root = config.references() / str(self.assembly)
-        path = root / (f'gc.{int(resolution)}.parquet' if kind == 'gc' else 'arms.tsv')
-        if not path.exists():
+        path = config.reference_path(self.assembly, f'gc.{int(resolution)}.parquet' if kind == 'gc' else 'arms.tsv')
+        if not path.is_file():
+            root = path.parent
             have = sorted(p.name for p in root.glob('*')) if root.exists() else []
             raise FileNotFoundError(f'no {kind} reference for assembly {self.assembly} at {resolution} bp: {path} '
                                     f'(the references root has {have or "nothing for this assembly"})' + self._unknown())

@@ -107,7 +107,7 @@ def test_numbers_stay_unique_when_a_compared_value_has_spaces_and_calls_end_side
 
 def test_a_call_says_once_when_it_starts_jobs_and_never_inside_a_query_or_when_all_are_reused(tmp_path, monkeypatch, capsys):
     ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 50})
-    monkeypatch.setattr(api.run, 'would_run', lambda jobs: list(jobs))       # nothing computed before
+    monkeypatch.setattr(api.run, 'would_run', lambda jobs, cores_per_job: list(jobs))       # nothing computed before
     api.measure('calls', ds, samples=['a', 'b'])               # with its equal-depth branch: that one says nothing
     err = [x for x in capsys.readouterr().err.splitlines() if x.startswith('hic:')]
     assert len(err) == 1 and '2 of 2 job(s) to run' in err[0]
@@ -115,14 +115,14 @@ def test_a_call_says_once_when_it_starts_jobs_and_never_inside_a_query_or_when_a
     with ledger.inside_query('some_query', 'q1'):              # inside a query's code but no query call: nothing
         api.measure('calls', ds, samples=['a', 'b'])
     assert 'hic:' not in capsys.readouterr().err
-    monkeypatch.setattr(api.run, 'would_run', lambda jobs: [])                 # every job reused: nothing to wait for
+    monkeypatch.setattr(api.run, 'would_run', lambda jobs, cores_per_job: [])                 # every job reused: nothing to wait for
     api.measure('calls', ds, samples=['a', 'b'])
     assert 'hic:' not in capsys.readouterr().err
 
 
 def test_a_query_says_it_started_and_each_step_that_runs_jobs(tmp_path, monkeypatch, capsys):
     ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
-    monkeypatch.setattr(api.run, 'would_run', lambda jobs: list(jobs))
+    monkeypatch.setattr(api.run, 'would_run', lambda jobs, cores_per_job: list(jobs))
     code = tmp_path / 'q.py'
     code.write_text('def run(hic, ds, params, folder):\n'
                     "    m = hic.measure('calls', ds, samples=['a', 'b'], depth_draws=0)\n"
@@ -138,7 +138,7 @@ def test_a_query_says_it_started_and_each_step_that_runs_jobs(tmp_path, monkeypa
 
 
 def test_the_start_estimate_rests_on_jobs_measured_here_and_is_given_only_within_2x(monkeypatch):
-    monkeypatch.setattr(api.run, 'would_run', lambda jobs: list(jobs)[:3])
+    monkeypatch.setattr(api.run, 'would_run', lambda jobs, cores_per_job: list(jobs)[:3])
     monkeypatch.setattr(api.config, 'cores', lambda: 8)
     monkeypatch.setattr(api.ledger, 'read', lambda kind=None: [])
     jobs = [{}] * 4
@@ -154,5 +154,15 @@ def test_the_start_estimate_rests_on_jobs_measured_here_and_is_given_only_within
     monkeypatch.setattr(api.catalog, 'get', lambda n: ('measure', {'cost': {'minutes_per_sample_100kb': 0.6,
                                                                            'minutes_range_100kb': [0.2, 1.2]}}))
     assert 'ending about' not in api._start_text('m', record, {'resolution': 100000}, jobs, 4, draws=1, n_maps=6)
-    monkeypatch.setattr(api.run, 'would_run', lambda jobs: [])                    # a call run again: nothing to say
+    monkeypatch.setattr(api.run, 'would_run', lambda jobs, cores_per_job: [])                    # a call run again: nothing to say
     assert api._start_text('m', record, {'resolution': 100000}, jobs, 4, 1, 6) is None
+
+
+def test_reuse_is_visible_without_changing_the_call_or_problem_fields(tmp_path):
+    path = tmp_path / 'm' / 'RESULT.md'
+    for _ in range(2):
+        runlog.write('measure', 'm', '1 problem (design: pairs)', path, work=tmp_path, label='WT')
+    assert runlog.path(tmp_path).read_text().count('(reused)') == 1
+    one, two = runlog.entries(tmp_path)
+    assert [one['number'], two['number']] == [1, 2]
+    assert all(one[k] == two[k] for k in ('kind', 'name', 'label', 'status', 'problems', 'result'))

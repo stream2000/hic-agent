@@ -58,7 +58,7 @@ $ hic serve --print-mcp-config
 From your laptop: one tunnel serves both the pages, in your browser, and /mcp, for your agent.
   1. Open it and keep it open while you work (the name you ssh to, if it is another):
        ssh -N -L 8765:127.0.0.1:8765 ana@labserver
-     The pages are then at http://127.0.0.1:8765/ (New question, and every session page your agent links to).
+     The pages are then at http://127.0.0.1:8765/ (Submit, and every result page your agent links to).
   2. Register the endpoint in your agent, once:
        Claude Code:  claude mcp add --transport http --scope user hicagent http://127.0.0.1:8765/mcp
        Codex:        codex mcp add hicagent --url http://127.0.0.1:8765/mcp
@@ -96,12 +96,13 @@ cites), for your agent to work on the tables with its own code; `hic export` mak
 /// details | Which agent and model answer a handed-over question (profiles)
 
 When the agent hands a question over, the server's agent and model are those of a profile, listed in `profiles.yaml`
-beside the config file (with none, each logged-in agent is a profile of its default model):
+beside the config file (with none, each logged-in Claude Code or Codex is a profile of its default model; `agy` is
+experimental and only active when listed here):
 
 ```yaml
 profiles:
   - name: Claude Code · Opus
-    harness: claude          # or codex
+    harness: claude          # claude, codex, or agy
     model: claude-opus-5-5
   - name: Codex · Sol
     harness: codex
@@ -118,10 +119,13 @@ Your own agent keeps its own model setting.
 
 ## The pages
 
-A bar across the top leads to Sessions (every question asked here, the running ones first), Datasets and Analyses; on
-the right, New question opens the Submit page, then Settings. A session's page has its summary card, the list of its
-sections (Overview, Figures, Calls, Files, Log) and its calls on the left, what the answer rests on and the agent's
-log step by step: [The session page](results.md#the-session-page).
+The top bar links to **Sessions** (`/`), **Datasets** (`/datasets`), **Analyses** (`/analyses`), **New question**
+(`/submit`), and **Settings** (`/settings`). Each session lives at `/sessions/<id>` (with `/figures`, `/log`, `/files`,
+and `/sessions/<id>.zip`; a bare `/<id>` or unique suffix such as `/8757` redirects there), and each call at
+`/calls/<n>` (`/tables`, `/figures`, `/files`).
+
+Pages render on demand from the current records, and active pages update in place without full-page reloads. See
+[The session page](results.md#the-session-page) for the Live thread and finished Overview layout.
 
 ## Two ways to use it
 
@@ -138,31 +142,25 @@ handle, the choices left open (open forks) and the figures worth looking at. A l
 Use this for a whole analysis: the headless agent works on the server as your own agent there, with hic and with
 code of its own (a figure, a table), and its conversation is recorded.
 
-**The model.** The Submit page has a Model list beside Agent: the models the chosen profile's agent
-can use here, the profile's default first, and other… for any full model id (`hic_submit model=`; `hic_profiles` lists
-the same). hic keeps no list of model names: they are read from the agent and its configuration (a profile's own
-gateway, when it answers `/v1/models`; Codex's model catalog, `codex debug models`; Claude Code's aliases, as its
-`--help` names them). A name the agent rejects fails the job at once, with the agent's own message on the page and in
-`hic_job`. A profile whose agent cannot start here (not logged in, or it does not start) is shown as unavailable,
-with the reason and the fix, and `hic_submit` refuses it the same way; a job that could not start shows Needs action
-with the fix, and Run again after it. Under
-Advanced, How it runs chooses between **interactive** (the default: you come back to it, the agent may stop with a
-question for you and goes on from your reply, and it draws figures that help a reader) and **headless** (it runs to the
-end with no questions: where it is unsure it takes the reasonable default and writes it under "What it depends on";
-its page puts the conclusion, then the analysis process step by step, then what it depends on, figures folded). The
-library does the same either way; `hic_submit run=interactive|headless`, `hic ask --headless`. Cores gives the question a core budget (`hic_submit cores=`; empty is the server's default): its calls use
-it, and the agent is told to give its own scripts the same number. The agent and the model a job ran with are
-recorded and shown in its page's summary card and the line under it, and Run again starts from them. An agent working
-through the tools leaves the model out unless you ask for one.
+- **Model selection.** Beside **Agent**, the **Model** list offers the models available to the chosen profile (profile
+  default first, plus `other…` for any full model ID; `hic_submit model=`, `hic_profiles`). Agents calling MCP leave
+  `model` unset unless you ask for one. Unavailable profiles and rejected model names show the reason and fix (with
+  **Run again** once resolved), and the agent and model used are recorded in the session's summary card.
+- **Interactive vs headless mode.** Under **Advanced → How it runs** (`hic_submit run=interactive|headless`,
+  `hic ask --headless`), **interactive** (default) lets the agent pause to ask clarifying questions and draw
+  reader-oriented figures; **headless** runs to completion without asking, lists assumptions under "What it depends on",
+  and structures the page conclusion-first with figures folded. Library calculations are identical in both modes.
+- **Core budget.** Under **Advanced → Cores** (`hic_submit cores=`), set a core cap for the question's `hic` calls and
+  the agent's own scripts; leave blank for the server's default.
 
 **A follow-up.** When a job has ended, Follow-up on its page, or `hic_submit session=<id>` with the new question, asks
 the same agent to go on. It resumes that job's conversation, with the same data and profile, so it keeps what it read
 and ran. The answer joins the same session page, after the first, as in a chat session.
 
 **When the agent asks you.** In an interactive run the agent may stop at something only you can tell (whether the
-replicates are biological or technical, the assembly, which samples to use). The job then reads "asking": its page shows
-the question with a reply box, and `hic_job` gives the question. Your reply (the box, or `hic_submit session=<id>` with
-your words) resumes the same agent from there. A headless run never asks.
+replicates are biological or technical, the assembly, which samples to use). The job then reads "asking": the dock at
+the bottom of its Live page shows the question with a reply box, and `hic_job` gives the question. Your reply (the box,
+or `hic_submit session=<id>` with your words) resumes the same agent from there. A headless run never asks.
 
 ///
 
@@ -220,7 +218,7 @@ A follow-up is quick either way: a job that already ran in the same project fold
 | read a table or a text file | `hic_result` with `file=<name>`: one page at a time, the header with every page, `from_row` to go on |
 | get a figure | `hic_result` with `file=<a .png>` (a call's own figure: `file=figures/<figure>.png`, named on its page), or `hic_job` with `figure=N` for a finished job |
 | see the result page and its figures | the page link that `hic_job` and a finished `hic_run` give, opened in your browser through the tunnel |
-| download the session | the link `/export-<session>.zip` that `hic_job`, a finished `hic_run` and the session page (Download) give: the session folder as it is (README, answer, figures, tables, scripts, report, log) and the result pages of the calls the answer cites (`calls/`). The replay bundle (recorded inputs, replay recipe) is `hic export <session> <folder> --zip` |
+| download the session | the link `/sessions/<id>.zip` that `hic_job`, a finished `hic_run` and the session page (Download) give: the session folder as it is (README, answer, figures, tables, scripts, report, log) and the result pages of the calls the answer cites (`calls/`). The replay bundle (recorded inputs, replay recipe) is `hic export <session> <folder> --zip` |
 | work on the server | the folder each reply ends with ("Folder on the server"), the same folder as "On the server" in the session page's summary card |
 
 A contact map stays on the server.
@@ -244,7 +242,8 @@ Every call that `hic_run` or a headless agent makes is a call of a session in th
 |---|---|
 | `README.md` | what is where: the question, agent, model and when; the answer, each hic call with its folder in `./hic` and its result, each script with what it reads and writes, each figure and table; the two ways to run it again. hic writes it from the record when the session ends; no model wrote it |
 | `answer.md` | the answer |
-| `scripts/`, `figures/`, `tables/` | the headless agent's own code and what it made (its prompt gives it this layout; a file left at the top is moved into place at the end, and the README says so) |
+| `scripts/`, `figures/`, `tables/` | the agent's own scripts, figures, and tables, plus linked copies of each call's figures and tables (`call-<n>-...`); files left at the top are tidied into place when the session ends |
+| `calls/` | each call's result page as it finished (`call-<n>-RESULT.md`) |
 | `report/` | the session's report (`hic report`) |
 | `log/` | `prompt.md`, `transcript.jsonl`, `hic-ask.log`, `agent.stderr`; `runs/` for `hic_run`'s calls |
 | `session.json` | the record |
@@ -304,14 +303,9 @@ Set with `hic settings set <key> <value> --reason "..."` or on the Settings page
 | `serve_public_url` | the address put in the links the tools return (default: the address the agent's request came to) |
 | `serve_resume_on_wait` | on by default: the agent hands a long wait over to the server (below); off, it waits in `hic wait` |
 
-**`serve_resume_on_wait` (on by default).** The agent starts every call it needs that does not depend on another's result,
-then runs one `hic wait` for them all. When they still run after a minute, `hic wait` hands them to the server: that
-completes the agent's step, it ends its turn, and the server resumes its conversation as soon as one of the calls ends
-(calls that end within half a minute of each other come back together). The agent reads those results, starts what
-follows from them and hands the rest over again with one `hic wait`, so a short call's next step does not wait for a long
-one (a call that is the only one the agent started first gets a line asking for the others). Nothing
-runs the agent while it waits, so shell time limits and a restart of the server do not touch it. Meanwhile the page and
-`hic_job` say "Paused until call X ends" (or "the first of" several), and Cancel stops the calls. The answer and the report are those of a run
-that never paused.
+**`serve_resume_on_wait` (on by default).** When an agent runs `hic wait` on calls still running after a minute, it
+hands the wait to `hic serve` and ends its turn; the server resumes the conversation as calls finish. Because no agent
+process sits idle during long compute steps, shell timeouts and server restarts do not interrupt waiting runs, and the
+Live dock and `hic_job` show which calls are pending (Cancel stops them).
 
 **Next:** [Coming back and replaying](reproduce.md).

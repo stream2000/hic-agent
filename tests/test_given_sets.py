@@ -8,6 +8,7 @@ job per condition, drawn to the shallowest condition's cis contacts with equal_d
 parameters only (`inputs_when:`) is otherwise neither bound nor keyed; an input a measure makes itself (`made_by:`) is
 made by the other measure when not given and read as it is when given, without resolving a layer it does not read."""
 import itertools
+import json
 import types
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api, maps
+from hicrun import api, measure_inputs, maps, measure_page
 from hicrun import result as rs
 
 
@@ -74,7 +75,8 @@ def _two_maps(tmp_path, monkeypatch, cis, conditions=None, **more):
               'summary': {'table': 'summary', 'columns': ['n']},
               'outputs': {'loops': {'label_column': 'selected_on', 'united_by': 'one_set'}, 'summary': {}},
               'depth_sensitive': {'draws': 1, 'source': 's'}, **more}
-    depth_record = {'name': 'map_depth', 'recipe': 'map_depth.py', 'parameters': {}}
+    from test_result_file import _map_depth_record
+    depth_record = _map_depth_record()
     seen, count = [], itertools.count()
 
     def fake_run_many(jobs, cores_per_job=1):
@@ -104,8 +106,33 @@ def _two_maps(tmp_path, monkeypatch, cis, conditions=None, **more):
     monkeypatch.setattr(api, 'run_many', fake_run_many)
     monkeypatch.setattr(Sample, 'weight_notes', lambda self, *a, **k: [])
     monkeypatch.setattr(config, 'work', lambda: tmp_path / 'work')
-    monkeypatch.setattr(api, '_write_card', lambda result, rows: None)      # the card is not under test here
+    monkeypatch.setattr(measure_page, '_write_card', lambda result, rows: None)      # the card is not under test here
     return hicrun.dataset(str(reg)), seen
+
+
+def test_companion_table_binding_preserves_the_measures_depth_rule(tmp_path, monkeypatch):
+    ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 40}, per='group',
+                      inputs={'maps': 'registered maps', 'extra': 'optional: companion table'},
+                      companion_tables={'extra': {'from': 'values', 'table': 'extra'}},
+                      depth_sensitive={'draws': 0, 'why_off': 'the ratio uses fixed positions'})
+    out = api.measure('calls', ds)
+    assert any('the ratio uses fixed positions' in c['text'] for c in out.choices)
+    assert not any(p['kind'] == 'depth' for p in out.problems)
+
+
+def test_depth_targets_keep_the_series_reference_and_show_independent_pair_depths(tmp_path, monkeypatch):
+    import csv
+    ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 80, 'b2': 70, 'c': 10},
+                      conditions={'a': 'A', 'b': 'B', 'b2': 'B', 'c': 'C'})
+    result = api.measure('calls', ds)
+    assert len(result.equal_depth) == 1 and 'depth_targets.tsv' in result.text
+    with (result.folder / 'depth_targets.tsv').open() as handle:
+        rows = list(csv.DictReader(handle, delimiter='\t'))
+    assert len(rows) == 3 and {r['group_target_cis'] for r in rows} == {'10'}
+    ab, = [r for r in rows if r['condition_a'] == 'A' and r['condition_b'] == 'B']
+    assert ab['pair_target_cis'] == '70' and ab['samples'] == 'a,b,b2'
+    pair = api.measure('calls', ds, samples=ab['samples'].split(','))
+    assert '70 cis contacts' in ' '.join(pair.card_lines) and 'depth_targets.tsv' not in pair.text
 
 
 def test_equal_depth_branch_calls_the_cooler_at_both_depths(tmp_path, monkeypatch):
@@ -148,11 +175,11 @@ def test_a_per_sample_table_is_handed_on_with_the_sample_s_label(tmp_path, monke
     table = tmp_path / 'blank.tsv'
     table.write_text('chrom1\tstart1\n\nchr1\t100\n\n')
     record = {'outputs': {'loops': {'label_column': 'selected_on'}}}
-    copy = api._labelled(types.SimpleNamespace(record=record), 'loops', 'a', table)
+    copy = measure_inputs._labelled(types.SimpleNamespace(record=record), 'loops', 'a', table)
     assert Path(copy).read_text() == 'chrom1\tstart1\tselected_on\nchr1\t100\ta\n'
     table.write_text('chrom1\tstart1\nchr1\t100\nchr1\n')
     with pytest.raises(api.MeasureError, match=r'blank.tsv'):
-        api._labelled(types.SimpleNamespace(record=record), 'loops', 'a', table)
+        measure_inputs._labelled(types.SimpleNamespace(record=record), 'loops', 'a', table)
     # a group job reading every map: one sample's table as one file, several refused naming the set to make
     _reader(monkeypatch, {'name': 'read', 'recipe': 'read.py', 'per': 'group', 'inputs': {'maps': 'm', 'loops': 'l'},
                           'parameters': {'resolution': {'default': 5000, 'type': 'int', 'level': 'q', 'source': 's'}},
@@ -185,11 +212,13 @@ def test_a_fixed_set_is_not_redone_and_opens_no_equal_depth_branch(tmp_path, mon
     seen.clear()
     read = api.measure('read', ds, loops=calls)
     assert len(read.equal_depth) == 1 and any('drawn-' in j['inputs'].get('map', '') for j in seen)
+    assert 'Recomputed on each draw: loops' in ' '.join(read.card_lines)
     # the same calls declared a fixed set: used as they are, no branch, said in Choices
     calls.record = dict(calls.record, equal_depth_branch='as_given')
     assert api._redo_inputs(calls, {'targets': {}, 'seed': 0}) is calls
     seen.clear()
     read = api.measure('read', ds, loops=calls, label='fixed')
+    assert 'Recomputed on each draw' not in ' '.join(read.card_lines)
     assert not read.equal_depth and not any('drawn-' in j['inputs'].get('map', '') for j in seen)
     assert not any(p['kind'] == 'depth' and p['object'] == 'read' for p in read.problems)   # (the input's own is carried)
 
@@ -312,6 +341,64 @@ def test_an_input_made_by_another_measure_or_given(tmp_path, monkeypatch):
         api.measure('read', ds, calls={'x': calls})
 
 
+def test_series_read_beside_supplied_input(tmp_path, monkeypatch):
+    ds, seen = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100},
+                         inputs={'map': 'the map', 'annotation': 'optional: shared track'})
+    annotation = tmp_path / 'shared.tsv'
+    annotation.write_text('chrom\tstart\nchr1\t0\n')
+    tracks = api.measure('calls', ds, annotation=annotation)
+    record = {'name': 'read', 'recipe': 'read.py', 'per': 'sample', 'inputs': {'map': 'm', 'track': 't'},
+              'parameters': {'resolution': {'default': 5000, 'type': 'int', 'level': 'question', 'source': 's'}},
+              'outputs': {'summary': {}}, 'summary': {'table': 'summary', 'columns': ['n']},
+              'readings': {'main': {'column': 'n', 'answers': 'the given track'}},
+              'beside_input': {'input': 'track', 'inherit': [], 'params': ['resolution'], 'inputs': ['annotation'],
+                               'sources': {'calls': {'series': True, 'measure': 'calls', 'column': 'other_n',
+                                                     'given_answers': 'individual tracks', 'answers': 'shared track'}}}}
+    _reader(monkeypatch, record)
+    plain = api.measure('read', ds, track=tracks)
+    assert 'other_n' not in plain.values()[0]
+    ds.record['series'] = {'time': 'stage'}
+    for i, sample in enumerate(ds.samples()):
+        sample.record['stage'] = i
+    seen.clear()
+    compared = api.measure('read', ds, track=tracks)
+    assert compared.folder != plain.folder and 'individual tracks' in compared.text and 'shared track' in compared.text
+    assert '| sample (condition) | individual tracks | shared track |' in compared.text
+    assert 'other_n took' in ' '.join(compared.card_lines) and 'other_n took' not in compared.text
+    for row in compared.values():
+        assert f'| {row["sample"]} ({row["condition"]}) | {row["n"]} | {row["other_n"]} |' in compared.text
+    assert len([j for j in seen if j['measure'] == 'read']) == 4
+    assert all(float(r['other_n']) > float(r['n']) for r in compared.values())
+    run = api.run_many
+
+    def reused(*args, **kwargs):
+        jobs = run(*args, **kwargs)
+        for job in jobs:
+            job.reused = True
+        return jobs
+
+    with monkeypatch.context() as reuse:
+        reuse.setattr(api, 'run_many', reused)
+        again = api.measure('read', ds, track=tracks)
+        assert 'other_n' in again.values()[0] and 'other_n took' not in ' '.join(again.card_lines)
+    # Compositions control their own inputs. They must not trigger another series or overwrite the direct result.
+    with api.runlog.call():
+        nested = api.measure('read', ds, track=tracks)
+    assert nested.folder == plain.folder and 'other_n' not in nested.values()[0]
+    assert 'other_n' in compared.values()[0] and 'also' not in record['readings']
+    # Reopening a folder must recover the same shared annotation from its jobs. A missing annotation must
+    # neither silently change the analysis nor prevent reading the supplied track.
+    for job in tracks.jobs.values():
+        (job.folder / 'job.json').write_text(json.dumps({'inputs': {'annotation': str(annotation)}}))
+    seen.clear()
+    reopened = api.measure('read', ds, track=tracks.folder)
+    assert 'other_n' in reopened.values()[0]
+    assert [j['inputs']['annotation'] for j in seen if j['measure'] == 'calls'] == [str(annotation)] * 2
+    annotation.rename(tmp_path / 'moved.tsv')
+    partial = api.measure('read', ds, track=tracks.folder)
+    assert 'other_n' not in partial.values()[0] and 'additional reading unavailable' in partial.text
+
+
 def test_made_inputs_each_follows_the_draw_any_other_is_made_at_full_depth(monkeypatch):
     # another layer of the same map (each) is made on the parent's drawn maps; a set made for the call (no each) is
     # made once at full depth and read on the drawn maps, so a depth check reads one set
@@ -372,6 +459,148 @@ def test_made_by_each_names_one_list():
     rs.check_record({'_path': 'x.yaml', 'made_by': {'layers': {'measure': 'm', 'each': {'resolution': 'at'}}}})
     with pytest.raises(rs.AssetError, match=r'made_by.layers.each'):
         rs.check_record({'_path': 'x.yaml', 'made_by': {'layers': {'measure': 'm', 'each': {'a': 'b', 'c': 'd'}}}})
+
+
+def test_stored_layers_nearest_within_bounds_and_resolution_alignment(monkeypatch):
+    # Parameters with `layers: {min, max}` (loop_calls dots_resolutions: 4-28 kb) keep [10000, 25000] when shared,
+    # substitute missing targets with nearest shared layer in log-scale within bounds, align symbolic resolution
+    # to the finest chosen layer, refuse zero eligible layers before computing, and preserve explicit overrides.
+    seen = []
+
+    class Made:
+        errors, jobs, folder, params = [], {}, 'made', {}
+
+    class Sample:
+        def __init__(self, name, res):
+            self.name = name
+            self._res = res
+
+        def resolutions(self):
+            return list(self._res)
+
+    class Data:
+        def __init__(self, by_name):
+            self._by = {k: Sample(k, v) for k, v in by_name.items()}
+
+        def sample(self, name):
+            return self._by[name]
+
+        def samples(self):
+            return list(self._by.values())
+
+    monkeypatch.setattr(api, '_again', lambda measure, ds, call, label=None, _draw=None, **kw: seen.append((measure, kw)) or Made())
+    calls = {
+        'name': 'loop_calls',
+        'parameters': {
+            'caller': {'default': 'dots'},
+            'resolution': {'default': 'finest', 'finest': {'min': 10000}},
+            'dots_resolutions': {'default': [10000, 25000], 'layers': {'min': 4000, 'max': 28000}},
+        },
+        'made_by': {'layers': {'measure': 'loop_calls', 'when': {'caller': 'dots'},
+                               'each': {'resolution': 'dots_resolutions'}, 'params': 'all'}},
+    }
+    fixed = {
+        'name': 'reference_loops',
+        'parameters': {
+            'caller': {'default': 'dots'},
+            'resolution': {'default': 'finest', 'finest': {'min': 10000}},
+            'dots_resolutions': {'default': [10000, 25000]},   # also inherits bounds from inner loop_calls
+        },
+        'made_by': {'calls': {'measure': 'loop_calls', 'params': ['caller', 'resolution', 'dots_resolutions']}},
+    }
+    monkeypatch.setattr(api.catalog, 'get', lambda name: ('measure', calls if name == 'loop_calls' else fixed))
+
+    def run(record, by_name, given=None, **over):
+        seen.clear()
+        params = {'caller': 'dots', 'resolution': 'finest', 'dots_resolutions': [10000, 25000], **over}
+        call = {'given': dict(given or {}), 'samples': list(by_name)}
+        lines, _ = api._made(record['name'], record, Data(by_name), call, params, {}, {})
+        return params, lines, list(seen)
+
+    # 1. 4DN ladder: [10000, 25000] kept verbatim, no fallback line, resolution stays 'finest' for shared_layer
+    p, lines, made = run(calls, {'a': [1000, 5000, 10000, 25000, 50000], 'b': [5000, 10000, 25000]})
+    assert p['dots_resolutions'] == [10000, 25000] and p['resolution'] == 'finest'
+    assert not any(l.startswith('dots_resolutions ') for l in lines)
+    assert [kw['resolution'] for _, kw in made] == [10000, 25000]
+
+    # 2. Binary ladder (default cooler zoomify): selects [8000, 16000] and aligns symbolic resolution -> 8000
+    bin_res = [1000, 2000, 4000, 8000, 16000, 32000]
+    p, lines, made = run(calls, {'a': bin_res, 'b': bin_res})
+    assert p['dots_resolutions'] == [8000, 16000] and p['resolution'] == 8000
+    assert lines[0].startswith('dots_resolutions [10000, 25000] -> [8000, 16000]: 10000, 25000 bp')
+    assert '4 kb-28 kb' in lines[0] and [kw['resolution'] for _, kw in made] == [8000, 16000]
+    assert 'not the 10 kb + 25 kb calls' in lines[0]
+
+    # 3. 1000N ladder (GSE246947) and mixed binary+decimal (GSE178982): selects [10000, 20000], NOT [5000, 10000] or [5000, 8000]
+    p, lines, made = run(calls, {'a': [1000, 2000, 5000, 10000, 20000, 50000]})
+    assert p['dots_resolutions'] == [10000, 20000] and p['resolution'] == 10000
+    assert [kw['resolution'] for _, kw in made] == [10000, 20000]
+    p, _, _ = run(calls, {'a': [4000, 5000, 8000, 10000, 16000, 20000, 32000]})
+    assert p['dots_resolutions'] == [10000, 20000] and p['resolution'] == 10000
+
+    # 4. 1-5-10-30 kb ladder (dRAD21 demo): 10 kb is closest to both 10 and 25 kb in 4-28 kb -> [10000] alone
+    p, lines, made = run(calls, {'a': [1000, 5000, 10000, 30000, 50000]})
+    assert p['dots_resolutions'] == [10000] and p['resolution'] == 10000 and made == []
+    assert 'at 10000 bp alone' in lines[0]
+    assert 'not the 10 kb + 25 kb calls' in lines[0]
+
+    # 5. Single eligible layer below finest.min (8 kb with 32 kb above, or 4-8 kb only): calls 8000 directly
+    p, lines, made = run(calls, {'a': [1000, 2000, 8000, 32000]})
+    assert p['dots_resolutions'] == [8000] and p['resolution'] == 8000 and made == []
+    p, _, made = run(calls, {'a': [1000, 2000, 4000, 8000]})
+    assert p['dots_resolutions'] == [8000] and p['resolution'] == 8000 and made == []
+    p, _, made = run(calls, {'a': [20000, 40000]})
+    assert p['dots_resolutions'] == [20000] and p['resolution'] == 20000 and made == []
+
+    # 6. Zero eligible layers in 4-28 kb (coarse-only, fine-only, or disjoint): fails cleanly before computing
+    for bad_maps in ({'a': [50000, 100000]}, {'a': [500, 1000, 2000]}, {'a': [8000, 16000], 'b': [10000, 20000]}):
+        with pytest.raises(api.MeasureError, match=r'no shared layer in 4 kb-28 kb'):
+            run(calls, bad_maps)
+
+    # 7. Explicit dots_resolutions override is preserved verbatim; single explicit layer still aligns symbolic resolution
+    p, lines, made = run(calls, {'a': [5000, 10000, 20000]}, given={'dots_resolutions': [5000, 10000]},
+                         dots_resolutions=[5000, 10000])
+    assert p['dots_resolutions'] == [5000, 10000] and [kw['resolution'] for _, kw in made] == [5000, 10000]
+    p, lines, made = run(calls, {'a': [5000, 10000, 20000]}, given={'dots_resolutions': [20000]},
+                         dots_resolutions=[20000])
+    assert p['dots_resolutions'] == [20000] and p['resolution'] == 20000 and made == []
+
+    # 8. reference_loops inherits bounds from inner loop_calls and forwards resolved layers + aligned resolution
+    p, lines, made = run(fixed, {'a': bin_res, 'b': bin_res})
+    assert p['dots_resolutions'] == [8000, 16000] and p['resolution'] == 8000
+    assert made == [('loop_calls', {'caller': 'dots', 'resolution': 8000, 'dots_resolutions': [8000, 16000]})]
+    assert lines[0].startswith('dots_resolutions [10000, 25000] -> [8000, 16000]')
+
+    # 9. caller=hiccups does not trigger dots_resolutions fallback
+    p, lines, made = run(calls, {'a': [50000, 100000]}, caller='hiccups')
+    assert p['dots_resolutions'] == [10000, 25000] and lines == [] and made == []
+
+    # A singleton reads the parent's map. Refuse conflicts before making even the pooled input.
+    for record in (calls, fixed):
+        with pytest.raises(api.MeasureError, match='single calling layer is 20000 bp'):
+            given = {'resolution': 10000, 'dots_resolutions': (20000,)}
+            run(record, {'a': [10000, 20000]}, given, **given)
+        assert seen == []
+        for ladder, given, layer in [
+                ([5000, 10000, 30000], {'resolution': 5000}, 10000),
+                ([5000, 10000, 20000], {'resolution': 10000, 'dots_resolutions': [20000]}, 20000),
+                ([5000, 10000, 30000], {'resolution': 'coarsest'}, 10000)]:
+            with pytest.raises(api.MeasureError, match=rf'resolution=.*dots_resolutions=.*single calling layer is {layer} bp'):
+                run(record, {'a': ladder}, given, **given)
+            assert seen == []
+            matching = {**given, 'resolution': layer}
+            p, lines, made = run(record, {'a': ladder}, matching, **matching)
+            assert p['resolution'] == layer and p['dots_resolutions'] == [layer]
+            assert any(f'{layer} bp (single calling layer' in line for line in lines)
+            if record is fixed:
+                assert made[0][1]['resolution'] == layer
+
+
+def test_check_record_parameter_layers_bounds():
+    rs.check_record({'_path': 'x.yaml', 'parameters': {'dots_resolutions': {'layers': {'min': 4000, 'max': 28000}}}})
+    for bad in ({'min': 28000, 'max': 4000}, {'min': 4000}, {'min': True, 'max': 28000}, [4000, 28000]):
+        with pytest.raises(rs.AssetError, match=r'parameters\.dots_resolutions\.layers'):
+            rs.check_record({'_path': 'x.yaml', 'parameters': {'dots_resolutions': {'layers': bad}}})
 
 
 def test_joined_inputs_carry_the_chromosomes_their_calls_read(tmp_path, monkeypatch):

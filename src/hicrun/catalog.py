@@ -9,7 +9,8 @@ from pathlib import Path
 import yaml
 
 from hicrun import config
-from hicrun.result import MeasureError, check_record
+from hicrun.asset_rules import rule as asset_rule
+from hicrun.definitions import AssetError, MeasureError, check_record
 
 WORD = re.compile(r'\w+')
 YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)      # libyaml's loader: the same language, about ten times faster
@@ -20,11 +21,15 @@ def _load(kind):
     if kind == 'measures' and not root.is_dir():
         raise FileNotFoundError(f'no asset set at {config.assets()}: it has no measures/ folder (HICRUN_ASSETS or the '
                                 "config's assets: names the folder that holds measures/, queries/, recipes/ and images.yaml)")
+    legacy = kind == 'measures' and not (root.parent / 'rules').is_dir()
+    upgrade = asset_rule('legacy').upgrade if legacy else None
     out = {}
     for path in sorted(root.glob('*.yaml')):
         record = yaml.load(path.read_text(), Loader=YAML_LOADER)
         record['_path'] = str(path)
         if kind == 'measures':
+            if upgrade:
+                upgrade(record)
             check_record(record)      # readings, problems, decision, auto: a malformed field is refused by name
         out[record['name']] = record
     return out
@@ -32,7 +37,25 @@ def _load(kind):
 
 @lru_cache(maxsize=None)
 def measures():
-    return _load('measures')
+    records = _load('measures')
+    for record in records.values():
+        spec = record.get('beside_input') or {}
+        for source, rule in spec.get('sources', {}).items():
+            path = f'{record["_path"]}: beside_input.sources.{source}'
+            if source not in records:
+                raise AssetError(f'{path}: unknown source measure')
+            if rule['measure'] not in records:
+                raise AssetError(f'{path}.measure: unknown companion measure {rule["measure"]}')
+            params = records[source].get('parameters') or {}
+            when = rule.get('when', {})
+            for clause in when if isinstance(when, list) else [when]:
+                for key in clause:
+                    if key not in params:
+                        raise AssetError(f'{path}.when: unknown parameter {key} of {source}')
+            for key in spec['inherit']:
+                if key not in params:
+                    raise AssetError(f'{record["_path"]}: beside_input.inherit: unknown parameter {key} of {source}')
+    return records
 
 
 @lru_cache(maxsize=None)
@@ -171,11 +194,19 @@ def applied_by(name):
 
 
 @lru_cache(maxsize=None)
-def shared_parameters():
-    """The set's shared parameter definitions (`parameters.yaml`): {name: {says, source, alternatives}}, written once for
+def shared_parameters(*, display=False):
+    """The set's shared parameter definitions (`parameters.yaml`): guidance and display metadata, written once for
     a name that means the same in every measure; describe uses them where a measure has no text of its own."""
     path = config.assets() / 'parameters.yaml'
-    return (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
+    if not display:
+        return (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
+    # Older sets had no display metadata. Keep their guidance separate from bundled formatting defaults.
+    local = shared_parameters()
+    fallback = config.rule_root().parent / 'parameters.yaml'
+    if fallback == path or not fallback.is_file():
+        return local
+    defaults = yaml.safe_load(fallback.read_text()) or {}
+    return {key: {**defaults.get(key, {}), **local.get(key, {})} for key in defaults.keys() | local.keys()}
 
 
 @lru_cache(maxsize=None)

@@ -12,33 +12,38 @@ source: "src/hicrun/result.py; src/hicrun/page.py; src/hicrun/design.py; src/hic
 question asked, the running ones first), Datasets and Analyses; under `hic serve`, New question on the right opens the
 Submit page, beside Settings.
 
-The page opens with the question as its title and the session's state after it: grey when it ended well, amber with a
-problem, red when it failed. A **summary card** under the title gives how long it took, the agent and model, the
-data, the number of calls and of problems (coloured only when there are some), the cost and, on a row of its own, the
-session's folder on the server, to copy into a shell. The list on the **left** holds the page's sections in the order
-you read them, then each call with a dot for its state and its time:
+The page opens with the question as its title and a state badge: grey when done, green while running, amber with a
+problem or waiting for a reply, red on failure.
 
-- **Overview**: the answer the agent wrote, as it wrote it, then what the run recorded.
-    - **The answer**, in the agent's order (`hic session answer --help` asks for the conclusion first). Each call it
-      cites, "(call 9)", is a small marker linking to that call's line below; each picture it shows carries its number
-      among the session's figures.
-    - **More figures of this session** (folded): the session's figures the answer does not show. A session of calls
-      with no answer (calls made with `hic_run`) shows them open.
-    - **Calls**: one line per call, from its record: what it read and how (maps, region, chromosomes, resolution,
-      depth; a value the agent set says so), its state, its problems, its result page. A question is said to be
-      stopped only when the session's record says so.
-- **Figures**: the session's figures, numbered as `hic_job` numbers them: the files of its `figures/` folder, where each
-  call's figures are placed when it ends and the agent's own are written.
-- **Calls**: each call with its analysis, data, result and time.
-- **Files**: the session's folder ([below](#looking-at-the-files-of-a-session)); on the pages of `hic ui` and `hic serve`,
-  not in a copy.
-- **Log**: the agent's steps, a list on the left and the step you choose on the right: a command with what it printed,
-  or a message as the agent wrote it. A command that ran a hic call shows the call's dot and links to it.
+**While running** (`queued`, `running`, `paused`, `asking`), the page opens on **Live** — a conversation thread showing
+your question, the agent's messages, and folded tool stretches (the active stretch stays open). A **dock** at the
+bottom shows the current step, running `hic` calls with job progress, queue position, or the agent's question with a
+reply box. The page updates in place and switches to **Overview** once the run finishes.
+
+**Once finished**, a **summary card** under the title shows duration, agent and model, data, calls, distinct problems
+(linked to **To keep in mind**), cost, and the server folder to copy. The left sidebar lists the sections and each call
+with its status dot and duration:
+
+- **Overview** (**Live** while running):
+    - **The answer**: rendered as written. Call citations like `(call 9)` link to the call list below; figures carry
+      their number, a source tag (library call, agent script, or added by the agent), and a one-line provenance note.
+    - **More figures of this session**: figures not embedded in the answer (folded; open if there is no answer).
+    - **To keep in mind**: each distinct library problem once, naming its calls, with remediation steps folded.
+    - **Choices**: table of analysis choices (setting, value, who set it, what the alternative does, and calls);
+      agent-set values first, library defaults folded.
+    - **Made outside the library**: the agent's own scripts (inputs and outputs) and figures or tables without a
+      recorded script — review these as you would a colleague's code.
+    - **Calls**: one line per call with inputs, agent-set parameters, status, and a link to its result page.
+- **Figures**: all files in the session's `figures/` folder, numbered to match `hic_job`, each with its provenance note.
+- **Files**: read-only browser for the session folder and its calls ([below](#looking-at-the-files-of-a-session); live
+  server only).
+- **Log**: the full conversation thread, with raw log files folded at the bottom.
 
 ![A session page: the title with its state, the summary card, the list of sections and calls on the left, the answer as the agent wrote it and one line per call below](images/session-page.png)
 
-Each call opens on its own page, with the session's list still on the left: its result page (below), its tables and
-figures, its files.
+Each call opens at `/calls/<n>` with the session sidebar intact, titled by its analysis with a copyable command:
+**Problems** (handling folded), **Result**, **Figures**, **Choices** table, and **About this run** (with **Full
+report** and **Call card** folded), plus **Tables**, **Figures**, and **Files** tabs.
 
 ## A call's result page
 
@@ -75,6 +80,67 @@ can show:
   the call left open.
 
 **More** names the files behind the page.
+
+### Depth and comparisons
+
+A map's `depth.tsv` and the Depth line on `CARD.md` keep cis contacts and Rao map resolution. Only local
+per-bin readings raise the problem for finer bins. Aggregates such as compartments and P(s) keep the
+record. On pile-ups read the named window count and, without a draw, the lowest and highest cis counts,
+maps and ratio. This range has no cutoff. At fixed loop positions depth can change noise while leaving
+mean O/E stable. Choices explains the default. Add `depth_draws=1` to check it beside full depth.
+Feature counts can draw automatically. Calibrated checks in Choices say when to rerun.
+
+The card names inputs recomputed per draw. Read object counts on each draw's tables. For three or more
+conditions `depth_targets.tsv` gives `condition_a`, `condition_b`, `group_target_cis`, `pair_target_cis`,
+`pair_chromosomes` and `samples`. For just one pair rerun with that row's `--samples` and any map-derived
+inputs remade on those maps. Comparison Depth gives whole-map stored totals and cis counts. The trans share
+uses nuclear chromosomes and includes short cis in the denominator.
+
+- Each effect has its own interval where available. A change interval containing zero leaves direction
+  unresolved. An absent estimate stays missing. Agreement within intervals requires the same units and
+  mutual inclusion of the estimates, pair by pair. Overlap alone is insufficient.
+- Read changes within strata beside the spread of reference levels across strata. For every measure,
+  including `decay_ratio`, a Validity problem appears if no absolute change exceeds that spread.
+  `PROBLEMS.md` counts contrasts exceeding it in all, some or none, separately from problem counts.
+- Paired rows in `comparison.tsv` give contributing `stratum_effects` and `stratum_weights` as JSON.
+  Weights before normalization count complete pairs or, for restricted permutations, use `r*c/(r+c)`
+  for r reference and c condition units. A `log2_ratio` component averages log2 differences. Rank shifts
+  are separate. A matching ordered step uses the primary paired estimate, reversing it when needed.
+  For `pair_by=('chrom1','chrom2')`, select a class and contact type and supply one row per sample
+  and chromosome pair. Resolve repeated windows or flanks first.
+
+### Reading the same maps several ways
+
+**Compartments.** Supply a `compartment_baseline` result made on the reference samples as `track=` to
+`compartment_strength` across conditions for fixed and own E1 (`strength_own`) at full depth. A time series
+on own E1 can add `strength_pooled`. The card times making and reading the extra input together when it runs.
+In `compartment_comparison` and `compartment_segregation`, `depth_draws=1` matches the reference and primary
+condition at the same per-chromosome cis minima for own and held-out strength
+(`strength_heldout_equal_depth` beside `strength_heldout`). The page also shows the all-map target.
+Other conditions stay at full depth.
+
+Retention uses each starting class by mean sign, then unanimous starts only. Mixed outcomes lower unanimous
+retention and are excluded from switches unanimous on both sides. Check each chromosome's cross-condition
+Pearson r range and the lowest chromosome and map pair. In `compartment_segment_change`, each weighting
+shows raw E1 (cooltools amplitude retained) then unit RMS (shape alone), with a flag for opposite directions.
+One map per side gives one difference. `e1_scale` selects the comparison with contact preference, other cuts
+and weighting. Both rows remain in order.
+
+**Loops.** Choices identifies any change from the usual 10 and 25 kb dots set. A single
+`dots_resolutions` entry sets the layer, so omit `resolution` or match it. On a union, check each map's
+selection share and use the `loop_strength` result for `compare` or `loop_recovery(values=...)`.
+Both read `by_set.tsv` automatically (`set_kind` and `caller_condition` identify the strength rows).
+Agreement across callers describes each contrast. With reference B, treatment D and recovery V, read
+B−D, V−D and the raw V−B (`vs_reference_direction`) separately. If B−D reverses relative to the union,
+`recovered_fraction_why_empty` gives the changes. Only a defined (V−D)/(B−D) gives `overshoot`
+(below 1, at 1 or past 1). The four checks in `range.tsv` are `by_set_treatment_state`,
+`by_set_recovery_state`, `by_set_reference_level_state` and `by_set_overshoot_state`.
+
+**Boundaries and profiles.** In `boundary_comparison`, read the domains section and the report's
+**Fixed-domain strength by distance band** beside counts and sizes of re-called domains. Pooled TADCompare
+shares describe the pooled maps. Unit comparisons supply a same-condition range when available.
+In `site_stripe_profile`, after changing `near_flank`, read both amplitudes in the `default_near_100kb`
+row of `bands.tsv` with its own `n_windows` (complete windows, one bin through 100 kb inclusive).
 
 ### The four forms of a decision tree
 
@@ -144,6 +210,10 @@ The columns of every table are on `hic describe <name> --detail`. In `./hic` in 
 | `RUNLOG.md` | the **run log**: one line per call, with its status and the problems it raised; scan it before you answer |
 | `PROBLEMS.md` | every problem of the run's calls once, the decision trees the values rest on and the open forks (`hic problems`) |
 | `ledger.jsonl` | the **call log**: every job with its script and image digests, inputs, parameters and output digests (`hic ledger`); a run is replayed from it ([Coming back and replaying](reproduce.md)) |
+
+A `(reused)` call has a new number and the same result path. Read original labels in `job.json`.
+Folder names escape slash, colon, comma, standalone `.` and `..`, control characters (including NUL,
+tab and newline) and literal escape sequences with `%XX`.
 
 ## Looking at the files of a session
 

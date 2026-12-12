@@ -1,10 +1,10 @@
 ---
 title: "写一个量（measure）"
 status: current
-source: "assets/AUTHORING.md (git blob 9160898344e5)"
+source: "assets/AUTHORING.md (git blob c8ca5d378e26)"
 ---
 
-> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob 9160898344e5，2026-12-10 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob c8ca5d378e26，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 写一个量（measure）
 
@@ -67,6 +67,17 @@ inputs: {map: ..., <other>: ...}
 references: [gc, arms]            # 配方读取的基因组装配（assembly）表（可选）
 outputs: {<table>: {file: ..., columns: {...}, id_columns: [...], side_by_side: {key: <id>, sample_labels: <field>}, label_column: <col>, united_by: <text>}}   # id_columns 可选：给一行起名的列（其他文本列是这一行的事实）；label_column、united_by：见「配方协议」
 input_tables: {<input>: <output table> | {<producing measure>: <output table>}}   # 可选：一个输入读给定结果的哪张表（默认第一张）
+companion_tables: {<可选输入>: {from: <输入>, table: <输出表>}}
+beside_input:                    # 可选，用另一份输入并排读
+  input: <输入>
+  params: [<本量的参数>]
+  inherit: [<来源量的参数>]
+  inputs: [<共用文件输入>]         # 可选
+  when: {<参数>: <值>}            # 可选
+  sources:
+    <来源量>: {measure: <另一个量>, column: <新列>, given_answers: <回答的问题>, answers: <另一个问题>}
+compare: {reference_spread: <说明>, row_keys: <说明>}  # 可选
+resolution_scope: per_bin        # per_bin（默认）或 aggregate
 summary: {table: <table>, columns: [...]}   # 合并进 values.tsv 的每样本数值（或 null）
 pools: <summary column>           # 可选：每个值平均了多少个窗口（loop、位点）的那一列（见下文「读数」）
 pooled_by: <parameter>            # 可选：把每个条件的图合成一个作业的那个参数（不是 pools:）
@@ -79,6 +90,7 @@ parameters:
   <name>:
     default: <value>
     type: int | float | str | list | bool
+    layers: {min: <bp>, max: <bp>}  # 可选，供 made_by.*.each 使用的列表参数的共用层范围
     choices: [...]                # 可选
     level: locked | convention | question    # locked = 属于所测量的东西的一部分；convention = 有外部来源，
                                               # 给出理由可以改；question = 由调用者根据问题选择
@@ -91,6 +103,7 @@ limits: [<这个数字不测什么、已知的偏差；不重复 read_first：�
 depth_sensitive:                  # 可选：数字随测序深度变化（计数或已检出特征的集合）
   draws: 1                        # 被比较的深度不同时，默认做等深度抽样（0 = 仅在被要求时）
   source: <为什么：工具文档或方法论文>
+  reading: <深度怎样影响读数>       # 可选，用于未抽样的叠加图
   why_off: <draws 为 0 时：为什么默认用全深度>
   check: {ratio: <x>, facts: {<fact>: <value>}, source: <校准>}   # draws 为 0 时：被比较的图深度比到多少起，全深度读数会随深度移动；到了或超过它，Choices 一行说由数据定
 p_counts: {<p or q column>: <它数的是什么：单位、bin、基因、区域、环形移位>}   # 当数的不是单位时
@@ -109,6 +122,8 @@ methods: [<method note>]          # 可选：这个量所采用的跨量决定�
 输出表的 `id_columns` 在样本内标识每一行。每个键字段都要有值，在不同样本和深度抽样间保持稳定。
 compare 按所选读数声明的表读取量的结果，用共有的行键对齐主读数及旁读数，并将调用者的筛选条件应用到读数可用的列。
 `also` 读数可由 `value=` 选中，也可作为旁读数的 `of:` 目标。其声明的表和行键与主读数一样决定比较的数据。
+
+结果页按这些标识列分别给出条件内的范围，包括数字标识（如取值不同的 `set` 或 `site_set`）。没声明时用能区分同一样本各行的文本列。`readings.across[].value_notes` 把选项值映射到简短说明。每个 `sample` 和选项组合一行的组表（如各叫环集合上的环强度）也能做 across 比较，主行说明方向是否随选择而变。`compare.row_keys` 解释多键页面，`compare.reference_spread` 解释参照水平的极差。两者只加说明。所有量都在每一层变化的绝对值均不超过该极差时报有效性问题。`chromosomes.tsv` 的 `in_block` 用 1、0 表示块内、块外，没有块时留空。`block_members.tsv` 仍用布尔值。
 
 `outputs.<table>.side_by_side` 可把该表的一个 `id_columns` 字段转成多列。用 `key` 指定它。
 它的各个值作列标题，其余键标识行。可选的 `sample_labels` 指定已有的逐样本登记映射，
@@ -138,6 +153,9 @@ readings:
 - `resolution` 的默认值可以是 `finest`（共有的最细层，`finest.min`）、`coarsest`，或带 `nearest: {target: <bp>}` 的 `nearest`（最接近目标的共有层）；调用结果的 Choices 说明它解析成了什么。
 - 每个读取接触图的量，都会在量的结果卡上得到一行 `Depth`（map_depth：总接触数和 cis 接触数、图分辨率、深度比），并在 values.tsv 里得到 `cis_contacts`；不要为此在配方里数接触。
 - 带 `draws: 1` 的 `depth_sensitive` 会让 hicrun 在被比较的深度不同时，在抽到最低 cis 接触数的图（map_draw）上重做这个量，并在汇总列旁边加上 `<column>_equal_depth`。一行按它的登记字段和设置、以及抽样后各行共有的文字列，和抽样后的对应行配对：随深度变的文字汇总列（句子里的一个计数）不用来区分行。想在一个作业里用同样抽样的配方，可以调用 `_maps.equal_depth_maps`。
+  未抽样时，`depth_sensitive.reading` 解释页面上 cis 数的范围和比值，旁边给出 `depth_draws=1`。这项读数不需要阈值。只有做过校准才写 `check`。
+- `companion_tables` 在组量省略可选输入、给定的组量结果有对应表时自动补上。例如 `loop_recovery` 从 `values` 取 `by_set`。直接给路径只读该文件。
+- `beside_input` 用于直接跨条件调用逐样本量，在主汇总列旁加上另一份输入的全深度读数。把结果对象传给指定的 `input`。`sources` 不能为空，每项给来源量、另一份输入由哪个量生成、新列名和两种输入各回答的问题。外层 `when` 看本次参数，来源下的 `when` 看来源参数。来源写了 `series: true` 时要求至少两个登记时间点，取代两个条件的要求。从来源继承 `inherit` 的设置和 `inputs` 的共用文件，从本次调用取 `params`。目录检查量之间的引用和参数名。例如 `compartment_strength` 在时间序列自身 E1 旁加 `strength_pooled`，在指定基准旁加 `strength_own`。查询自己编排步骤。定义页给历史耗时，确实跑了配套作业时卡片才给生成和读取另一份输入的合计耗时。
 - `inputs_at` 让 hicrun 重做某个设置与量自己的设置不同的给定结果（例如另一个窗口的绝缘（insulation）轨道），作为同一个量的同样的作业，所以它们会被缓存和共享；调用结果会说明重做了什么、怎么在给定的设置下比较。配方仍然检查以路径给出的表。条目写了 `beside: <param>` 时，还在那个参数的取值上把这个输入再做一份（0 或等于主取值时不做），在等深抽样上也重做，以 `<input>_beside` 交给配方；配方写一张 `by_<param>` 表，并沿它声明一个 across 读数。
 - `made_by` 点名调用没给时由 hicrun 做出来的输入：在调用的样本上跑 `measure`，用 `params` 列出的、取自这次调用的参数（`all`：调用给过的每个参数），作为那个量的普通作业，所以做同一个输入的每次调用都复用它们（reference_loops：`calls` 由 loop_calls 用 `pool`、`caller`、`resolution`、`dots_resolutions` 和 `chroms` 做出来）。`when: {<参数>: <值>}` 只在这些取值下做。`each: {<参数>: <列表参数>}`（只能一个键）对列表的每个值各做一次，做成具名字典 `{<值>: <表>}`，由同一个样本或条件的作业读（loop_calls 用 dots 时：`dots_resolutions` 每层一次调用，输入是 `layers`）；只有一个值时什么都不做。用 `each` 做的输入在调用自己的图上做，抽稀过的图也算；其他的在全深做一次，在抽稀的图上也读它。给了这个输入就照原样读：本来用来做它的参数不读（没有 Choices 行），改了其中一个会被拒绝。量的结果卡点名做出了什么；做出来的输入的问题在这次调用的页面上整句印出，因为 agent 没看过那次调用自己的页面。
 - `pooled_by: <参数>`（每样本的量；loop_calls 的 `pool`）：这个参数不是 `none` 时，hicrun 每个条件跑一个作业，用条件作标签，把这个条件的图当 `maps`（`[{label, path, group}]`）读；`equal_depth` 时，比最浅条件深的条件在参数里得到 `draw_cis`（最浅条件的 cis 接触数）。只有一张图、又不抽稀的条件，跑那个样本自己的作业（逐样本调用的缓存，用样本作标签）。不跑等深分支。不要和 `pools:` 混淆（见下文「读数」）。
@@ -167,7 +185,9 @@ readings:
   两个取值上的行，按除 `by` 和读数的 `where` 列以外的每个文字列配对：在取值之间会变的标记（True/False、每个取值一个的标签）要写成数（0/1），否则同一个样本在两个取值上的行配不上。读数带号时，某个取值上和主取值符号相反的行得到符号事实；每行写一个 `<column>_block_low/_high` 区间，第三列就显示每个取值离中性值多远（事实本身只比光秃秃的符号）。
 
   主读数的取值是调用自己的选择、但这个选择是一个列表时（几个拟合区间），用一个词给它那一行命名（`fit: range_1`）并用 `at:`；和它重复的固定行不要写。
-- `pools: <汇总列>`：每行平均很多窗口的量（在 loop 或位点上叠加的 pileup）写出数这些窗口的那一列。分辨率问题就会说明每个值合并了多少个窗口，免得把很多稀疏窗口的平均值当成一个噪声大的窗口来读。
+- `resolution_scope: per_bin`（默认）对局部特征检查 Rao 等（2014）的图谱分辨率，bin 更细时报分辨率问题。P(s)、区室、分类求和或叠加用 `aggregate`。两者都保留 `depth.tsv` 和卡片的 Depth 行。`pools` 点名数窗口的汇总列，汇总量页面给列名和计数，逐 bin 的分辨率问题里也给计数。
+- `made_by.*.each` 用的列表参数可声明 `layers: {min: 4000, max: 28000}`。默认层缺失时，在范围内按对数距离选最近的共用层，平局取更细的，重复合并。Choices 写出替换结果。单层固定子调用的分辨率。
+- 区室查询的 `class_set` 决定适用的强度行的顺序和距离带读数。
 
 ## 决策
 
@@ -220,7 +240,9 @@ readings:
 
 ## 图
 
-图是给人看的，在 agent 做完之后，用一个 session 的作业写出的表画出来：agent 看不到它。`figures/<name>.yaml` 给出 `title`、`measure`（一个名字；或者一个列表，其中任何一个都能给出那些表，这时用 `reads: {measure: [files]}` 按量写读哪些文件）、`look_for`（图里看什么）、`parameters`（每个带 `level` 和 `source`，和量的一样），以及在自己的图下面画别的量的表时的 `tracks: {measure: {file, column, label}}`。`figures/<name>.py` 定义 `draw(jobs, params, plt, read)`（定义里有 tracks 时还接收 `tracks=`：每一项带上同一个 session 里那个量的 `jobs`）。按登记的条件上色（`job.conditions`）。图加载时，它的文件夹和 `recipes/` 在路径上：`figures/_figure.py` 给出各图共用的东西（`number`、`condition_colours`、`DASHES`），图也可以导入配方的辅助模块（`_mapplot`）。`reports/default.yaml` 排定 session 报告画哪些图、按什么顺序；报告先每种图各取一张，再取第二张。`tests/definitions/check_figures.py` 拿每个定义对照它的量的输出，并用一套合成的表画出来：新图要在那里加一份夹具。
+图用调用中各作业写出的表画出来。`figures/<name>.yaml` 给出 `title`、`measure`（一个名字；或者一个列表，其中任何一个都能给出那些表，这时用 `reads: {measure: [files]}` 按量写读哪些文件）、`look_for`（图里看什么）、`parameters`（每个带 `level` 和 `source`，和量的一样），以及在自己的图下面画别的量的表时的 `tracks: {measure: {file, column, label}}`。`figures/<name>.py` 定义 `draw(jobs, params, plt, read)`（定义里有 tracks 时还接收 `tracks=`）。默认 `track_scope: call` 只用本次调用的轨道。`track_scope: session` 还查同一会话里其他调用的轨道。数据集和图中的样本要匹配。`track_match: [resolution, window]` 要求双方都有的各项设置相同（边界剖面）。区域图允许 E1 用不同的网格。显式给出的轨道调用对相应的量优先。带编号的图注标出来源，曲线取自不同调用时列出样本。单独给作业目录时只能用作业元数据和路径。按登记的条件上色（`job.conditions`）。图加载时，它的文件夹、`recipes/` 和 `rules/` 在路径上：`figures/_figure.py` 给出各图共用的东西（`number`、`condition_colours`、`DASHES`），`figures/_mapplot.py` 提供共用的矩阵绘图函数。`reports/default.yaml` 排定 session 报告画哪些图、按什么顺序；报告先每种图各取一张，再取第二张。`tests/definitions/check_figures.py` 拿每个定义对照它的量的输出，并用一套合成的表画出来：新图要在那里加一份夹具。
+
+只在参数完全不影响计算值时标记 `render_only: true`。绘图参数用 `from_job: shape` 继承这一设置。`when` 和 `unless` 控制自动出图。`per_job: true` 表示每个作业单独画图，`job_file: figure` 让调用者通过返回作业的 `files` 读取该图。重画需要的坐标和标签应随表保存。一个量同时有全深度和等深度读数时，`primary_depth: equal_depth` 让主读数和图都选等深度表，默认值是 `full_depth`。每次抽样分别作图，图和结果页使用相同的规则。
 
 ## 方法说明
 

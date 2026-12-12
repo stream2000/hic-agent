@@ -8,7 +8,8 @@ agent is told), and the run's records joined to it: each call the answer cites o
 read and how, the choices, what to keep in mind, its main reading), each figure and table says what its calls computed
 on, and what no answer uses (other calls, other figures, the run as a whole) is folded at the end. The records part is
 made from the records only: the same records give the same lines. Its figures are the library's (hicrun.figures), the
-ones the calls drew when they ended taken as they are.
+ones the calls drew when they ended taken as they are. To include tracks computed after a map call, rerender
+the map with `hic figure render region_tracks CALL` in the session.
 
 A session gets its report when a headless run ends it (`hic serve`, `hic ask`) and each time an agent records
 its answer in its own chat (`hic session answer`). `--public` leaves out what only the lab needs: the agent's steps, the cost, the paths, which
@@ -40,7 +41,7 @@ def build(work, session_id, audience='internal', out=None):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='hic report', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('session', help='a session id (hic history lists them) or `last`')
+    p.add_argument('session', nargs='?', default='last', help='a session id (hic history lists them) or `last`')
     p.add_argument('--public', action='store_true', help='leave out the agent\'s steps, the cost and the paths')
     p.add_argument('--out', metavar='DIR', help='write the report here instead of <session folder>/report')
     p.add_argument('--work', help='the work folder (default: the configured one)')
@@ -49,10 +50,9 @@ def main(argv=None):
     sid = args.session
     if sid == 'last':
         from hicrun.ui.history import History
-        sessions = History(work).sessions
-        if not sessions:
-            raise SystemExit(f'hic report: no session in {work}')
-        sid = sessions[0]['id']
+        sid = History(work).latest()
+        if not sid:
+            raise SystemExit(f'hic report: no finished session in {work}')
     print(build(work, sid, 'public' if args.public else 'internal', args.out))
     return 0
 

@@ -20,7 +20,7 @@ claude
 ```
 
 `hic doctor` says what is ready and which agents have the HiCAgent skill (`hic setup agents` links it if one lacks
-it); `codex` works the same as `claude`.
+it); `codex --sandbox danger-full-access` works the same as `claude`.
 
 /// details | Where the results go, long runs, what the model sees
 
@@ -70,14 +70,14 @@ In a second terminal in the same folder:
 hic ui
 ```
 
-Open `http://127.0.0.1:8765` (from a laptop, through `ssh -L 8765:127.0.0.1:8765 <host>`). Each answer the agent
-records makes the session's page, with its figures; reload for later answers.
+Open `http://127.0.0.1:8765` (from a laptop, through `ssh -L 8765:127.0.0.1:8765 <host>`). Active sessions stream live
+and update in place as answers and figures arrive, then switch to **Overview** when the session finishes.
 
 <figure markdown>
-![The session's page: the question, the agent's answer, what the answer rests on, with the problems and the choices opened](img/quickstart/walk-result-page.png)
-<figcaption markdown>**1** the agent's answer; **2** the problems that limit it; **3** the choices it depends on and who
-made each. The answer is the agent's; what it rests on comes from the run's records, each record opened from the call
-number beside a claim.</figcaption>
+![The session's Overview page: the agent's answer with inline call links, To keep in mind, and Choices](img/quickstart/walk-result-page.png)
+<figcaption markdown>**1** the agent's answer, with inline call links (from `(call N)` citations) to the call list
+below; **2** **To keep in mind**, each distinct problem the library found; **3** **Choices**, the analysis choices
+the calls rest on and who set each. The answer is the agent's; the sections below it come from the run's records.</figcaption>
 </figure>
 
 ## 4. Ask a follow-up
@@ -94,7 +94,7 @@ How does contact frequency fall with distance in the two? Show me the curves.
 
 ## 5. What HiCAgent pointed out
 
-The page gathers the problems under **2**, and the agent carries them into its answer:
+The Overview gathers each distinct problem under **To keep in mind** (**2**), and the agent carries them into its answer:
 
 - **One map per condition**: every number is a difference between these two maps, not yet an effect of removing
   cohesin. With two or more biological replicates per condition, the same calls test between conditions.
