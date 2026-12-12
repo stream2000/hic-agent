@@ -53,12 +53,12 @@ def _no_starting_line(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_user_config(tmp_path, monkeypatch):
-    """The installer's ~/.hicagent/config.yaml of whoever runs the tests is not read (a test that wants one sets
-    config.user_config or HOME itself)."""
+    """Keep the config, settings database and fallback ~/.hicagent/references inside the test's own home."""
     if os.environ.get('HICAGENT_TEST_KEEP_ENV') == '1':
         return
     from hicrun import config
-    monkeypatch.setattr(config, 'user_config', lambda: tmp_path / 'no-user-config' / 'config.yaml')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setattr(config, 'SYSTEM_CONFIG', tmp_path / 'etc' / 'hicrun' / 'config.yaml')
     config.config.cache_clear()
 
 

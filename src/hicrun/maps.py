@@ -13,6 +13,7 @@
 api.measure calls these; nothing here binds a measure's inputs, builds its jobs or writes its result file."""
 import csv
 from collections import Counter
+from itertools import combinations
 
 from hicrun import catalog, config, result as rs, run
 from hicrun.result import MeasureError
@@ -529,8 +530,8 @@ def depths(samples, jobs):
     return depth, notes
 
 
-def depth_line(depth, resolution, samples_order):
-    """The card's depth line: each sample's contacts and map resolution, and the depth ratio of the compared maps."""
+def depth_line(depth, resolution, samples_order, scope='per_bin'):
+    """The card's depth line: each sample's contacts and per-bin map resolution, and the depth ratio of the compared maps."""
     names = [n for n in samples_order if n in depth] or list(depth)
     if not names:
         return ''
@@ -551,11 +552,19 @@ def depth_line(depth, resolution, samples_order):
         (lo, low), (hi, high) = ends
         ratio = f' Cis contacts from {rs.g(low)} ({lo}) to {rs.g(high)} ({hi}): depth ratio {high / low:.3g}.'
     finer = _finer(depth, resolution, names)
-    finer_text = (f' The read layer {rs.size(resolution)} is finer than the map resolution of {", ".join(finer[:12])}.'
-                  if finer else '')
-    return ('Depth (raw contacts; map resolution = smallest stored bin size with >= 80 % of bins holding >= 1,000 '
-            'contacts, Rao et al. 2014, searched down to the read layer; <= when the finest examined size passes): ' + '; '.join(parts) + more + '.' + ratio
-            + finer_text)
+    if finer:
+        if scope == 'aggregate':
+            finer_text = (f' The read layer {rs.size(resolution)} is finer than the per-bin map resolution of '
+                          f'{", ".join(finer[:12])} (aggregate reading: pools across bins; the Rao et al. 2014 '
+                          'criterion is for per-bin local features).')
+        else:
+            finer_text = (f' The read layer {rs.size(resolution)} is finer than the per-bin map resolution of '
+                          f'{", ".join(finer[:12])}.')
+    else:
+        finer_text = ''
+    return ('Depth (raw contacts; per-bin map resolution = smallest stored bin size with >= 80 % of bins holding '
+            '>= 1,000 contacts, Rao et al. 2014, for local features, searched down to the read layer; <= when the '
+            'finest examined size passes): ' + '; '.join(parts) + more + '.' + ratio + finer_text)
 
 
 def _finer(depth, resolution, names):
@@ -578,6 +587,20 @@ def _cis_ends(depth, names):
         return None
     hi, lo = max(cis, key=cis.get), min(cis, key=cis.get)
     return (lo, cis[lo]), (hi, cis[hi])
+
+
+def pileup_depth(depth, names):
+    """Cis contacts on the maps compared, including ties and single-map pileups."""
+    names = [n for n in names if n in depth] or list(depth)
+    counted = sorted((float(depth[n]['cis_contacts']), n) for n in names if rs.is_number(depth[n].get('cis_contacts')))
+    if not counted:
+        return ''
+    low, lo = counted[0]
+    if len(counted) == 1:
+        return f'{low:,.0f} cis contacts ({lo})'
+    high, hi = counted[-1]
+    ratio = f'{rs.g(high / low)}×' if low else 'ratio undefined'
+    return f'{low:,.0f} ({lo}) to {high:,.0f} ({hi}) cis contacts ({ratio})'
 
 
 def depth_status(depth, resolution, names):
@@ -641,7 +664,17 @@ def _below_rule(row, resolution):
     return None
 
 
-def resolution_problem(depth, finer, resolution, ds_name, equal=None, pooled=None):
+def pooled_windows(column, values):
+    """How many windows contribute to a value, independent of any per-bin depth warning."""
+    counts = [num for v in values if (num := rs.num(v)) is not None]
+    if not counts:
+        return ''
+    lo, hi = min(counts), max(counts)
+    many = f'{lo:,.0f}' if lo == hi else f'{lo:,.0f} to {hi:,.0f}'
+    return f'{many} windows per row ({column}).'
+
+
+def resolution_problem(depth, finer, resolution, ds_name, equal=None):
     """The resolution problem of a call whose read layer is finer than some maps' map resolution (`depth_status`):
     how many maps, their map resolutions from finest to coarsest; a map with no stored size that passes the rule,
     examined at a size at least the read layer, is finer too, said with the share of its bins at that size
@@ -649,11 +682,9 @@ def resolution_problem(depth, finer, resolution, ds_name, equal=None, pooled=Non
     the problem's objects; each map's numbers are in depth.tsv. The action names the coarsest resolution that reads
     every map within it. `equal`: (depth, finer) of the maps drawn to equal depth, when the call
     was redone on them: one problem says both, full depth and equal depth apart (drawn maps are sparser, so more of
-    them are finer), not one problem a branch with other counts; the head counts the maps the text names finer.
-    `pooled`: (summary column, its values) of a measure that averages many windows a row (`pools:` in its
-    definition: a pile-up over loops or sites): each value pools the contacts of that many windows, so the rule, which
-    is about one bin's contacts, says how sparse each window is, not how noisy the averaged value is."""
-    rule = 'the smallest bin size with >= 80 % of bins holding >= 1,000 contacts, Rao et al. 2014'
+    them are finer), not one problem a branch with other counts; the head counts the maps the text names finer."""
+    rule = ('the smallest bin size with >= 80 % of bins holding >= 1,000 contacts, Rao et al. 2014, a per-bin criterion '
+            'for local features')
 
     def part(depth, finer):
         res = {n: depth[n].get('map_resolution_bp') for n in finer}
@@ -695,24 +726,13 @@ def resolution_problem(depth, finer, resolution, ds_name, equal=None, pooled=Non
     if not n:            # no map counted finer: the maps named are those whose resolution is not known
         n = len(items)
     coarsest = max(known.values()) if known else None
-    means = ('bins at this layer hold fewer contacts than the rule asks; values there carry more sampling noise, most '
-             'in the sparsest maps' if known or below else 'whether bins at this layer hold the contacts the rule asks '
-             'is not known for these maps')
-    action = ((f'a coarser resolution= at or above {rs.size(int(coarsest))} reads every map within it; ' if known else '')
+    means = ('individual bins at this layer hold fewer contacts than the per-bin rule asks; local per-bin features and '
+             'single-bin values carry more sampling noise, most in the sparsest maps (aggregate readings that pool '
+             'across chromosomes, classes or many windows are not governed by this per-bin cutoff)' if known or below
+             else 'whether bins at this layer hold the contacts the per-bin rule asks is not known for these maps')
+    action = ((f'a coarser resolution= at or above {rs.size(int(coarsest))} reads every map within the per-bin rule; ' if known else '')
               + (f'no stored size of {len(below)} of these maps passes the rule; ' if below else '')
               + f'hic samples {ds_name} --depth gives each map\'s resolution')
-    if pooled:
-        column, values = pooled
-        counts = sorted(float(v) for v in values if rs.is_number(v))
-        whole = lambda x: f'{int(round(x)):,}'
-        many = whole(counts[0]) if counts[0] == counts[-1] else f'{whole(counts[0])} to {whole(counts[-1])}'
-        text += (f'. This measure averages {many} windows a row ({column}): each value pools the contacts '
-                 'of that many windows, so the rule says how sparse one window is, not how noisy the averaged value is')
-        means = ('each window holds few contacts at this layer; the average over the windows carries less sampling '
-                 'noise than one bin, and the range over replicate maps shows how much it moves')
-        action = ('compare over the replicate maps gives the range of the averaged value; ' + action.replace(
-            'reads every map within it', 'reads every map within the rule, at bins coarser than the features read at '
-            f'{rs.size(resolution)}'))
     return rs.problem('resolution', 'map resolution', text + '.', means, action, n=n, of=len(depth), unit='maps',
                       items=items)
 
@@ -730,6 +750,10 @@ def targets(depth, names):
     """{chrom: lowest cis contacts among `names`} over the chromosomes every map has (map_depth chroms tables). A
     chromosome is matched with or without 'chr' (an archived map named '1' beside reprocessed ones named 'chr1'), and
     its target is given under every map's own spelling, so each map's draw finds its own names."""
+    return _minimum_targets(_chromosome_depths(depth, names), names)
+
+
+def _chromosome_depths(depth, names):
     per = {}
     for n in names:
         path = depth[n].get('chroms_table')
@@ -738,12 +762,44 @@ def targets(depth, names):
         with open(path) as handle:
             per[n] = {bare_chrom(r['chrom']): (r['chrom'], float(r['cis_contacts']))
                       for r in csv.DictReader(handle, delimiter='\t')}
-    common = set.intersection(*[set(v) for v in per.values()])
+    return per
+
+
+def _minimum_targets(per, names):
+    common = set.intersection(*(set(per[n]) for n in names))
     out = {}
     for c in common:
         low = int(min(per[n][c][1] for n in names))
         out.update({per[n][c][0]: low for n in names})
     return dict(sorted(out.items()))
+
+
+def target_size(targets):
+    # A target may be listed under both spellings so that each input map can find it.
+    counts = {bare_chrom(c): v for c, v in targets.items()}
+    return sum(counts.values()), len(counts)
+
+
+def draw_targets(depth, names, by_label):
+    """One target for all selected maps. For a series, also give the targets of independent two-condition calls
+    (Abramo et al. 2019, time course; Yardımcı et al. 2019, pairwise). Each pair keeps all its selected replicates."""
+    per = _chromosome_depths(depth, names)
+    common = _minimum_targets(per, names)
+    groups = {}
+    for n in names:
+        if n not in by_label or not by_label[n].condition:
+            return common, []
+        groups.setdefault(by_label[n].condition, []).append(n)
+    if len(groups) < 3:
+        return common, []
+    group_cis, _ = target_size(common)
+    rows = []
+    for a, b in combinations(groups, 2):
+        selected = groups[a] + groups[b]
+        cis, chroms = target_size(_minimum_targets(per, selected))
+        rows.append({'condition_a': a, 'condition_b': b, 'group_target_cis': group_cis,
+                     'pair_target_cis': cis, 'pair_chromosomes': chroms, 'samples': ','.join(selected)})
+    return common, rows
 
 
 DEPTH_COLUMNS = ('cis_contacts', 'cis_ratio_a_over_b')
@@ -866,9 +922,10 @@ def drawn_line(spec, draws, compared, targets, cols, branches, gaps=''):
     """The card's equal-depth line of a call redone on drawn maps: how they were drawn, the columns beside the
     full-depth ones (`gaps`: what they lack, equal_gaps) and each branch's card."""
     errors = [e for b in branches for e in b.errors]
+    cis, chroms = target_size(targets)
     return (f'Equal depth (depth_draws={draws}; ' + (spec.get('source') or 'asked by the caller') + '): every map drawn '
             f'per chromosome (cis) to the lowest cis contacts among the {len(compared)} compared maps '
-            f'({rs.g(sum(targets.values()))} cis contacts on {len(targets)} chromosomes; trans dropped), rebalanced '
+            f'({rs.g(cis)} cis contacts on {chroms} chromosomes; trans dropped), rebalanced '
             'cis, and the measure redone; ' + ', '.join(f'{c}{EQUAL}' for c in cols[:6]) + ' beside the full-depth '
             'columns' + (' (mean over draws, with _min/_max)' if draws > 1 else '') + (f'; {gaps}' if gaps else '')
             + '. Card: '

@@ -6,7 +6,7 @@ the last line of a bare `hic`) and the ledger as a table (`hic ledger`).
       a process of its own, hicrun.detach): a line when its step or its jobs done change (looked at every minute; the
       time since it started, its jobs done of those handed out so far), then its run log line and the RESULT.md to read.
       It stops after --max (default 9 minutes, under a coding agent's longest shell call) and says to run it again.
-      Without an id: every call running in the work folder now.
+      Without an id: calls running in this session, or standalone calls when outside a session.
   hic history [-n 20]   one line per `hic ask` session and per call made outside one, oldest first, in local time; a
                         session counts its calls (with a result, failed, stopped without a result) and names each call
                         that was killed or stopped under it
@@ -135,12 +135,17 @@ def call_of(key, work=None):
     return found[-1] if found else None
 
 
+def _own_records(work):
+    session = runlog.session_id(work)
+    return [r for r in records(work) if r.get('session_id') == session]
+
+
 def _find(key, work):
     """The call records `hic wait` waits for: those running now (no key), one by id (or its start), or the record
     of a run log number. Returns (records, line): line is a run log line for a number with no record."""
-    recs = records(work)
     if key is None:
-        return [r for r in recs if state(r) == 'running'], None
+        return [r for r in _own_records(work) if state(r) == 'running'], None
+    recs = records(work)
     found = [r for r in recs if r['id'].startswith(key)]
     if found:
         return found[-1:], None
@@ -180,7 +185,7 @@ def wait(key=None, most=WAIT_MAX, every=WAIT_EVERY, work=None, out=None, sleep=t
             f'{line["result"]}')
         return 1 if line['status'] == 'failed' else 0
     if not recs:
-        last = records(work)
+        last = _own_records(work)
         out('hic wait: no call is running in ' + str(Path(work or config.work())) +
             (f'; the last one: {end_line(last[-1])[len("hic wait: "):]}' if last else ''))
         return 0

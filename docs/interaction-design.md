@@ -183,9 +183,8 @@ Each part below gives its responsibility, what it holds, what it leaves to other
   The definition page is read in two parts: the brief entry to choose, the rest with `--detail` before a call. In the four real runs after the three-step change each still had one step cut at the
   client's 40 kB, all from several whole pages printed in one step; with the two parts a plan-only run read 79 kB
   before its first call against 129 kB (no step cut, no text read twice), and no information left the pages: each
-  section is in the part where it is used (a query's steps in full under `--detail`). The guide does not say how many
-  names to give at once: in the real runs the agent sent several describe commands in one step either way, and when a
-  step is cut it reads the cut pages again, so nothing is lost but bytes (one run: one cut step, 39 kB read twice).
+  section is in the part where it is used (a query's steps in full under `--detail`). Use one `hic describe --detail a b c`, most important name
+  first. Parallel detail commands can overflow the client reply. Run the printed continuation in a separate call.
 
 ### 5.3 Asset definition page
 
@@ -204,7 +203,7 @@ Each part below gives its responsibility, what it holds, what it leaves to other
   - the other parameters; its output tables and their columns; sources; cost; where the definition and code are.
 - **Leaves to the call result:** anything that depends on this call's data.
 - **Several pages in one output** print whole in the order named while the output stays under about 6,000 tokens;
-  each further page is named with its size and the command that prints it whole. A text a page above printed word
+  one follow-up command gives the count and names of remaining pages. A text a page above printed word
   for word (a parameter's meaning, source or other value, the call's `units=` or `depth_draws=` line, the region
   figure line) is named, `as on <page> above`; defaults, choices, decisions, rules and Read first are printed on
   every page. Why: a shell output past the agent's budget is cut in the middle, and 48 of the cut outputs of the
@@ -259,10 +258,8 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      default hicrun resolved, what an `auto` rule picked (in how many of how many), a parameter marked `decision:`
      at its default (a measure's or a query's), whether a measure that follows depth was redone at equal depth (a measure not marked as
      following depth says nothing about depth: the library settled it). A measure whose `depth_sensitive` has
-     `draws: 0` and a `why_off` has settled that depth leaves its expected value alone: maps of different depth give
-     a choice line, `depth_draws = 0 (default): not redone at equal depth although the maps differ in depth (<ratio>),
-     because <why_off>; depth_draws=1 redoes it`, not a depth problem (the loop_strength depth problem used to say
-     both that depth does not move the expected value and that a difference can come from depth). On the page the
+     `draws: 0` and `why_off` explains the full-depth choice. With `reading` the result table gives the cis range,
+     the ratio, its meaning and the equal-depth option. On the page the
      Choices are one line, in four groups: the agent's values `(yours)`; the defaults this call's data put in question
      `(default, the data decide)`; the decisions at their default `(default, a decision)` (why each was chosen is on
      the definition page, not printed on every call); then the rest. A decision taken on a fact of this call carries it
@@ -382,8 +379,8 @@ Each part below gives its responsibility, what it holds, what it leaves to other
      `sign_differs.tsv` (every row of the other sign, when a third column names some), a measure's other tables,
      `depth.tsv`, `steps.tsv` for a query, `CARD.md`.
 - **Problems are structure where they are found.** hicrun makes each one where it learns of it (a failed job, a
-  conversion that left a map out, balancing recovered or not converged, a read layer finer than a map's resolution,
-  maps of different depth not redone, a method flag, a design whose p counts genes). The measure's YAML adds
+  conversion that left a map out, balancing recovered or not converged, a per-bin measure finer than map resolution,
+  a depth check that requires action, a method flag, a design whose p counts genes). The measure's YAML adds
   `problems:` checks over its summary columns, judged per sample and merged into one item; a check's `facts:`
   columns print this call's values (a range over the samples where it holds), the facts to judge it by, so a
   fact does not have to pose as a beside reading. A check's `when` can also read `units_per_condition` (the units of
@@ -562,8 +559,8 @@ the agent starts the call with its shell tool's own background mode and runs `hi
 say this once, and say not to poll job folders or loop on `sleep`.
 
 - **What it prints.** A line when the step or the jobs done change, and for a minute in which nothing moved one short line
-  with the time so far and the step it waits on (checked every minute) for each call running in the work folder (or the one named by its call id or
-  run log number): the step, the time since it started, the jobs done of those handed out so far (a query hands out
+  with the time so far and the step it waits on (checked every minute) for running calls in the current session, or standalone
+  calls outside a session (give call ids or run log numbers to select calls explicitly): the step, the time since it started, the jobs done of those handed out so far (a query hands out
   each step's jobs when the step starts, so the count grows). When the call ends: its run log line and the path of
   its call result, to read whole. After `--max` (default 9 minutes, under the longest shell call of Claude Code and
   Codex) it says the call is still running and to run it again; exit status 0 ended, 1 failed or gone, 3 still running.

@@ -153,9 +153,51 @@ READING_KEYS = {'column', 'table', 'where', 'answers', 'differs_by', 'of', 'abse
 # `direction: true` on a signed across reading: the row of the reading it reads along says whether each row's direction
 # state holds at every value of the choice (a flank comparison at several flank widths)
 ACROSS_KEYS = {'table', 'column', 'by', 'param', 'at', 'answers', 'of', 'where', 'differs_by', 'why_empty', 'neutral',
-               'basis', 'direction'}
+               'basis', 'direction', 'value_notes'}
 AUTO_KEYS = {'rule', 'source', 'needs', 'fallback', 'fallback_means', 'means', 'scope'}
 PROBLEM_KEYS = {'kind', 'when', 'object', 'count', 'facts', 'means', 'action', 'table', 'when_source', 'registered_input'}
+
+
+def _check_beside_input(record, spec, bad):
+    """A second per-sample summary made from another measure's input."""
+    def name(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    def clauses(field, when, params=None):
+        items = when if isinstance(when, list) else [when]
+        if not items or any(not isinstance(c, dict) or any(not name(k) or (params is not None and k not in params)
+                                                         for k in c) for c in items):
+            bad(field, 'a mapping of parameters to values or a list of such mappings')
+
+    if not isinstance(spec, dict) or set(spec) - {'input', 'when', 'params', 'inherit', 'inputs', 'sources'}:
+        bad('beside_input', 'a mapping with input, params, inherit, sources and optional when and inputs')
+    if not name(spec.get('input')) or spec['input'] not in (record.get('inputs') or {}):
+        bad('beside_input.input', 'must name a measure input')
+    columns = (record.get('summary') or {}).get('columns') or []
+    main = ((record.get('readings') or {}).get('main') or {}).get('column')
+    if record.get('per') != 'sample' or main not in columns:
+        bad('beside_input', 'requires a per-sample measure with its main column in the summary')
+    params = record.get('parameters') or {}
+    for key in ('params', 'inherit', 'inputs'):
+        names = spec.get(key, [] if key == 'inputs' else None)
+        if not isinstance(names, list) or not all(name(k) for k in names):
+            bad(f'beside_input.{key}', 'a list of names')
+    if set(spec['params']) - set(params):
+        bad('beside_input.params', 'must name parameters of this measure')
+    clauses('beside_input.when', spec.get('when', {}), params)
+    if not isinstance(spec.get('sources'), dict) or not spec['sources']:
+        bad('beside_input.sources', 'a mapping from each source measure to its companion')
+    required = {'measure', 'column', 'answers', 'given_answers'}
+    for source, rule in spec['sources'].items():
+        field = f'beside_input.sources.{source}'
+        if (not name(source) or not isinstance(rule, dict) or set(rule) - required - {'series', 'when'}
+                or not all(name(rule.get(k)) for k in required)):
+            bad(field, 'a source measure with measure, column, answers, given_answers and optional series and when')
+        if rule['column'] in columns:
+            bad(f'{field}.column', 'must be a new column beside the summary')
+        if not isinstance(rule.get('series', False), bool):
+            bad(f'{field}.series', 'true or false')
+        clauses(f'{field}.when', rule.get('when', {}))
 
 
 def check_record(record):
@@ -185,6 +227,20 @@ def check_record(record):
                                    and set(joined) <= set(record.get('inputs') or {})):
         bad('joined_inputs', 'two or more of the measure\'s inputs whose objects it joins (read on the chromosomes '
                              'every one of them covers)')
+    companions = record.get('companion_tables')
+    if companions is not None:
+        inputs = set(record.get('inputs') or {})
+        if not isinstance(companions, dict):
+            bad('companion_tables', 'a mapping {input: {from: input, table: output table}}')
+        for dest, spec in companions.items():
+            if (dest not in inputs or not isinstance(spec, dict) or set(spec) != {'from', 'table'}
+                    or spec['from'] not in inputs or not isinstance(spec['table'], str) or not spec['table']):
+                bad(f'companion_tables.{dest}', 'an optional input bound from another input\'s MeasureResult table '
+                                                '({from: <input>, table: <output table>})')
+    compare = record.get('compare')
+    if compare is not None and (not isinstance(compare, dict) or set(compare) - {'reference_spread', 'row_keys'}
+                                or not all(isinstance(v, str) and v.strip() for v in compare.values())):
+        bad('compare', 'a mapping with reference_spread or row_keys explanatory text')
     readings = record.get('readings')
     if readings is not None:
         if not isinstance(readings, dict) or 'main' not in readings:
@@ -264,6 +320,9 @@ def check_record(record):
                 bad(field, f'unknown keys {sorted(extra)} ({", ".join(sorted(ACROSS_KEYS))})')
             if tables and a['table'] not in tables:
                 bad(f'{field}.table', f'{a["table"]!r} is not an output table ({", ".join(sorted(tables))})')
+            notes = a.get('value_notes', {})
+            if not isinstance(notes, dict) or not all(isinstance(v, str) and v.strip() for v in notes.values()):
+                bad(f'{field}.value_notes', 'a mapping from choice values to text')
             if ('param' in a) == ('at' in a):
                 bad(field, 'one of param: (the parameter whose value in this call is the main reading\'s value of by) '
                            'or at: (that value, when the choice is not a parameter)')
@@ -285,6 +344,8 @@ def check_record(record):
                 x = of[x]
             if x in seen:
                 bad('readings.beside', f'the of: chain {" -> ".join(map(str, seen + [x]))} comes back to itself')
+    if 'beside_input' in record:
+        _check_beside_input(record, record['beside_input'], bad)
     params = record.get('parameters') or {}
 
     def on_params(field, when):
@@ -307,6 +368,10 @@ def check_record(record):
                                   'that read trans contacts with the map\'s balancing weights')
         for i, when in enumerate(trans):
             on_params(f'balanced_trans[{i}]', when)
+    scope = record.get('resolution_scope')
+    if scope is not None and scope not in ('per_bin', 'aggregate'):
+        bad('resolution_scope', "'per_bin' (local features governed by Rao et al. 2014 per-bin map resolution) or "
+                                "'aggregate' (readings that pool across chromosomes, classes or many windows)")
     registered = record.get('registered_inputs') or {}
     if not isinstance(registered, dict):
         bad('registered_inputs', 'a mapping from input name to a registered set type and role')
@@ -362,6 +427,13 @@ def check_record(record):
             continue
         if 'decision' in entry and not isinstance(entry['decision'], str):
             bad(f'parameters.{name}.decision', 'one sentence: why this value, what the other one changes, when to change it')
+        if 'layers' in entry:
+            bounds = entry['layers']
+            if (not isinstance(bounds, dict) or set(bounds) != {'min', 'max'}
+                    or not all(isinstance(bounds[k], int) and not isinstance(bounds[k], bool) and bounds[k] > 0
+                               for k in ('min', 'max'))
+                    or bounds['min'] > bounds['max']):
+                bad(f'parameters.{name}.layers', 'a mapping {min: bp, max: bp} of positive integers (min <= max)')
         if 'auto' in entry:
             auto = entry['auto']
             if not isinstance(auto, dict) or not auto.get('rule'):
@@ -437,14 +509,15 @@ def _initials(column):
 FEWEST_UNITS = 3          # values a side below which a range is no evidence of spread (replicates_are_the_unit)
 
 
-def intervals(row, column, named=False):
+def intervals(row, column, named=False, *, row_fallback=True):
     """[(low, high)] this row gives for its value of `column`, block interval first: `<column>_block_low/_high`, then
     `<column>_low/_high` and `<column>_ci_low/_high`, each also with the column's initials (md_block_low for
     median_difference); else the row's own `block_low/high`, `ci_low/high` or `pair_min/max` (the range over library
     pairs), read as the interval of the row's one value (a contrast row, a compare row). A block interval comes first
     because the object bootstrap behind `<column>_low/_high` treats the objects as independent. A range over fewer
     than FEWEST_UNITS library pairs (`n_pairs`) is two values, not an interval, and is left out. `named`: [(low, high,
-    what)], what = 'block interval', 'interval', 'CI' or 'library pairs'."""
+    what)], what = 'block interval', 'interval', 'CI' or 'library pairs'. Set row_fallback=False for
+    supporting columns that cannot inherit the row's main interval."""
     what = {'_block_low': 'block interval', '_low': 'interval', '_ci_low': 'CI', 'block_low': 'block interval',
             'ci_low': 'CI', 'pair_min': 'library pairs'}
     out = []
@@ -455,7 +528,7 @@ def intervals(row, column, named=False):
             a, b = num(row.get(lo)), num(row.get(hi))
             if a is not None and b is not None:
                 out.append((a, b, what[f'{kind}_low']))
-    if not out:
+    if not out and row_fallback:
         pairs = num(row.get('n_pairs'))
         for lo, hi in ROW_INTERVALS:
             if lo == 'pair_min' and pairs is not None and pairs < FEWEST_UNITS:
@@ -1054,9 +1127,9 @@ def direction_by_value(groups, column, by, keys, neutral, group=False):
     return f'direction differs by {by} ({vals}): ' + '; '.join(row(k, d) for k, d in states.items())
 
 
-def interval_text(row, column):
+def interval_text(row, column, *, row_fallback=True):
     """'block interval -0.03 to 0.04' of the first interval a row gives for a column (intervals), or ''."""
-    got = intervals(row, column, named=True)
+    got = intervals(row, column, named=True, row_fallback=row_fallback)
     return f'{got[0][2]} {g(got[0][0])} to {g(got[0][1])}' if got else ''
 
 
@@ -1067,7 +1140,7 @@ def basis_text(row, column, spec=None):
     parts = [interval_text(row, column)]
     for c in (spec or {}).get('basis') or []:
         if num(row.get(c)) is not None:
-            inner = interval_text(row, c)
+            inner = interval_text(row, c, row_fallback=False)
             parts.append(f'{c} {g(row.get(c))}' + (f' ({inner})' if inner else ''))
         elif str(row.get(c) or '').strip() not in ('', 'nan', 'NaN', 'None'):     # a text basis: said as written
             parts.append(f'{c}: {row.get(c)}')
@@ -1185,6 +1258,14 @@ def readings(record, values, jobs, equal=None, params=None, draws=1):
     return out
 
 
+def _display_ids(key, row, ids):
+    """Include numeric identifiers in condition groups without changing the keys used to pair readings."""
+    if not ids:
+        return key
+    fields = dict(key)
+    return key + tuple((n, str(row[n])) for n in ids if n not in fields and is_number(row.get(n)))
+
+
 def _item(role, r, record, full, group):
     where = r.get('where') or {}
     item = {'role': role, 'column': r['column'], 'table': r.get('table'), 'file': _file_of(record, r.get('table')),
@@ -1197,6 +1278,9 @@ def _item(role, r, record, full, group):
                                             if num(v) is None and row.get(r['why_empty']) not in (None, '', 'nan')))
             if r.get('why_empty') else []}
     table = r.get('table') or (record.get('summary') or {}).get('table')
+    item['id_columns'] = id_columns(record, table)
+    if item['id_columns']:
+        item['display_keys'] = [_display_ids(k, row, item['id_columns']) for k, _, row in full]
     pivot = ((record.get('outputs') or {}).get(table) or {}).get('side_by_side')
     if pivot:
         ids = list(dict.fromkeys(['sample', 'condition', *id_columns(record, table)]))
@@ -1271,6 +1355,19 @@ def _across(record, spec, a, values, jobs, params, group, change):
     by = a['by']
     rows = reading_rows(record, {**a, 'where': dict(a.get('where') or {})}, values, jobs)
     groups = across_values(rows, by)
+    # A per-sample job's side table can omit the condition carried on its summary.
+    conditions = {r['sample']: r['condition'] for r in values if r.get('sample') and r.get('condition')}
+
+    ids = id_columns(record, a['table'])
+
+    def display_key(key, row):
+        key = _display_ids(key, row, ids)
+        fields = dict(key)
+        sample = fields.get('job')
+        if not group and sample in conditions and 'condition' not in fields:
+            return (*key, ('condition', conditions[sample]))
+        return key
+
     at = across_at(a, record, params)
     ref = next((v for v in groups if same_value(v, at)), None)
     base = across_of(spec, a)
@@ -1281,7 +1378,10 @@ def _across(record, spec, a, values, jobs, params, group, change):
             'differs_by': a.get('differs_by') or f'{choice} (the values in {file}, column {by})',
             'name': f'{a["column"]} across {choice}', 'base': reading_name(base), 'group': group,
             'values': list(groups), 'per': record.get('per'), 'opposite_at': {},
-            'at_rows': {v: [(k, val, basis_text(row, a['column'], a), _why(row, a)) for k, val, row in groups[v]]
+            'id_columns': ids,
+            'value_notes': {str(k): v for k, v in a.get('value_notes', {}).items()},
+            'at_rows': {v: [(display_key(k, row), val, basis_text(row, a['column'], a), _why(row, a))
+                            for k, val, row in groups[v]]
                         for v in groups},
             'rows': [(k, v) for k, v, _ in rows]}
     neutral = neutral_of(a, change)
@@ -1318,11 +1418,13 @@ def across_rows(item):
         label = f'{item["column"]} at {item["by"]}={v}' + (' (main)' if v == item['ref'] else '')
         value, third = reading_value({'role': 'across', 'rows': [(k, x) for k, x, *_ in rows],
                                       'basis': [w or t for _, _, t, w in rows], 'group': item.get('group'),
+                                      'id_columns': item.get('id_columns'),
                                       'why_empty': list(dict.fromkeys(w for *_, w in rows if w)),
                                       'absent': f'its rows in {item["file"]} are empty', 'file': item['file']})
         paired, other = item['opposite_at'].get(v, (0, []))
         fact = opposite_text(f'{item["by"]}={item["ref"]}', paired, other, keys=[k for k, *_ in rows])
-        out.append((label, value, '; '.join(x for x in (third, fact) if x)))
+        note = item.get('value_notes', {}).get(v)
+        out.append((label, value, '; '.join(x for x in (third, note, fact) if x)))
     if len(shown) < len(vals):
         out.append((f'{item["column"]} at the other values of {item["by"]}',
                     f'{len(vals) - len(shown)} more values in {item["file"]}', ''))
@@ -1355,7 +1457,7 @@ def ranked_text(item, shown=4):
     feature=y': a measure's `by` columns in order) gets one line per group of all its by columns but the last, each
     with the ends of its rows. None when the keys do not tell the rows apart or name positions (a track's bins, whose
     extremes are no comparison the call was asked for): the range then."""
-    keys = [k for k, _ in item['rows']]
+    keys = item.get('display_keys') or [k for k, _ in item['rows']]
     if len(set(keys)) < len(keys) or any(n in POSITIONS for k in keys for n, _ in k):
         return None         # rows not told apart, or rows at positions (a track's bins): their ends name no comparison
     labels = _row_labels(keys, group=item.get('group'))
@@ -1368,7 +1470,7 @@ def ranked_text(item, shown=4):
     entries = [(labels[i], item['rows'][i][1], basis[i], against[i]) for i in idx]
     if _one_row_a_condition(keys):     # the conditions the call names, each one, in the call's order
         numbers += '; by condition in the call\'s order: ' + ', '.join(_entry(*e) for e in entries)
-    elif (by_cond := _by_condition([keys[i] for i in idx], entries)) is not None:
+    elif (by_cond := _by_condition([keys[i] for i in idx], entries, item.get('id_columns'))) is not None:
         numbers += '; by condition in the call\'s order: ' + by_cond
     else:
         numbers += '; ' + _ends(entries, max(shown, ROWS_LISTED))
@@ -1469,6 +1571,19 @@ def pair_order_text(item):
             'the others (mean with them): ' + ', '.join(f'{a} {g(means[a])}' for a in low))
 
 
+def _empty_reasons(reasons):
+    """Collect repeated 'shared clause, observation: explanation' around the distinct observations."""
+    groups = {}
+    for reason in reasons:
+        body, colon, end = reason.rpartition(': ')
+        start, comma, detail = body.rpartition(', ')
+        if colon and comma:
+            groups.setdefault((start + comma, colon + end), []).append(detail)
+        else:
+            groups.setdefault(('', ''), []).append(reason)
+    return '; '.join(start + '; '.join(details) + end for (start, end), details in groups.items())
+
+
 def reading_value(item, shown=4, failed=False):
     """(value, third column) of one reading on the page: one row, its value and its basis (basis_text); up to `shown`
     rows, each by name with its value and basis; more, the rows ranked with both ends named (`ranked_text`), or their
@@ -1480,6 +1595,7 @@ def reading_value(item, shown=4, failed=False):
     empty = not vals or all(v is None or str(v).strip() in ('', 'nan', 'NaN') for v in vals)
     if empty:
         value = ('no value: the jobs failed (Problems: failed jobs)' if failed else
+                 'no value: ' + _empty_reasons(item['why_empty']) if item.get('why_empty') and item['role'] == 'across' else
                  'no value: ' + '; '.join(item['why_empty'][:2]) if item.get('why_empty') else
                  f'no value: {item["absent"]}' if item.get('absent') else
                  f'no value: no row of {item["file"]} holds it in this call')
@@ -1614,7 +1730,7 @@ ROWS_A_CONDITION = 3       # a condition with up to this many rows lists each; m
 ROWS_A_CONDITION_ENDS = 2  # ... and the rows at each end of that range by name
 
 
-def _by_condition(keys, entries):
+def _by_condition(keys, entries, ids=None):
     """'WT 2.34 to 3.01 (5 rows); ΔHDAC8 rep1 2.92, rep2 2.73; ...' of rows that carry their condition, two to
     CONDITIONS_LISTED conditions and more rows than conditions (samples, or samples by chromosome): each condition in
     the call's order (the order of its first row), its rows by name with value and basis up to ROWS_A_CONDITION, else
@@ -1626,18 +1742,34 @@ def _by_condition(keys, entries):
     said once after the condition ('ΔHDAC8 batch=B1: HDAC8KO_G1_rep1 2.92, HDAC8KO_G1_rep2 2.73'), and one that both
     rows at an end of a range name after 'lowest' or 'highest' (_shared_parts); the sample and every part that differs
     stay on the row. None when a row has no condition."""
-    conds = [dict(_by_parts(k)[0]).get('condition') for k in keys]
-    order = list(dict.fromkeys(conds))
-    if None in conds or not 1 < len(order) <= CONDITIONS_LISTED or len(order) == len(conds):
+    fields = [dict(_by_parts(k)[0]) for k in keys]
+    conds = [d.get('condition') for d in fields]
+    if None in conds or not 1 < len(set(conds)) <= CONDITIONS_LISTED or len(set(conds)) == len(conds):
         return None
+    if ids is None:
+        # Without declared ids, infer only text keys that distinguish rows of the same sample.
+        by_sample = {}
+        for d in fields:
+            sample = d.get('sample') or d.get('job')
+            if sample:
+                by_sample.setdefault(sample, []).append(d)
+        ids = [n for n in dict.fromkeys(n for d in fields for n in d)
+               if any(len({d.get(n) for d in rows}) > 1 for rows in by_sample.values())]
+    sets = [n for n in ids if n not in ('sample', 'job', 'condition') and len({d.get(n) for d in fields}) > 1]
+    groups = [(c, tuple((n, d[n]) for n in sets if n in d)) for c, d in zip(conds, fields)]
     parts = []
-    for c in order:
-        mine = [(k, e) for k, e, x in zip(keys, entries, conds) if x == c]
+    for c, identifiers in dict.fromkeys(groups):
+        mine = [(k, e) for k, e, x in zip(keys, entries, groups) if x == (c, identifiers)]
         own = re.compile(rf'(?:^| )condition={re.escape(str(c))}(?= |$)')
         names = [own.sub('', e[0]).strip() for _, e in mine]
         if not all(names) or len(set(names)) < len(names):        # the condition alone named them: their own labels
             names = _row_labels([k for k, _ in mine])
         shared, names = _shared_parts([k for k, _ in mine], names)
+        for column, value in identifiers:
+            tag = f'{column}={value}'
+            if not re.search(rf'(?:^| ){re.escape(tag)}(?= |$)', shared):
+                shared = f'{tag} {shared}'.strip()
+                names = [re.sub(rf'(?:^| ){re.escape(tag)}(?= |$)', '', n).strip() for n in names]
         head = f'{c} {shared}:' if shared else c
         if len(mine) <= ROWS_A_CONDITION:
             parts.append(f'{head} ' + ', '.join(_entry(n, *e[1:]) for n, (_, e) in zip(names, mine)))
@@ -1818,6 +1950,34 @@ def _decision_lines(calls):
     return out
 
 
+def _strata_section(calls):
+    """Count contrasts by the size of their changes, independently of the problems they raised."""
+    lines = []
+    all_strata = some = none = older = 0
+    for c in calls:
+        for row in c.get('strata', []):
+            if isinstance(row, str):  # earlier run records kept only the sentence
+                older += 1
+                text = row
+            else:
+                text = row['text']
+                if row['larger'] == row['of']:
+                    all_strata += 1
+                elif row['larger']:
+                    some += 1
+                else:
+                    none += 1
+            label = f' ({c["label"]})' if c.get('label') else ''
+            lines.append(f'- Call {c["call"]} {c["name"]}{label}: {text}')
+    if not lines:
+        return []
+    counts = (f'Changes larger than the reference spread in all strata: {all_strata}, '
+              f'in some: {some}, in none: {none}.')
+    if older:
+        counts += f' Earlier contrasts without recorded counts: {older}.'
+    return ['', f'## Changes within strata and differences at the reference ({len(lines)})', counts, '', *lines]
+
+
 def problems_page(calls):
     """PROBLEMS.md of a run from the calls .problems.json holds (hicrun.runlog): every problem the calls raised once,
     keyed by page_key, in three sections (PAGE_SECTIONS): to handle; facts of the maps; the decisions the calls used;
@@ -1853,6 +2013,7 @@ def problems_page(calls):
         out.append('')
     s = PAGE_SECTIONS[2]
     out += [f'## {s} ({len(decisions)})', PAGE_SAID[s], *(decisions or ['(none)'])]
+    out += _strata_section(calls)
     if any(c.get('forks') for c in calls):      # the open forks of calls given as records (hicrun.page)
         from hicrun import page
         out += ['', *page.forks_section(calls)]
@@ -1901,10 +2062,14 @@ def result_rows(rows):
 
 
 def stratum_effects(comparison, condition):
-    """{stratum: effect} of one condition's contrast inside each stratum (its rows of design stratum or
-    stratum_effect, in stratum order), {} with fewer than two: what a stratified test pools, each stratum's own."""
+    """Components of the reported estimate. A paired mean has its own components. The rank-sum
+    rows carry Hodges-Lehmann shifts with their own intervals. Return {} with fewer than two strata."""
     if comparison is None or isinstance(comparison, str):
         return {}
+    main = compared_row(comparison, condition)
+    if main.get('stratum_effects'):
+        effects = json.loads(main['stratum_effects'])
+        return dict(sorted(effects.items())) if len(effects) >= 2 else {}
     out = {}
     for r in comparison.rows:
         if (r.get('contrast', '').startswith(condition + ' vs') and r.get('design') in ('stratum', 'stratum_effect')
@@ -1997,6 +2162,12 @@ def compare_p_text(r):
     return ', '.join(parts)
 
 
+def compare_effect_text(r):
+    effect = f'effect {g(r.get("effect", ""))}'
+    interval = interval_text(r, 'effect')
+    return f'{effect} ({interval})' if interval else effect
+
+
 def test_row_text(r):
     """One comparison row with the test, unit counts, effect and p-values."""
     test = r.get('test') or 'no test'
@@ -2004,7 +2175,15 @@ def test_row_text(r):
         test = test[len('exact '):]
     head = f'{r.get("contrast", "")}: {test}'
     n = f'n {r.get("n_reference", "")}/{r.get("n_condition", "")}' + (f' {r["p_counts"]}' if r.get('p_counts') else '')
-    parts = [n, f'effect {g(r.get("effect", ""))}', compare_p_text(r)]
+    parts = [n, compare_effect_text(r), compare_p_text(r)]
+    if r.get('paired_in_unpaired') and str(r.get('method', '')).startswith(('rank_sum_samples', 'van_elteren')):
+        parts[1] += (' (weighted Hodges-Lehmann shifts)' if r.get('design') == 'strata' else ' (Hodges-Lehmann shift)')
+    if r.get('stratum_weights') and r.get('stratum_effects'):
+        effects = json.loads(r['stratum_effects'])
+        weights = json.loads(r['stratum_weights'])
+        scale = 'log2 ' if r.get('effect_kind') == 'log2_ratio' else ''
+        parts.append(f'mean {scale}differences by stratum (weight in parentheses) ' + ', '.join(
+            f'{s} {g(v)} ({g(weights[s])})' for s, v in sorted(effects.items())))
     if r.get('design') == 'within_stratum' and r.get('stratum_effects'):
         try:
             each = ', '.join(f'{k} {g(v)}' for k, v in json.loads(r['stratum_effects']).items())

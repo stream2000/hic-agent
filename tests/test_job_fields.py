@@ -4,6 +4,7 @@ sample's map normalization (its record, else the registration's defaults), a dat
 inputs bound from results, and an image's interpreter (images.yaml `interpreter:`, for an image without Python). Each
 that changes a result is in the key when set and absent when not, so a job that does not get it keeps its key; sources
 name where an input came from and are not keyed (the bound path already names the job folder that wrote it)."""
+import hashlib
 import json
 import types
 from pathlib import Path
@@ -14,8 +15,8 @@ import yaml
 from hicrun import api, catalog, config, data, maps, run
 from hicrun.run import JobResult
 
-PY = {'local': 'py.sif', 'sha256': 'abc', 'size': 10, 'python': '/usr/bin/python3'}
-R = {'local': 'r.sif', 'sha256': 'def', 'size': 10, 'python': '/usr/bin/false', 'interpreter': ['Rscript']}
+PY = {'local': 'py.sif', 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10, 'python': '/usr/bin/python3'}
+R = {'local': 'r.sif', 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10, 'python': '/usr/bin/false', 'interpreter': ['Rscript']}
 LG = ['LGI', 'LGII', 'LGIII', 'LGIV', 'LGV', 'LGVI', 'LGVII']
 
 

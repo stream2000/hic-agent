@@ -6,8 +6,9 @@ The analysis (what an agent runs):
   hic list [keyword]                          every composite analysis, analysis and method note, one line each, by
                                               keyword (an analysis area such as compartments, or a narrower one)
   hic describe <name> [<name> ...]            for choosing: what each answers, what not, a composite analysis's steps
-  hic describe <name> --detail                for running one, before you write its call: parameters, choices,
-                                              readings, limits, the call, outputs, sources (not what the first part gives)
+  hic describe --detail <name> [<name> ...]   before writing calls, give all names in one command, most needed first.
+                                              Parallel commands can overflow a single reply. Run the suggested
+                                              follow-up separately for remaining pages (parameters, readings, outputs).
   hic describe --api                          the call contract of import hicrun (signatures, argument values, result
                                               fields and methods), generated from the code
   hic datasets                                registered datasets
@@ -328,7 +329,12 @@ def _main(argv):
     parser = argparse.ArgumentParser(prog='hic', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('list'); p.add_argument('keyword', nargs='?')
-    p = sub.add_parser('describe'); p.add_argument('names', nargs='*'); p.add_argument('--detail', action='store_true')
+    p = sub.add_parser('describe', description=(
+        'Choose with hic describe a b c. Before writing calls, run hic describe --detail a b c once, most needed '
+        'first. Parallel commands can overflow a single reply. Run the suggested follow-up separately for '
+        'remaining pages.'))
+    p.add_argument('names', nargs='*', help='one or more measures, queries or method notes')
+    p.add_argument('--detail', action='store_true', help='show whole definition pages within one shared output budget')
     p.add_argument('--code', action='store_true', help='with --detail: print the code behind the one analysis named, numbered')
     p.add_argument('--from-line', type=int, default=1, help='with --code: start at this line (a long file comes in parts)')
     p.add_argument('--api', action='store_true')

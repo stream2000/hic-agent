@@ -68,6 +68,14 @@ def _yardstick(larger, effects=(0.031, 0.032), reference=(0.149, 0.167), spread=
                          'effects': dict(zip(('E1', 'E2'), effects)), 'spread': spread, 'larger': larger, 'of': 2}}
 
 
+def test_both_yardstick_lines_show_opposite_directions_without_changing_the_size_count():
+    y = _yardstick(2, effects=(0.07, -0.035))['ko vs wt']
+    for render in (api._yardstick_text, api._against_yardstick):
+        assert 'yes in 2 of 2 (all strata: 1 up, 1 down)' in render(y, 'wt')
+    y = _yardstick(1, effects=(0, -0.035))['ko vs wt']
+    assert '1 of 2 (all strata: 1 down, 1 unchanged)' in api._yardstick_text(y, 'wt')
+
+
 def _chrom_rows():
     rows = []
     for i in range(1, 7):
@@ -114,6 +122,24 @@ def test_a_change_within_the_batch_difference_in_every_batch_is_a_problem_and_in
     out = hicrun.compare(_table(tmp_path / 'chroms.tsv', _chrom_rows()), ds, value='share', reference='wt',
                          pair_by='chrom')
     assert not [p for p in out.problems if p['kind'] == 'validity']
+    summary = (tmp_path / 'work' / 'PROBLEMS.md').read_text().split('## Changes within strata')[-1]
+    assert 'in all strata: 0, in some: 1, in none: 1.' in summary.split('- Call 1')[0]
+    assert 'Call 1 v' in summary and 'no in 0 of 2' in summary
+    assert 'Call 2 share' in summary and '1 of 2' in summary
+
+
+def test_reference_note_cannot_suppress_the_validity_problem_or_stratum_readings(tmp_path, fake_job):
+    ds = _registry(tmp_path)
+    record = {'compare': {'reference_spread': 'The reference spread describes the baseline.'}}
+    values = api.MeasureResult('reach', record, {}, {}, {}, tmp_path, ds)
+    _table(values.values_path, [{'sample': s.name, 'distance': i} for i, s in enumerate(ds.samples())])
+    fake_job.facts = {'yardstick': _yardstick(0, effects=(0.01, -0.01))}
+    out = hicrun.compare(values, ds, value='distance', reference='wt')
+    assert [p['object'] for p in out.problems if p['kind'] == 'validity'] == ['difference between batch']
+    for text in (out.text, (out.folder / 'CARD.md').read_text(), (tmp_path / 'work' / 'PROBLEMS.md').read_text()):
+        assert 'no in 0 of 2 (all strata: 1 up, 1 down)' in text
+        assert 'E1 0.01, E2 -0.01' in text and 'wt by batch: E1 0.149, E2 0.167' in text
+        assert record['compare']['reference_spread'] in text
 
 
 def test_pair_by_chrom_prints_the_change_paired_inside_each_batch(tmp_path, fake_job):

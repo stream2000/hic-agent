@@ -7,7 +7,7 @@ import yaml
 
 import hicrun
 from hicrun import api
-from hicrun.result import P_COLUMNS, compared_row
+from hicrun.result import P_COLUMNS, compared_row, problems_page
 from hicrun.run import JobResult
 
 COLS = ['contrast', 'scope', 'test', 'design', 'primary', 'n_reference', 'n_condition', 'effect', 'p', 'p_floor',
@@ -107,6 +107,19 @@ def _cmp(**contrasts):
     return api.CompareResult(folder=None, rows=rows, design={'reference': 'A'}, yardstick=y)
 
 
+def test_strata_summary_counts_each_keyed_contrast_and_preserves_earlier_lines():
+    above = _cmp(B_A=(0.4, (0.3, 0.5)), C_A=(0.5, (0.4, 0.6)))
+    for y in above.yardstick.values():
+        y['larger'] = 2
+    out = _cmp()
+    out.by_key = {(('part', 'left'),): above, (('part', 'right'),): _cmp(B_A=(0.1, (0.1, 0.1)))}
+    page = problems_page([{'call': 1, 'name': 'earlier', 'strata': ['saved reading']},
+                          {'call': 2, 'name': 'score', 'strata': api._strata_lines(out)}])
+    assert 'in all strata: 2, in some: 0, in none: 1.' in page.split('- Call 1')[0]
+    assert 'Earlier contrasts without recorded counts: 1.' in page and 'Call 1 earlier: saved reading' in page
+    assert page.count('Call 2 score: part=left') == 2 and 'Call 2 score: part=right' in page
+
+
 def _forks(main, other, declared=True):
     main.beside['m2'] = other
     main.differs_by['m2'] = 'denominator'
@@ -122,6 +135,8 @@ def test_a_second_denominator_declared_a_fork_opens_one_where_the_two_read_a_con
     got, by_key, forks = _forks(_cmp(B_A=(0.3, (0.3, 0.2))), _cmp(B_A=(0.1, (0.5, -0.4))))
     assert got == [('m1 or m2, B vs A', ['higher (batch S1 higher, S2 higher)', 'higher (batch S1 higher, S2 lower)'])]
     assert forks[0]['choose_by'] == 'which denominator the question asks for'
+    side = by_key[forks[0]['readings'][1]]
+    assert side['label'] == 'm2, B vs A' and 'differs by denominator' in side['basis']
     # alike in every stratum: the two stand side by side, no fork
     assert _forks(_cmp(B_A=(0.3, (0.3, 0.2))), _cmp(B_A=(0.1, (0.5, 0.1))))[0] == []
     # no change against a change is a different reading; a value missing on one side is not
@@ -130,6 +145,23 @@ def test_a_second_denominator_declared_a_fork_opens_one_where_the_two_read_a_con
     assert _forks(_cmp(B_A=(0.3, (0.3, 0.2))), _cmp(B_A=(0.1, (0.5, None))))[0] == []
     # a beside reading not declared a fork opens none, whatever its sign
     assert _forks(_cmp(B_A=(0.3, (0.3, 0.2))), _cmp(B_A=(-0.1, (-0.5, -0.1))), declared=False)[0] == []
+
+
+def test_beside_agreement_requires_each_estimate_inside_the_other_interval():
+    main = _cmp(B_A=(0.3, (0.3, 0.3)))
+    side = _cmp(B_A=(0.2, (0.2, 0.2)))
+    main.rows[0].update(ci_low=.18, ci_high=.38)
+    side.rows[0].update(ci_low=-.12, ci_high=.36)
+
+    def row():
+        _, readings, _ = _forks(main, side, declared=False)
+        return next(r for r in readings.values() if r['section'] == 'beside')
+
+    assert 'CI -0.12 to 0.36' in row()['value'] and 'agree within intervals' in row()['basis']
+    side.rows[0]['ci_high'] = .23  # intervals overlap, but the main estimate lies above this one
+    assert row()['basis'] == 'same sign'
+    side.rows[0]['ci_high'] = None
+    assert row()['basis'] == 'same sign' and 'CI' not in row()['value']
 
 
 def test_the_order_of_the_contrasts_opens_one_fork_over_the_contrasts_both_read():

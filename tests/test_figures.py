@@ -30,6 +30,55 @@ def test_the_reading_is_the_label_of_the_call_that_made_the_job():
     assert figures.call_label(None) is None
 
 
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+def test_tracks_belong_to_the_call_and_declared_layer(tmp_path, monkeypatch, order):
+    name = 'profile'
+    figure = {'name': name, 'measure': 'main', 'tracks': {'track': {}, 'count': {}},
+              'track_scope': 'call', 'track_match': ['scale', 'width']}
+    monkeypatch.setattr(figures, 'catalog', lambda assets: {name: figure})
+    def jobs(call):
+        params = {'scale': 25000 * call, 'width': 500000}
+        def job(label, what, **changes):
+            return figures.Job(label, tmp_path / f'{call}-{what}', {**params, **changes}, call=call)
+        return {'main': [job('ref', 'ref')], 'count': [job('A', 'count')],
+                'track': [job('A', 'wrong-layer', scale=10000), job('A', 'wrong-window', width=200000),
+                          job('A', 'track'), job('B', 'other-call')]}
+    calls = {n: jobs(n) for n in order}
+    # A concurrent call with the same settings contributes no extra conditions.
+    for n, items in calls.items():
+        items['track'][-1].call = 3
+    session = {m: [j for n in order for j in calls[n][m]] for m in calls[1]}
+    monkeypatch.setattr(figures, 'jobs_of', lambda *args: session)
+    for own in (None, calls[2]):
+        planned = figures.plan(object(), [], tmp_path, by_measure=own)
+        assert len(planned) == (2 if own is None else 1)
+        for _, (main,), tracks in planned:
+            for m, spec in tracks.items():
+                assert [j.out.name for j in spec['jobs']] == [f'{main.call}-{m}']
+
+
+def test_session_tracks_from_other_calls_match_the_maps_dataset(tmp_path, monkeypatch):
+    panel = figures.Job('group', tmp_path / 'map', {'resolution': 25000}, call=3, dataset='one')
+    track = figures.Job('A', tmp_path / 'track', {'resolution': 100000}, call=1, dataset='one')
+    other = figures.Job('A', tmp_path / 'other', track.params, call=2, dataset='two')
+    figure = {'name': 'region', 'measure': 'map', 'tracks': {'track': {}}, 'track_scope': 'session'}
+    monkeypatch.setattr(figures, 'catalog', lambda assets: {'region': figure})
+    monkeypatch.setattr(figures, 'jobs_of', lambda *args: {'map': [panel], 'track': [other, track]})
+    for own in (None, {'map': [panel]}):
+        [(_, jobs, tracks)] = figures.plan(object(), [], tmp_path, by_measure=own)
+        assert jobs == [panel] and tracks['track']['jobs'] == [track]
+
+
+def test_shared_tracks_stay_with_their_own_panels_when_calls_have_identical_settings(tmp_path):
+    figure = {'tracks': {'track': {}}}
+    mains = [figures.Job(label, tmp_path / label, call=i) for i, label in enumerate(('a', 'b'))]
+    shared = {'track': [figures.Job('A', tmp_path / 'shared', call=i) for i in (0, 1)]}
+    assert figures._figure_groups(figure, mains) == [[mains[0]], [mains[1]]]
+    figure['across'] = ['region']
+    [group] = figures._figure_groups(figure, mains)
+    assert figures._tracks_for(figure, group, shared)['track']['jobs'] == shared['track']
+
+
 def test_a_failed_job_beside_a_finished_one_of_the_same_map_does_not_cost_the_figure(tmp_path, monkeypatch):
     # loop_pileup of a session where the first call failed on one map and a second call with the same parameters
     # finished it: the figure draws both maps from the jobs that have the table
@@ -87,6 +136,11 @@ def test_a_figure_that_fails_is_named_on_the_page_and_the_call_stands(tmp_path, 
     ds, _ = _two_maps(tmp_path, monkeypatch, {'a': 100, 'b': 100})
     assets = _counts_figure(tmp_path, monkeypatch)
     (assets / 'figures' / 'counts.py').write_text('def draw(jobs, params, plt, read):\n    raise ValueError("no x")\n')
+
+    def no_image(spec):
+        raise RuntimeError('no test image')
+
+    monkeypatch.setattr(figures, '_draw_in_image', no_image)
     out = api.measure('calls', ds, samples=['a', 'b'])
     assert '- counts not drawn: ValueError: no x' in out.text and out.status
 
@@ -100,7 +154,8 @@ def test_calls_of_one_setup_at_other_regions_are_one_figure_when_the_figure_draw
 
 
 
-def test_without_matplotlib_a_figure_is_drawn_in_the_analysis_image(tmp_path, monkeypatch):
+@pytest.mark.parametrize('result, credited', [(2, [1, 2, 3]), ({'left_out': 2, 'calls': [1, 3]}, [1, 3])])
+def test_without_matplotlib_a_figure_is_drawn_in_the_analysis_image(tmp_path, monkeypatch, result, credited):
     # the install's Python holds PyYAML only: the figure runs as a recipe does, figure_draw.py in the image's Python
     # with the figure's code and the job's tables bound read-only and the PNG's folder read-write
     import json
@@ -121,11 +176,13 @@ def test_without_matplotlib_a_figure_is_drawn_in_the_analysis_image(tmp_path, mo
 
     def ran(argv, **kw):
         spec = json.loads(seen['command'][2].read_text())
-        Path(spec['result']).write_text(json.dumps({'left_out': 2}))
+        Path(spec['result']).write_text(json.dumps({'left_out': result}))
         return type('Done', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
     monkeypatch.setattr('subprocess.run', ran)
-    figure = {'name': 'f', 'title': 'F', 'look_for': 'x', '_script': script, 'parameters': {}}
-    entry = figures.render(figure, [figures.Job('a', out)], tmp_path / 'png' / 'f.png')
+    figure = {'name': 'f', 'title': 'F', 'look_for': 'x', '_script': script, 'parameters': {}, 'tracks': {'t': {}}}
+    tracks = {'t': {'jobs': [figures.Job('a', out, call=1), figures.Job('b', out, call=2)]}}
+    entry = figures.render(figure, [figures.Job('a', out, call=3)], tmp_path / 'png' / 'f.png', tracks=tracks)
+    assert entry['calls'] == credited
     assert entry['left_out'] == 2 and seen['image'] == '/images/a.sif'
     assert seen['command'][:2] == ['/opt/py', Path(figure_draw.__file__)]
     assert str(out) in seen['read'] and str(script.parent) in seen['read'] and seen['write'] == [tmp_path / 'png']

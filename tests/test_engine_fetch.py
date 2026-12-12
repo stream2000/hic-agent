@@ -210,7 +210,10 @@ def test_apptainer_converts_a_docker_source_and_records_its_origin(images, monke
     assert path.read_bytes() == b'converted' and log.read_text().split()[:2] == ['pull', '--force']
     assert f'docker://quay.io/x/public@{DIGEST}' in log.read_text()
     assert json.loads((images.root / 'public.sif.origin.json').read_text())['identity'] == DIGEST
-    assert fetch.image_status('public')['present']      # its size is not the registered one: the origin says what it is
+    assert fetch.image_status('public')['present']
+    path.write_bytes(b'corrupted')
+    os.utime(path, (10, 10))  # tmpfs can give both writes the same timestamp
+    assert not fetch.image_status('public')['present']
 
 
 def test_apptainer_keeps_the_layers_of_a_stopped_pull_under_the_images_folder_and_removes_them_once_made(
@@ -560,3 +563,29 @@ def test_a_portal_copy_given_as_it_is_falls_back_to_its_upstream_with_the_same_m
     monkeypatch.setattr(fetch, 'MIRRORS', {upstream.as_uri(): (copy, '0' * 32)})
     with pytest.raises(fetch.FetchError):                                  # the upstream must match the pinned md5
         fetch.download_mirrored(copy, tmp_path / 'other.mcool', progress=False)
+
+
+def test_cached_sif_is_checked_once_and_after_same_size_replacement(images, monkeypatch):
+    images.root.mkdir()
+    path = images.root / 'ours.sif'
+    path.write_bytes(images.sif)
+    original, reads = fetch.file_digest, []
+
+    def digest(path, algorithm):
+        reads.append(path)
+        return original(path, algorithm)
+
+    monkeypatch.setattr(fetch, 'file_digest', digest)
+    assert fetch.ensure_image('ours') == fetch.ensure_image('ours') == path
+    assert reads == [path]
+    other = images.root / 'replacement'
+    other.write_bytes(b'X' * len(images.sif))
+    other.replace(path)
+    with pytest.raises(fetch.FetchError, match='SHA-256'):
+        fetch.ensure_image('ours')
+    assert reads == [path, path]
+    path.write_bytes(images.sif)
+    assert fetch.ensure_image('ours') == path
+    path.write_bytes(b'Y' * len(images.sif))
+    os.utime(path, (20, 20))
+    assert not fetch.image_status('ours')['present']

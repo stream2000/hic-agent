@@ -8,7 +8,8 @@ A figure is an asset: <assets>/figures/NAME.yaml says which measure's tables it 
 when any of them gives the tables, with `reads` then per measure), what to look for in it and its parameters (each with
 a level and a source, like a measure's), and <assets>/figures/NAME.py draws it: draw(jobs, params, plt, read). A figure
 that draws other measures' tables beside its own (`tracks:` {measure: {file, column, label}}, the tracks of a region
-under its map) is handed them with those measures' jobs from the same session:
+under its map) gets jobs from the same dataset and the same call (track_scope: call) or session (track_scope:
+session). track_match lists the parameters that must agree where both jobs have them. The drawing receives
 draw(..., tracks={measure: {file, column, label, jobs}}). `across: [param, ...]` names the parameters whose values may
 differ among the jobs of one figure, each value a panel of it (region_tracks: one column a region). `registered:
 [role prefix, ...]` hands it the registered feature files of the maps' samples (features={sample: {role: path}}: the
@@ -85,7 +86,7 @@ def parameters(figure, given=None):
 def jobs_of(history, calls, work):
     """The jobs of a session's calls that left tables behind, by measure: {measure: [Job]} in call order."""
     from hicrun.ui.history import local
-    found, seen = {}, set()
+    found = {}
     readings = {j: call_label(row.get('folder')) for row in history.ledger if row.get('kind') == 'measure'
                 for j in row.get('jobs') or []}
     for call in calls:
@@ -95,9 +96,8 @@ def jobs_of(history, calls, work):
                 and row['caller'].get('id') == record.get('id')]
         for job_id in dict.fromkeys(i for i in ids if i):
             row = history.by_id.get(job_id)
-            if not row or job_id in seen:
+            if not row:
                 continue
-            seen.add(job_id)
             folder = local(work, row.get('folder'), moved=True)
             if folder and (folder / 'out').is_dir():
                 found.setdefault(row.get('measure'), []).append(
@@ -145,7 +145,7 @@ def job_of_folder(folder):
                dataset=(record.get('context') or {}).get('dataset'))
 
 
-def _groups(jobs, across=()):
+def _groups(jobs, across=(), *, per_call=False):
     """The jobs a figure draws together: the same parameters (else their curves are not on one footing), the same
     reading (a query computes one measure several ways: each is a figure of its own, named by it), and one job a
     label (a second job of the same map or group, from another call, starts another figure), in the order they came.
@@ -154,7 +154,9 @@ def _groups(jobs, across=()):
     groups = {}
     for job in jobs:
         params = {k: v for k, v in (job.params or {}).items() if k not in across}
-        sets = groups.setdefault((json.dumps(params, sort_keys=True, default=str), None if across else job.reading), [])
+        key = (json.dumps(params, sort_keys=True, default=str), None if across else job.reading,
+               job.call if per_call else None)
+        sets = groups.setdefault(key, [])
         ident = _ident(job, across)
         free = next((g for g in sets if all(_ident(other, across) != ident for other in g)), None)
         if free is None:
@@ -170,10 +172,27 @@ def _ident(job, across):
     return job.label, job.reading, tuple(json.dumps((job.params or {}).get(k), default=str) for k in across)
 
 
+def _figure_groups(figure, jobs):
+    # Only figures with explicit panels can keep two calls' tracks apart within one picture.
+    across = figure.get('across') or ()
+    return _groups(jobs, across, per_call=bool(figure.get('tracks') and not across))
+
+
+def _tracks_for(figure, group, by_measure):
+    """Match each panel's dataset, track scope and shared layer parameters. The figure reads sample
+    membership from its tables (a group job can draw several samples)."""
+    session = figure.get('track_scope') == 'session'
+
+    def matches(track):
+        return any((session or job.call == track.call) and job.dataset == track.dataset
+                   and all(job.params[k] == track.params[k] for k in figure.get('track_match', ())
+                           if k in job.params and k in track.params) for job in group)
+
+    return track_jobs(figure, lambda m: _unique([j for j in by_measure.get(m, []) if matches(j)], per_call=not session))
+
+
 def plan(history, calls, work, assets=None, by_measure=None):
-    """[(figure, jobs, tracks)] the session has the tables for, in report order; tracks: the figure's `tracks:`
-    with the jobs of each measure in the same session (None for a figure without tracks). `by_measure` ({measure:
-    [Job]}): the jobs whose figures are drawn (a call's, draw_call), the session's jobs giving only the tracks."""
+    """[(figure, jobs, tracks)] in report order, from the given calls or a finished result's own jobs."""
     figures = catalog(assets)
     order = (layout(assets).get('figures') or {}).get('order') or []
     session = jobs_of(history, calls, work) if history is not None or by_measure is None else {}
@@ -181,21 +200,26 @@ def plan(history, calls, work, assets=None, by_measure=None):
     out = []
     for name in sorted(figures, key=lambda n: (order.index(n) if n in order else len(order), n)):
         figure = figures[name]
-        tracks = track_jobs(figure, lambda m: _unique([*own.get(m, []), *session.get(m, [])]))
         for measure in measures_of(figure):
             # a job that left no table (a failed or stopped call) draws nothing, and does not hold a place in a group
             # a job reused by a second call is one map once (the second call's ledger row names the same folder)
             done = _unique([job for job in own.get(measure, [])
                             if all((job.out / file).is_file() for file in reads_of(figure, measure)[:1])])
-            out += [(figure, jobs, tracks) for jobs in _groups(done, figure.get('across') or ())]
+            for group in _figure_groups(figure, done):
+                source = own
+                if figure.get('track_scope') == 'session' and own is not session:
+                    source = {m: [*own.get(m, []), *session.get(m, [])] for m in figure['tracks']}
+                out.append((figure, group, _tracks_for(figure, group, source)))
     return out
 
 
-def _unique(jobs):
-    """The jobs once each (a call's job is also the session's)."""
+def _unique(jobs, *, per_call=False):
+    """A shared job is drawn once. Keep a track available to every panel whose call used it."""
     seen, out = set(), []
     for job in jobs:
         key = str(job.out.resolve()) if job.out.exists() else str(job.out)
+        if per_call:
+            key = (job.call, key)
         if key not in seen:
             seen.add(key)
             out.append(job)
@@ -217,13 +241,20 @@ def render(figure, jobs, path, given=None, tracks=None):
             if figure.get('tracks') else None,
             'features': registered(figure, jobs) if figure.get('registered') else None,
             'design': design(figure, jobs) if figure.get('registry') else None}
-    left_out = _draw(spec)
-    drawn = [*jobs, *(job for spec in (tracks or {}).values() for job in spec['jobs'])]
+    # A drawing can identify the calls it actually plotted after selecting series and capping panels.
+    # The same JSON-compatible result travels through figure_draw in the image.
+    result = _draw(spec)
+    if isinstance(result, dict):
+        left_out, calls = result['left_out'], result['calls']
+    else:
+        left_out = result
+        drawn = [*jobs, *(job for spec in (tracks or {}).values() for job in spec['jobs'])]
+        calls = sorted({job.call for job in drawn if job.call is not None})
     readings = {job.reading for job in jobs}
     reading = next(iter(readings)) if len(readings) == 1 else None
     return {'name': figure['name'], 'title': figure['title'] + (f' ({reading})' if reading else ''),
             'file': path.name, 'reading': reading, 'look_for': ' '.join(figure['look_for'].split()),
-            'calls': sorted({job.call for job in drawn if job.call is not None}), 'samples': [job.label for job in jobs],
+            'calls': calls, 'samples': [job.label for job in jobs],
             'left_out': left_out, 'parameters': params,
             'job_params': jobs[0].params if jobs else {}, 'jobs': _key(jobs)}
 
@@ -370,29 +401,35 @@ def result_jobs(out, number):
 
 def draw_call(out, number, work=None, assets=None):
     """Draw the figures of a call that just ended into <call folder>/figures/ (NAME.png, NAME-2.png
-    for a second of the same figure; figures.json beside them) and return the entries. The tracks a figure draws
-    under its own come from the call and from the other calls of the session it belongs to. A figure that cannot be
+    for a second of the same figure; figures.json beside them) and return the entries. A figure that cannot be
     drawn is an entry with its error; the call stands. A comparison's figure of the measure it compared, from the same
     jobs, is that measure's file (a hard link), not drawn again."""
     own = result_jobs(out, number)
     if not own:
         return []
-    names = {m for f in catalog(assets).values() for m in measures_of(f)}
-    if not names & set(own):
+    applicable = [f for f in catalog(assets).values() if set(measures_of(f)) & own.keys()]
+    if not applicable:
         return []
     history, calls = None, []
-    if any(f.get('tracks') for f in catalog(assets).values()):
+    if any(f.get('track_scope') == 'session' for f in applicable):
+        from hicrun import runlog
         from hicrun.ui.history import History
-        history = History(Path(work or config.work()).expanduser().resolve())
-        session = next((s for s in history.sessions if any(c['number'] == number for c in s['items'])), None)
-        calls = [c for c in (session['items'] if session else []) if c['number'] != number]
+        work = Path(work or config.work()).expanduser().resolve()
+        history = History(work)
+        # The finishing call may not yet have its run log entry.
+        sid = runlog.session_id(work)
+        session = next((s for s in history.sessions if s['id'] == sid), None)
+        if not session:
+            session = next((s for s in history.sessions if any(c['number'] == number for c in s['items'])), None)
+        if session:
+            calls = [c for c in session['items'] if c['number'] != number]
     folder = Path(out.folder) / 'figures'
     measured = getattr(out, 'measured', None)          # a comparison: the figures its measure's call drew
     before = {(e['name'], tuple(e.get('jobs') or ())): Path(measured.folder) / 'figures' / e['file']
               for e in read_entries(Path(measured.folder) / 'figures') if not e.get('error')} \
         if measured is not None and getattr(measured, 'folder', None) and Path(measured.folder) != Path(out.folder) else {}
     entries, counts = [], {}
-    for figure, jobs, tracks in plan(history, calls, history.work if history else None, assets, own):
+    for figure, jobs, tracks in plan(history, calls, work, assets, own):
         counts[figure['name']] = counts.get(figure['name'], 0) + 1
         path = folder / (figure['name'] + (f'-{counts[figure["name"]]}' if counts[figure['name']] > 1 else '') + '.png')
         same = before.get((figure['name'], tuple(_key(jobs))))
@@ -440,8 +477,8 @@ def add_to_call(out, number):
 
 # ---- hic figure ------------------------------------------------------------------------------------------------
 
-def _given_jobs(keys, work):
-    """({measure: [Job]}, history, the calls, the jobs given as folders) of what `hic figure render` was given: job
+def _given_jobs(keys, work, figure):
+    """({measure: [Job]}, the calls, the jobs given as folders) of what `hic figure render` was given: job
     folders (job.json in them) as they are, and calls (a run log number, a call id or the start of it, a call's folder
     or a file in it) with their jobs as a report finds them (a query's: every step's, of which the figure reads its
     own measures')."""
@@ -464,7 +501,15 @@ def _given_jobs(keys, work):
     if chosen:
         for measure, jobs in jobs_of(history, chosen, work).items():
             found.setdefault(measure, []).extend(jobs)
-    return found, history, chosen, folders
+        if figure.get('track_scope') == 'session':
+            # Explicit track calls take precedence. Only borrow from a session shared by all selected calls.
+            numbers = {c['number'] for c in chosen}
+            sessions = [s for s in history.sessions if numbers <= {c['number'] for c in s['items']}]
+            if len(sessions) == 1:
+                for measure, jobs in jobs_of(history, sessions[0]['items'], work).items():
+                    if measure in figure['tracks']:
+                        found.setdefault(measure, jobs)
+    return found, chosen, folders
 
 
 def _figure_help(figures):
@@ -489,8 +534,8 @@ def main(argv=None):
     r = sub.add_parser('render', help='draw one figure from calls or job folders',
                        formatter_class=argparse.RawDescriptionHelpFormatter,
                        description='Draw one of the library\'s figures from the tables of the calls given (their jobs), '
-                                   'with the tracks the figure draws under its own from those calls and the other calls '
-                                   'of their session. Several calls of the measure with the same settings are one '
+                                   'with matching tracks from those calls or, when the figure allows it, their shared '
+                                   'session. Several calls with the same settings are one '
                                    'figure: region_tracks draws each call\'s region as a column (six loci: six '
                                    'contact_map_ratio calls, one region each, then one render).\n\n' + _figure_help(figures))
     r.add_argument('name')
@@ -508,7 +553,7 @@ def main(argv=None):
     figure = figures[args.name]
     given = dict(item.partition('=')[::2] for item in args.param)
     work = Path(config.work()).expanduser().resolve()
-    found, history, chosen, folders = _given_jobs(args.calls, work)
+    found, chosen, folders = _given_jobs(args.calls, work, figure)
     own = {m: jobs for m, jobs in found.items() if m in measures_of(figure) or m is None}
     # a job folder given of a measure the figure does not read is refused; a call's other jobs (a query's other
     # steps) are left out
@@ -517,15 +562,9 @@ def main(argv=None):
         raise SystemExit(f'hic figure: {args.name} draws {", ".join(measures_of(figure))}'
                          + (f' with tracks of {", ".join(figure["tracks"])}' if figure.get('tracks') else '')
                          + (f'; not these: {", ".join(other)}' if other else '; give one of its calls or job folders'))
-    session_calls = []
-    if history is not None and chosen:
-        numbers = {c['number'] for c in chosen}
-        session_calls = next((s['items'] for s in history.sessions if numbers & {c['number'] for c in s['items']}), [])
-    session = jobs_of(history, session_calls, work) if session_calls else {}
-    tracks = track_jobs(figure, lambda m: _unique([*found.get(m, []), *session.get(m, [])]))
     jobs = [job for m in measures_of(figure) + [None] for job in own.get(m, [])]
     jobs = [job for job in jobs if all((job.out / f).is_file() for f in reads_of(figure, job.measure)[:1])] or jobs
-    groups = _groups(jobs, figure.get('across') or ())
+    groups = _figure_groups(figure, jobs)
     if len(groups) > 1:
         print(f'hic figure: these jobs differ in settings or repeat a map, so {len(groups)} figures', file=sys.stderr)
     from hicrun import runlog
@@ -535,6 +574,7 @@ def main(argv=None):
     stem = (Path(args.file).stem if args.file else
             args.name + ('-call' + '-'.join(str(c['number']) for c in chosen) if chosen else ''))
     for k, group in enumerate(groups, 1):
+        tracks = _tracks_for(figure, group, found)
         entry = render(figure, group, out / f'{stem}{f"-{k}" if len(groups) > 1 else ""}.png', given, tracks)
         print(out / entry['file'])
     return 0

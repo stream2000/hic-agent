@@ -1,10 +1,10 @@
 ---
 title: "运行时配置"
 status: current
-source: "CONFIG.md (git blob 25f01e3b48b2)"
+source: "CONFIG.md (git blob 85f13132a25d)"
 ---
 
-> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob 25f01e3b48b2，2026-12-12 同步）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `CONFIG.md` 为准（git blob 85f13132a25d，2026-12-12 同步）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 运行时配置
 
@@ -17,7 +17,7 @@ hicrun（`src/hicrun/config.py`、`src/hicrun/settings.py`）按以下优先级�
 | YAML 键 | 环境变量 | 默认值与用途 |
 | --- | --- | --- |
 | `assets` | `HICRUN_ASSETS` | 资产集目录（`measures/`、`queries/`、`recipes/`、`images.yaml`）。默认：本检出的 `assets/`。 |
-| `references` | `HICRUN_REFERENCES` | 参考根目录（`<assembly>/gc.<bin>.parquet`、`<assembly>/arms.tsv`）。默认：`~/.hicagent/references`。首次需要 `hg38`、`hg19`、`mm10`、`mm39` 时从 UCSC 自动生成（可提前执行 `hic setup references <assembly>`）；已有目录绝不改动。 |
+| `references` | `HICRUN_REFERENCES` | 参考根目录（`<assembly>/gc.<bin>.parquet`、`<assembly>/arms.tsv`）。默认：`~/.hicagent/references`。首次需要 `hg38`、`hg19`、`mm10`、`mm39` 时从 UCSC 自动生成（可提前执行 `hic setup references <assembly>`）。 |
 | `images` | `HICRUN_IMAGES` | `images.yaml` 对应的 Apptainer SIF 目录。默认：`~/.hicagent/images`。镜像按需拉取（可提前执行 `hic setup images [names\|--all]`）；Docker/Podman 将仓库镜像拉入自身存储，并从此处载入项目自建压缩包。 |
 | `data` | `HICRUN_DATA` | `hic register` 下载公开 URL 接触图的目录（`<data>/<dataset>/<file>`）。默认：`~/.hicagent/data`。 |
 | `engine` | `HICRUN_ENGINE` | 容器引擎：`apptainer`、`docker` 或 `podman`。默认按此顺序取第一个可用引擎。 |
@@ -35,6 +35,10 @@ hicrun（`src/hicrun/config.py`、`src/hicrun/settings.py`）按以下优先级�
 `bin/hic` 将 `src/` 加入 `PYTHONPATH` 并运行 `python3 -m hicrun`，默认使用 `/usr/bin/python3`，除非 `HICRUN_PYTHON` 指定了另一个带 PyYAML 的解释器（安装器自动设置）。作业在 `PATH` 上所配容器引擎中运行；作业键记录 `images.yaml` 中的镜像 `sha256`，因此 Apptainer 与 Docker 的结果可互通（仅本地 Dockerfile 构建的镜像单独定键）；`job.json` 和 ledger 记录 `image_digest`。
 
 `HICRUN_DEBUG=1` 或 `hic` 命令行任意位置的 `--debug` 会输出已知失败（下载、容器引擎、被拒调用）的完整 traceback，而非单行提示。
+
+按组装版本依次查 `HICRUN_REFERENCES`、配置的根目录和 `~/.hicagent/references`。`genome.fa` 和索引要放在一起。准备和清理用排在首位的根目录。后备目录由 hicrun 管理、可写且有 FASTA 时，可以就地补算缺失的 GC 表。否则，缺表可能触发在首选目录从 UCSC 完整准备该组装。此后所有 bin 大小都优先读这份，调用会说明。手工管理的目录只读。
+
+首次使用登记的 SIF 时读镜像核对 SHA-256，文件没变时复用检查结果。缺本地图时，`hic doctor` 列出数据集和第一个缺失的路径，包括缺少某一层的文件。
 
 ## 运行时设置（`hic settings`）
 

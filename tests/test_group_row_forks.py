@@ -50,6 +50,12 @@ def _page(items, job, record=RECORD):
     return recs, page.shown(recs, forks)
 
 
+def test_basis_columns_only_show_their_own_intervals():
+    row = dict(change=3, block_low=2, block_high=4, flank_bp=500, share=0.5, share_low=0.3, share_high=0.7)
+    assert rs.basis_text(row, 'change', {'basis': ['flank_bp', 'share']}) == (
+        'block interval 2 to 4; flank_bp 500; share 0.5 (interval 0.3 to 0.7)')
+
+
 def test_rows_read_alike_open_no_fork(tmp_path):
     items, job = _items(tmp_path, {'B vs A': 0.4, 'C vs A': 0.1}, {'B vs A': 0.3, 'C vs A': 0.05})
     assert items[2]['fork_reads']['reads'] is None and _page(items, job)[1] == []

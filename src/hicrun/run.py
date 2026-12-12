@@ -110,18 +110,14 @@ def _helpers(recipe):
     return [seen[k] for k in sorted(seen)]
 
 
-# Heavy steps (an exception, not a rule for other recipes): the key holds a hand-kept version instead of the recipe
-# and helper sources, so an edit of a shared helper the step does not use converts nothing again. Bump the version
-# whenever the step's output would change for some parameters.
+# Heavy steps can be reused across work folders. An integer is a hand-kept version: bump it whenever the step's
+# output would change for some parameters. None hashes the full recipe and every transitively imported helper.
 # hic_to_cool: version 2 (assets dcfe4012) balances the converted map with _hic.fit_weights (the set's one ICE retry
 # plan) instead of its own genome-wide-then-cis fallback, and converts once: the maps whose ICE did not converge come
 # out with other weights.
-# loop_calls (genome-wide HiCCUPS, hours per map on the CPU): version 1 = the recipe with its hiccups, dots and
-# registered routes. Version 2 (loops round 3): pool full_depth / equal_depth (one condition's maps pooled and called,
-# selected_on written), the HiCCUPS cooler route with SCALE for normalization auto, the dots clustering radius at
-# least one bin, a layer the caller cannot call refused first. Version 3: the two-layer union records the
-# chromosomes its layers read in facts chroms (it recorded those holding a loop), which a measure joining the calls
-# with other objects reads (joined_inputs).
+# loop_calls: all routes share the source digest. Even an unused helper function edit invalidates calls, so reuse
+# does not depend on statically predicting which functions a caller selects. Inputs, parameters and backend
+# distinguish the route actually used.
 # site_pairs (site_pair_contacts: every chromosome of every map read for millions of windows, over 3 hours for one
 # default call on two 5 kb maps): version 1 = site_pairs.py of assets 066a433c..ae6364eb (sha256 c5dc70c2...); it
 # covers site_pairs.py, _sites.py, _motifs.py and the _loops pileup primitives it imports. Version 2 (assets 4f0c88d8):
@@ -136,7 +132,7 @@ def _helpers(recipe):
 # center_over_donut below 4 kb bins on the library's ring (w 7, p 4) or a given donut_size, facts.donut with the
 # ring in kb and where it is from, and the chromosomes the joined inputs share. Version 9: a given
 # donut_size reaches the worker processes (version 8 read the default ring), chroms_left_out in the summary.
-HEAVY = {'hic_to_cool.py': 2, 'loop_calls.py': 3, 'site_pairs.py': 9}
+HEAVY = {'hic_to_cool.py': 2, 'loop_calls.py': None, 'site_pairs.py': 9}
 
 
 def gpu_device(measure, params, inputs=None):
@@ -174,9 +170,12 @@ def job_key(recipe, image_name, inputs, params, references, backend=None, nuclea
             map_normalization=None, input_chroms=None, input_groups=None, contig_base=None):
     """(key, identity) of a job. The image enters as fetch.key_image: what it computes, the same under every engine
     that runs the registered image."""
-    code = ({'heavy_version': HEAVY[recipe.name]} if recipe.name in HEAVY else
-            {'recipe': hashlib.sha256(recipe.read_bytes()).hexdigest(),
-             'helpers': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in _helpers(recipe)}})
+    if HEAVY.get(recipe.name) is not None:
+        code = {'heavy_version': HEAVY[recipe.name]}
+    else:
+        code = {'recipe': _sha(recipe), 'helpers': {p.name: _sha(p) for p in _helpers(recipe)}}
+        if recipe.name in HEAVY:
+            code = {'heavy_version': hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest()}
     if backend:
         code['backend'] = backend
     if catalog.images()[image_name].get('interpreter'):
@@ -217,7 +216,7 @@ def _earlier_heavy(measure, recipe, identity, inputs, params, references, image_
     paths = set(_paths_in(inputs)) | set(_paths_in(references))
     newest = max((os.stat(p).st_mtime for p in paths), default=0)
     found = []
-    for old in (config.work() / 'jobs' / measure).glob('*/'):
+    for old in (config.work() / 'jobs' / path_name(measure)).glob('*/'):
         job, res = old / 'job.json', old / 'result.json'
         if not (job.is_file() and res.is_file()) or res.stat().st_mtime <= newest:
             continue
@@ -277,7 +276,7 @@ def _from_cache(measure, recipe, folder):
     cache = config.cache()
     if cache is None or recipe.name not in HEAVY:
         return False
-    source = cache / measure / folder.name
+    source = cache / path_name(measure) / folder.name
     if not (source / 'result.json').is_file():
         return False
     shutil.copytree(source, folder, copy_function=shutil.copy2, dirs_exist_ok=True,
@@ -294,7 +293,7 @@ def _from_store(measure, recipe, key):
     store = config.heavy_store()
     if store is None or recipe.name not in HEAVY:
         return None
-    found = sorted(p.parent for p in (store / measure).glob(f'*-{key}/result.json'))
+    found = sorted(p.parent for p in (store / path_name(measure)).glob(f'*-{key}/result.json'))
     return found[0] if found else None
 
 
@@ -350,6 +349,14 @@ class PlanOnly(SystemExit):
         self.jobs = jobs
 
 
+def path_name(value):
+    """Keep labels readable except for path and bind separators, control characters and literal escape sequences."""
+    text = str(value)
+    if text in ('.', '..'):
+        return text.replace('.', '%2E')
+    return re.sub(r'[/,:\x00-\x1f\x7f-\x9f]|%(?=[0-9A-F]{2})', lambda m: f'%{ord(m[0]):02X}', text)
+
+
 def _job_folder(measure, label, recipe_name, inputs, params, references, image_name=DEFAULT_IMAGE,
                 nuclear_chromosomes=None, map_normalization=None, input_chroms=None, input_groups=None,
                 contig_base=None):
@@ -362,14 +369,14 @@ def _job_folder(measure, label, recipe_name, inputs, params, references, image_n
     key, identity = job_key(recipe, image_name, inputs, params, references, backend='cuda' if device else None,
                             nuclear_chromosomes=nuclear_chromosomes, map_normalization=map_normalization,
                             input_chroms=input_chroms, input_groups=input_groups, contig_base=contig_base)
-    folder = config.work() / 'jobs' / measure / f'{label}-{key}'
+    folder = config.work() / 'jobs' / path_name(measure) / f'{path_name(label)}-{key}'
     cached = conversion_cache.entry(recipe, identity)
     identity['conversion_cache'] = cached
     if not conversion_cache.matches(cached, folder):
         # Preserve the existing path/key whenever it still describes this job. A file rewritten with the same
         # size and mtime can collide with its earlier job; those two conversions need separate folders.
         key = hashlib.sha256(f'{key}:{cached.name}'.encode()).hexdigest()[:16]
-        folder = folder.with_name(f'{label}-{key}')
+        folder = folder.with_name(f'{path_name(label)}-{key}')
     if not (folder / 'result.json').exists():
         # the label is the job's name in a call (a query's role for it: reference, condition, pooled); the key is the
         # job. A job finished under another label in this work folder is this job, as the shared store reads it.
@@ -395,7 +402,7 @@ def _planned(measure, label, recipe, key, identity, folder, inputs, params, refe
     the record of a job that would have to run. Reads only; nothing is written."""
     cache = config.cache()
     if (folder / 'result.json').exists() or (
-            cache is not None and recipe.name in HEAVY and (cache / measure / folder.name / 'result.json').is_file()):
+            cache is not None and recipe.name in HEAVY and (cache / path_name(measure) / folder.name / 'result.json').is_file()):
         return None
     if _earlier_heavy(measure, recipe, identity, inputs, params, references, image_name) or \
             _from_store(measure, recipe, key) or _cached_conversion(identity.get('conversion_cache'), cores):
@@ -713,10 +720,12 @@ def run_many(jobs, cores_per_job=1, total_cores=None):
     with schedule.use(total_cores) as scheduler:
         total = min(total_cores or config.cores(), scheduler.total)
         cores = max(1, min(int(cores_per_job or 1), total))
-        calls = []
+        calls, device_jobs = [], set()
         for job in jobs:
             args = dict(job)
             request = min(args.pop('allocated_cores', cores), total)
+            if gpu_device(args.get('measure'), args.get('params', {}), args.get('inputs')):
+                device_jobs.add(len(calls))
             calls.append(partial(run_job, cores=request, **args))
-        return schedule.batch(calls, total, done=(lambda _: record.update(jobs_done=1)) if record else None)
+        return schedule.batch(calls, total, device_jobs=device_jobs, done=(lambda _: record.update(jobs_done=1)) if record else None)
 

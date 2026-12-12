@@ -16,7 +16,7 @@ to update one key (`--force` rewrites the file), and `hic doctor` to inspect act
 | YAML key | Environment variable | Default and purpose |
 | --- | --- | --- |
 | `assets` | `HICRUN_ASSETS` | Asset set (`measures/`, `queries/`, `recipes/`, `images.yaml`). Default: `assets/` of this checkout. |
-| `references` | `HICRUN_REFERENCES` | Reference root (`<assembly>/gc.<bin>.parquet`, `<assembly>/arms.tsv`). Default: `~/.hicagent/references`. `hg38`, `hg19`, `mm10`, and `mm39` are built from UCSC on first use (`hic setup references <assembly>` ahead of time); pre-existing folders are never modified. |
+| `references` | `HICRUN_REFERENCES` | Reference root (`<assembly>/gc.<bin>.parquet`, `<assembly>/arms.tsv`). Default: `~/.hicagent/references`. `hg38`, `hg19`, `mm10`, and `mm39` are built from UCSC on first use (`hic setup references <assembly>` ahead of time). |
 | `images` | `HICRUN_IMAGES` | Apptainer SIF directory for `images.yaml`. Default: `~/.hicagent/images`. Images are fetched on first use (`hic setup images [names\|--all]` ahead of time); Docker/Podman pull registry images into their own store and load project-built archives from here. |
 | `data` | `HICRUN_DATA` | Download directory for public-URL maps passed to `hic register` (`<data>/<dataset>/<file>`). Default: `~/.hicagent/data`. |
 | `engine` | `HICRUN_ENGINE` | Container engine: `apptainer`, `docker`, or `podman`. Default: first working engine in that order. |
@@ -39,6 +39,16 @@ Apptainer and Docker (only locally built Dockerfile images are keyed separately)
 
 `HICRUN_DEBUG=1`, or `--debug` anywhere on a `hic` command line, prints full tracebacks for known failures (downloads,
 container engine errors, refused calls) instead of a single-line message.
+
+Assembly lookup tries `HICRUN_REFERENCES`, the configured root and then `~/.hicagent/references`. Keep
+`genome.fa` and its index together. Setup and cleanup use the first root. A writable fallback managed by
+hicrun can build missing GC tables from its own FASTA. Otherwise a missing table can trigger a full UCSC
+preparation in the first root. Its assembly then takes precedence at every bin size, as the call reports.
+Manually managed folders stay read-only.
+
+The first use of a registered SIF reads the image to check SHA-256. Later calls reuse the check while
+the file is unchanged. For a missing local map, `hic doctor` names the dataset and the first missing path,
+including a missing resolution file.
 
 ## Runtime settings (`hic settings`)
 

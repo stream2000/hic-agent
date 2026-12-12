@@ -286,6 +286,26 @@ class History:
             previous, previous_clock = moment, current_clock
         self.outside.reverse()
 
+    def latest(self, *, methods=False):
+        """Default report or methods target. Never fall through to someone else's session in a scoped run."""
+        from hicrun import runlog
+        current = runlog.session_id(self.work)
+        eligible = [s for s in self.sessions if s.get('status') == 'done' and
+                    (not current or s['id'] == current)]
+        if not methods:
+            return eligible[0]['id'] if eligible else None
+
+        def usable(call):
+            return call.get('record') and call.get('status') != 'failed'
+
+        # An agent may write methods from its own completed calls while answering.
+        if current:
+            return current if any(s['id'] == current for s in self.sessions) else None
+        choices = [(last_activity(s), s['id']) for s in eligible if any(map(usable, s['items']))]
+        choices += [(c['when'], str(c['number'])) for group in self.outside for c in group if usable(c)]
+        floor = datetime.min.replace(tzinfo=timezone.utc)
+        return max(choices, key=lambda item: item[0] or floor, default=(None, None))[1]
+
     def _session_calls(self, session):
         if session.get('call_attribution') == 'session_id':
             return [call for call in self.calls if call.get('session_id') == session['id']]

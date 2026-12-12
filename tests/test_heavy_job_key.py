@@ -1,5 +1,6 @@
 """.hic conversion (a heavy step): keyed on data, parameters, image and a version, and reused from earlier folders
 only when the current code would write the same output."""
+import hashlib
 import json
 import os
 import time
@@ -29,7 +30,7 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'assets', lambda: assets)
     monkeypatch.setattr(config, 'images', lambda: images)
     monkeypatch.setattr(config, 'work', lambda: work)
-    monkeypatch.setattr(catalog, 'images', lambda: {'custardpy-3.6.1': {'local': 'fake.sif', 'sha256': 'abc', 'size': 10,
+    monkeypatch.setattr(catalog, 'images', lambda: {'custardpy-3.6.1': {'local': 'fake.sif', 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10,
                                                                          'python': '/usr/bin/python3'}})
     calls = []
 
@@ -57,7 +58,7 @@ def test_unrelated_helper_edit_keeps_the_conversion(lab):
     first = convert(lab)
     assert not first.reused and len(lab.calls) == 1
     job = json.loads((first.folder / 'job.json').read_text())
-    assert job['heavy_version'] == run.HEAVY['hic_to_cool.py'] and job['image_digest'] == 'abc' and job['files']
+    assert job['heavy_version'] == run.HEAVY['hic_to_cool.py'] and job['image_digest'] == hashlib.sha256(lab.sif.read_bytes()).hexdigest() and job['files']
     before = key(lab, 'hic_to_cool.py'), key(lab, 'e1.py')
     (lab.assets / 'recipes' / '_hic.py').write_text('def convert():\n    return 1\n\n\ndef pool():\n    return 3\n')
     assert key(lab, 'hic_to_cool.py') == before[0]
@@ -71,6 +72,19 @@ def test_version_bump_converts_again(lab, monkeypatch):
     monkeypatch.setitem(run.HEAVY, 'hic_to_cool.py', run.HEAVY['hic_to_cool.py'] + 1)
     second = convert(lab)
     assert not second.reused and second.folder != first.folder and len(lab.calls) == 2
+
+
+def test_loop_key_covers_a_dynamically_selected_transitive_helper(lab):
+    recipes = lab.assets / 'recipes'
+    (recipes / 'loop_calls.py').write_text('from _loops import dispatch\ndispatch("dots")\n')
+    (recipes / '_loops.py').write_text('import _routes\ndef dispatch(name):\n    return getattr(_routes, name)()\n')
+    routes = recipes / '_routes.py'
+    routes.write_text('def dots():\n    return 1\n')
+    before = key(lab, 'loop_calls.py')
+    (recipes / '_other.py').write_text('def dots():\n    return 2\n')
+    assert key(lab, 'loop_calls.py') == before
+    routes.write_text('def dots():\n    return 2\n')
+    assert key(lab, 'loop_calls.py') != before
 
 
 def test_earlier_folder_is_reused_and_marked(lab):

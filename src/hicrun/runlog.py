@@ -48,7 +48,7 @@ _FRAME = contextvars.ContextVar('hicrun_runlog_frame', default=None)   # the cal
 # a compared value's name may hold spaces ('O/E site-to-flank mean'): the name runs to the label or the ': ' before the
 # status. A line the full pattern missed still counts for the numbering (NUMBER): before, the next call took the last
 # matched number + 1 again and again ('41.' on 10 lines)
-LINE = re.compile(r'^(\d+)\. (\d\d:\d\d:\d\d) (\S+) (.+?)(?: \(label ([^)]*)\))?: (.*?)(?: — (.*))?$')
+LINE = re.compile(r'^(\d+)\. (\d\d:\d\d:\d\d) (\S+) (.+?)(?: \(label ([^)]*)\))?(?: \(reused\))?: (.*?)(?: — (.*))?$')
 NUMBER = re.compile(r'^(\d+)\. \d\d:\d\d:\d\d ')
 STATUS = re.compile(r'^(ok|failed|\d+ problems?(?:, \d+ open forks?)?(?:, \d+ settled)?)(?: \((.*)\))?$')
 HEADER = ('# Run log\n\nOne line per call (measure, compare, query), appended when the call ends (time UTC): number, '
@@ -173,10 +173,10 @@ def alive(pid, start=None):
     return start is None or now is None or now == start
 
 
-def session_id():
+def session_id(work=None):
     """The session a call started now belongs to: the one of its process (HICRUN_SESSION_ID: hic ask, hic serve),
     else the open question of a chat (hic session), else None."""
-    return os.environ.get(SESSION_ENV) or chat_session()
+    return os.environ.get(SESSION_ENV) or chat_session(work)
 
 
 def identify(entry):
@@ -250,6 +250,11 @@ def once(key):
     return True
 
 
+def top_level():
+    """True for the caller's own request, outside the steps of a query or a measure."""
+    return bool((_FRAME.get() or {}).get('top'))
+
+
 def running():
     """The record (Running) of the agent's call this code runs in, or None."""
     return (_FRAME.get() or {}).get('running')
@@ -311,7 +316,8 @@ def entries(work=None):
     return out
 
 
-def write(kind, name, status, where, work=None, label=None, problems=None, choices=None, forks=None, readings=None):
+def write(kind, name, status, where, work=None, label=None, problems=None, choices=None, forks=None, readings=None,
+          strata=None):
     """Append one line (`where`: the call's RESULT.md, or the error of a call that raised; `problems`: the call's
     problems, named after the status; `choices`: the call's choices, whose decisions go to PROBLEMS.md); returns its
     number. `forks` and `readings`: a query's records (hicrun.page), whose open forks are named after the problems,
@@ -329,12 +335,16 @@ def write(kind, name, status, where, work=None, label=None, problems=None, choic
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             handle.seek(0)
-            numbers = [int(m.group(1)) for m in map(NUMBER.match, handle.read().splitlines()) if m]
+            lines = handle.read().splitlines()
+            numbers = [int(m.group(1)) for m in map(NUMBER.match, lines) if m]
+            reused = (str(where).endswith('/RESULT.md') and not status.startswith('failed')
+                      and any(m and m.group(7) == str(where) and not m.group(6).startswith('failed')
+                              for m in map(LINE.match, lines)))
             number = max(numbers, default=0) + 1
             if handle.tell() == 0:
                 handle.write(_header())
             handle.write(f'{number}. {time.strftime("%H:%M:%S", time.gmtime())} {kind} {name}'
-                         + (f' (label {label})' if label else '') + f': {status} — {where}\n'
+                         + (f' (label {label})' if label else '') + (' (reused)' if reused else '') + f': {status} — {where}\n'
                          + ''.join(f'   {c["text"]}\n' for c in choices or [] if c.get('how') == 'lab'))
             handle.flush()
             record = running()
@@ -344,6 +354,7 @@ def write(kind, name, status, where, work=None, label=None, problems=None, choic
                                **({'session_id': record.record['session_id'], 'ledger_id': record.ledger_id}
                                   if record else {}),
                                'result': str(where), 'problems': [_stored(x) for x in raised],
+                               **({'strata': strata} if strata else {}),
                                'forks': page.stored_forks(forks or [], readings or []),
                                'decisions': [_decision(c, name) for c in choices or [] if result.is_decision(c)]})
         finally:

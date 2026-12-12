@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from hicrun import config
-from hicrun.result import MeasureError, check_record
+from hicrun.result import AssetError, MeasureError, check_record
 
 WORD = re.compile(r'\w+')
 YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)      # libyaml's loader: the same language, about ten times faster
@@ -32,7 +32,25 @@ def _load(kind):
 
 @lru_cache(maxsize=None)
 def measures():
-    return _load('measures')
+    records = _load('measures')
+    for record in records.values():
+        spec = record.get('beside_input') or {}
+        for source, rule in spec.get('sources', {}).items():
+            path = f'{record["_path"]}: beside_input.sources.{source}'
+            if source not in records:
+                raise AssetError(f'{path}: unknown source measure')
+            if rule['measure'] not in records:
+                raise AssetError(f'{path}.measure: unknown companion measure {rule["measure"]}')
+            params = records[source].get('parameters') or {}
+            when = rule.get('when', {})
+            for clause in when if isinstance(when, list) else [when]:
+                for key in clause:
+                    if key not in params:
+                        raise AssetError(f'{path}.when: unknown parameter {key} of {source}')
+            for key in spec['inherit']:
+                if key not in params:
+                    raise AssetError(f'{record["_path"]}: beside_input.inherit: unknown parameter {key} of {source}')
+    return records
 
 
 @lru_cache(maxsize=None)

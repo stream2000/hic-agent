@@ -27,9 +27,8 @@ and keeps the IDs that are not the configuration digest in <images root>/.<name>
 present when the engine has the configuration digest or one of those IDs. The identity recorded stays `oci_image`.
 
 Apptainer keeps SIF files under the images root (config `images:`): the registered file name (`local:`). A file there
-is the registered one when it has the registered size (a download is checked by sha256 before it is put there) or,
-for a converted `docker` source, when `<local>.origin.json` beside it names the registered digest. Any other file there
-is refused. Each SIF fetch puts there gets the receipt `<local>.origin.json` (identity, source, size): `hic clean`
+is checked by size and SHA-256, cached per file identity. For an Apptainer conversion, the pull receipt
+names the pinned Docker digest and the SHA-256 of the resulting SIF. Each SIF fetch puts there gets the receipt `<local>.origin.json` (identity, source, size): `hic clean`
 removes only those. Docker and Podman keep images in their own store.
 
 References. ensure_references(assembly) prepares <references root>/<assembly>/ for the assemblies of REFERENCE_SOURCES
@@ -166,6 +165,52 @@ def identity(name):
     return rec['sha256']
 
 
+def _sif_digest(path, expected, identity):
+    """Hash once per file version, including in read-only image folders. Serialize concurrent first uses."""
+    root = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'hicrun' / 'sif'
+    key = hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+    receipt = root / f'{key}.json'
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        lock = (root / f'{key}.lock').open('a')
+    except OSError:
+        # A read-only home costs another hash, never a size-only check.
+        return bool(expected) and file_digest(path, 'sha256') == expected
+
+    def stamp():
+        stat = path.stat()
+        return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            old = json.loads(receipt.read_text())
+            if not isinstance(old, dict):
+                old = {}
+        except (OSError, ValueError):
+            old = {}
+        version = stamp()
+        digest = old.get('sha256') if old.get('stamp') == version else None
+        if not digest:
+            digest = file_digest(path, 'sha256')
+            if stamp() != version:
+                return False
+        # An older Docker conversion has only a pinned source and size. Establish its local digest once.
+        legacy = expected is None
+        if legacy:
+            expected = old.get('sha256') if old.get('identity') == identity else digest
+        if digest != expected:
+            return False
+        if old.get('stamp') != version or old.get('identity') != identity:
+            try:
+                with tempfile.NamedTemporaryFile('w', dir=root, delete=False) as tmp:
+                    json.dump({'stamp': version, 'sha256': digest, 'identity': identity}, tmp)
+                os.replace(tmp.name, receipt)
+            except OSError:
+                return not legacy
+        return True
+
+
 def image_status(name):
     """{name, engine, present, path, source, size, identity, note}: whether the image is ready for the current engine
     (path: the SIF file, or the engine's image reference), where it comes from and its size in bytes (the download for
@@ -195,11 +240,19 @@ def image_status(name):
         except (OSError, ValueError):
             origin = {}
         size = path.stat().st_size
-        out['present'] = size == rec.get('size') or (origin.get('identity') == out['identity']
-                                                     and origin.get('size') == size)
-        if not out['present']:
+        converted = (src.get('docker') and origin.get('docker') == src['docker']
+                     and origin.get('identity') == out['identity'] and origin.get('size') == size)
+        if not converted and size != rec.get('size'):
             out['note'] = (f'{path} is not the registered image (size {size}, registered {rec.get("size")}): move it '
                            f'away, then hic setup images {name}')
+        else:
+            expected = origin.get('sha256') if converted else (rec.get('sha256') or '')
+            try:
+                out['present'] = _sif_digest(path, expected, out['identity'])
+            except OSError as exc:
+                out['note'] = f'cannot check {path}: {exc}'
+            if not out['present'] and not out['note']:
+                out['note'] = f'{path} failed SHA-256 verification: move it away, then hic setup images {name}'
     return out
 
 
@@ -439,6 +492,7 @@ def _fetch(name, rec, kind, exe, status, progress, locks):
              env={**os.environ, 'APPTAINER_TMPDIR': str(tmp), 'APPTAINER_CACHEDIR': str(cache)}, locks=locks,
              transfer=(cache, size) if progress and size and size >= LARGE_DOWNLOAD else None)
         Path(f'{where}.origin.json').write_text(json.dumps({'identity': identity(name), 'docker': src['docker'],
+                                                            'sha256': file_digest(part, 'sha256'),
                                                             'size': part.stat().st_size}) + '\n')
         part.rename(where)
         shutil.rmtree(cache, ignore_errors=True)
@@ -923,13 +977,18 @@ def _main_fasta(source, fasta):
     Path(f'{fasta}.fai').write_text(''.join('\t'.join(map(str, e)) + '\n' for e in index))
 
 
-def ensure_gc(assembly, resolution, progress=True):
-    """<references root>/<assembly>/gc.<bin>.parquet (with bins.<bin>.parquet), computed on first use from genome.fa
+def ensure_gc(assembly, resolution, progress=True, *, root=None):
+    """<root>/<assembly>/gc.<bin>.parquet (with bins.<bin>.parquet), computed on first use from genome.fa
     in GC_IMAGE by _gc_table.py. Returns its path."""
-    root, resolution = ensure_references(assembly, progress), int(resolution)
+    given_root = root is not None
+    root = Path(root) if given_root else ensure_references(assembly, progress)
+    resolution = int(resolution)
     out = root / f'gc.{resolution}.parquet'
     while not out.is_file():
-        ensure_references(assembly, progress, require_fasta=True)
+        if not given_root:
+            ensure_references(assembly, progress, require_fasta=True)
+        elif not (root / 'genome.fa').is_file():
+            raise FetchError(f'no genome.fa in {root} to compute the GC table of {assembly} at {resolution} bp')
         with (root / '.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if out.is_file() or not (root / 'genome.fa').is_file():
@@ -952,19 +1011,36 @@ def ensure_gc(assembly, resolution, progress=True):
 
 def prepare_references(assembly, kinds, resolution=None, progress=True):
     """What a call needs of the references root, made before it binds the tables (api._references): an assembly of
-    REFERENCE_SOURCES with no folder yet is prepared, and in a folder made that way the GC table of the bin size is
-    computed when `gc` is asked for. A folder made otherwise is left as it is (a missing table is said in the call's
-    notes, as before). Nothing in a plan-only session. Returns notes for the call."""
+    REFERENCE_SOURCES with no folder yet is prepared. Use a fallback assembly in place unless a requested GC
+    table is missing: if the fallback folder was made by hicrun, has genome.fa (+ .fai) and is writable, compute the
+    missing GC table there; otherwise prepare the assembly and table together in the primary root and note that the
+    fallback folder is no longer read for that assembly. A manually managed primary folder is left as it is. Nothing
+    in a plan-only session. Returns notes for the call."""
     assembly, root = str(assembly or ''), config.references() / str(assembly or '')
     if assembly not in REFERENCE_SOURCES or config.plan_only() or not {'gc', 'arms'} & set(kinds):
         return []
+    selected = config.reference_folder(assembly)
+    gc = f'gc.{int(resolution)}.parquet' if 'gc' in kinds and resolution else None
+    if selected != root and (not gc or (selected / gc).is_file()):
+        return []
+    if (selected != root and gc and managed_reference(selected)
+            and (selected / 'genome.fa').is_file() and (selected / 'genome.fa.fai').is_file()
+            and ('arms' not in kinds or (selected / 'arms.tsv').is_file())
+            and os.access(selected, os.W_OK)):
+        ensure_gc(assembly, resolution, progress, root=selected)
+        return [f'the GC table of {assembly} at {int(resolution)} bp was computed from '
+                f'{selected / "genome.fa"} in {selected}']
     notes = []
+    shadowed = selected if selected != root and selected.exists() else None
     made = managed_reference(root)
     if not root.exists() or made and references_status(assembly)['missing']:
         ensure_references(assembly, progress)
-        notes.append(f'references for {assembly} were prepared from UCSC in {root} (its reference.yaml says from what)')
+        note = f'references for {assembly} were prepared from UCSC in {root} (its reference.yaml says from what)'
+        if shadowed is not None:
+            note += f'; {shadowed} is no longer read for {assembly}'
+        notes.append(note)
         made = True
-    if made and 'gc' in kinds and resolution and not (root / f'gc.{int(resolution)}.parquet').is_file():
+    if made and gc and not (root / gc).is_file():
         ensure_gc(assembly, resolution, progress)
         notes.append(f'the GC table of {assembly} at {int(resolution)} bp was computed in {root}')
     return notes

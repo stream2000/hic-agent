@@ -60,3 +60,12 @@ def test_the_copy_is_written_once(tmp_path, monkeypatch):
     import os
     stamp = os.stat(first).st_mtime_ns
     assert _bound(ds, seen, src) == first and os.stat(first).st_mtime_ns == stamp
+
+
+def test_none_omits_an_optional_file_but_not_a_named_entry(tmp_path, monkeypatch):
+    ds, seen = _setup(tmp_path, monkeypatch)
+    with pytest.raises(RuntimeError, match='stop'):
+        api.measure('pairs', ds, mask=None)
+    assert 'mask' not in seen[0]['inputs']
+    with pytest.raises(api.MeasureError, match='input mask.*None'):
+        api.measure('pairs', ds, mask={'a': None})

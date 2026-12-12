@@ -4,6 +4,34 @@
 
 ### For people who use the engine
 
+- **Catalog and results**. One `hic describe --detail a b c` shares the output budget and gives one
+  continuation with the remaining count. Query results expose individual comparisons and failures.
+  Wait, methods and report respect session scope. Reused result paths are marked in the log.
+- **Depth and comparisons**. Per-bin features alone raise the Rao resolution problem. Pile-ups show the
+  depth range and pooled support. Cards name inputs remade on draws. Multi-condition draws give pair
+  targets. Comparisons show whole-map counts, nuclear trans share, effect intervals and paired weights.
+  The reference spread check applies to every measure. The run counts contrasts by how many strata exceed it.
+- **Loops**. Missing default dots layers use the nearest shared layers in 4–28 kb. A single entry fixes
+  the resolution. Strength and recovery show selection shares and caller-specific directions beside the
+  union. Recovery separates raw reference levels from fractional overshoot.
+- **Compartments**. Read own and fixed E1 together, with both retention denominators and chromosome r
+  ranges. Matched own and held-out strengths use the compared pair. Segment changes show raw and unit
+  RMS scales for each weighting, with opposite directions marked.
+- **Boundaries and profiles**. Reuse one reference for multiple loci. Fixed-domain strength by distance
+  now accompanies re-called counts and sizes. Profiles give numerical centre and flank readings, explain
+  insulation signs and distinguish minimum prominence from delta strength. Stripe windows give their own
+  support. Interval checks identify conflicting aliases, missing track chromosomes and partial gene coverage.
+  `end_background_above` controls display of the chromosome-end background.
+- **Decay and chromosome contacts**. Coverage labels distinguish diagonal filters. Pages give fit limits,
+  the far-cis comparison with trans and within-map autosome length correlations. P(s) maxima identify the
+  count space. Measured median minutes per 100 kb job are 1.02 for slope, 1.06 for curve and 0.41 for DLR.
+  `drf` explains single and pooled controls and shows the control–control correlation.
+- **Figures**. Region panels find tracks in the same session. Boundary profiles match the call, layer
+  and window. Captions identify track sources. Saddle limits count maps across layouts.
+- **Files and reuse**. Folder names escape separators and controls, preserving labels in records.
+  Reference lookup falls back by assembly. Registered SIFs are checked on first use. The conversion cache
+  rechecks fresh `.hic` rewrites even with unchanged size and timestamps. Loop reuse tracks the full recipe
+  and imported helpers. Replay distinguishes jobs with no files from missing digests.
 - **Live session view**: active runs (`queued`, `running`, `paused`, `asking`) open on a conversation thread with
   folded tool stretches and a bottom dock (current step, background `hic` call progress, queue position, or reply box).
   Active pages update in place and switch to **Overview** when finished.

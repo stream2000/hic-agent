@@ -38,6 +38,31 @@ def _run(tmp_path, record, rows, params=None):
     return next(i for i in items if i['role'] == 'across')
 
 
+@pytest.mark.parametrize('identifier', ['set', 'loop_set', 'site_set', 'class', 'homolog', 'part'])
+def test_condition_ranges_keep_each_declared_set_separate(identifier):
+    record = _record({})
+    record['outputs']['summary']['id_columns'] = [identifier]
+    record['summary']['columns'] += [identifier, 'unused_set']
+    rows = [{'condition': c, 'sample': f'{c}{i}', identifier: group, 'change': base + i, 'unused_set': f'fact{i}'}
+            for c in ['WT', 'KO'] for group, base in [('A', 1), ('B', 21)] for i in range(4)]
+    item = rs.readings(record, rows, [])[0]
+    text = rs.reading_value(item)[0]
+    for c in ['WT', 'KO']:
+        assert f'{c} {identifier}=A: 1 to 4 (4 rows' in text
+        assert f'{c} {identifier}=B: 21 to 24 (4 rows' in text
+    assert 'unused_set' not in text
+
+
+def test_numeric_class_ids_also_partition_a_condition():
+    record = _record({})
+    record['outputs']['summary']['id_columns'] = ['class']
+    record['summary']['columns'].append('class')
+    rows = [{'condition': c, 'sample': f'{c}{i}', 'class': group, 'change': group * 10 + i}
+            for c in ('WT', 'KO') for group in (1, 2) for i in range(4)]
+    text = rs.reading_value(rs.readings(record, rows, [])[0])[0]
+    assert 'WT class=1: 10 to 13' in text and 'KO class=2: 20 to 23' in text
+
+
 def _marks(item):
     """For each row of an across reading: (its value, marked main, said to be of the other sign)."""
     return [(label.split('=')[-1].split(' ')[0], '(main)' in label, 'opposite' in third)
@@ -85,6 +110,29 @@ def test_a_per_sample_reading_gives_each_sample_at_each_value(tmp_path):
     assert len(rows) == 3 and '(main)' in rows[1][0]
     assert all(f'A1 {a}' in v and f'B1 {b}' in v and 'no strengths below the calls' in v
                for (_, v, _), a, b in zip(rows, (5, 3, 2), (7, 4, 1)))
+
+
+def test_empty_across_row_keeps_each_observation_and_shares_its_explanation(tmp_path):
+    rows = [dict(flank=20000, change='', reason=f'treatment fell, time {t} gain +{t}: no fraction')
+            for t in (1, 2, 3, 4)]
+    item = _run(tmp_path, _record({'why_empty': 'reason'}), rows)
+    text = rs.across_rows(item)[0][1]
+    assert text.count('treatment fell') == text.count('no fraction') == 1
+    assert all(text.count(f'time {t} gain +{t}') == 1 for t in (1, 2, 3, 4))
+
+
+def test_side_table_uses_each_samples_condition_and_its_declared_classes(tmp_path):
+    record = _record({'value_notes': {'20000': 'its own complete windows'}}, per='sample')
+    record['outputs']['by_flank']['id_columns'] = ['class', 'flank']
+    values = [{'sample': f'{c}{i}', 'condition': c, 'change': 1} for c in ('wt', 'ko') for i in (1, 2)]
+    jobs = [_job(tmp_path, row['sample'], [{'class': category, 'flank': w, 'change': 1}
+                                         for category in ('A', 'B') for w in (20000, 50000)]) for row in values]
+    item = next(r for r in rs.readings(record, values, jobs) if r['role'] == 'across')
+    first, second = rs.across_rows(item)
+    assert 'its own complete windows' in first[2] and 'its own complete windows' not in second[2]
+    for c in ('wt', 'ko'):
+        for category in ('A', 'B'):
+            assert f'{c} class={category}:' in first[1] and f'{c} class={category}:' in second[1]
 
 
 def test_check_record_reads_across():
@@ -146,6 +194,67 @@ def test_an_across_value_with_no_value_in_any_row_is_not_compared(tmp_path, monk
     out = api.compare(values, ds, reference='wt')
     assert out.not_compared.get('A across corner_fraction at corner_fraction=0.4') == 'empty in every row'
     assert '0.4' not in str(out.across.get('A across corner_fraction', {}).get('subs', {}).keys())
+    assert 'not available at 0.4' in out.text
+
+
+def test_skipped_source_is_named_in_the_main_comparison(tmp_path, monkeypatch):
+    from test_result_file import _fake_compare_job
+    from hicrun import api
+    hicrun, ds = _strength(tmp_path, monkeypatch, at_wide=2)
+    values = hicrun.measure('cs', ds)
+    original = api._reading_by_sample
+    monkeypatch.setattr(api, '_reading_by_sample',
+                        lambda data, r: (None, 'several rows per sample')
+                        if r.get('where', {}).get('corner_fraction') == '0.4' else original(data, r))
+    _fake_compare_job(tmp_path, monkeypatch)
+    out = api.compare(values, ds, reference='wt')
+    assert 'A across corner_fraction at 0.4' in out.not_compared
+    assert 'not available at 0.4' in out.text
+
+
+def test_across_reports_unresolved_intervals_and_missing_contrasts_separately():
+    from hicrun import api
+
+    def sub(effect, low, high):
+        return SimpleNamespace(rows=[dict(contrast='x', primary=True, effect=effect, ci_low=low, ci_high=high)])
+
+    subs = {'first': sub(1, -1, 2), 'other': sub(-1, -2, 1), 'absent': SimpleNamespace(rows=[])}
+    series = dict(choice='set', ref='first', values=list(subs), subs=subs)
+    facts = api._across_facts(series)
+    assert 'not resolved at first, other' in facts['x', 'first']
+    assert 'not available at absent' in facts['x', 'first']
+    assert 'not resolved at other' in facts['x', 'other']
+    assert not any('sign' in x or 'agree' in x or 'depends' in x for x in facts.values())
+    subs['first'] = sub(1, .5, 2)
+    subs['third'] = sub(4, 3, 5)
+    series['values'].append('third')
+    facts = api._across_facts(series)
+    assert 'same sign' in facts['x', 'first'] and 'agree within' not in facts['x', 'first']
+    assert 'not resolved at other' in facts['x', 'first'] and 'depends' not in facts['x', 'first']
+
+
+def test_keyed_main_row_keeps_across_summary_even_when_the_main_effect_is_shown_once(tmp_path):
+    from hicrun import api
+    design = dict(conditions=['ko'], reference='wt', family_size=1, units={'wt': ['a'], 'ko': ['b']})
+    out = api.CompareResult(tmp_path, [], design)
+    row = dict(contrast='ko vs wt', primary=True, effect=1, ci_low=.5, ci_high=1.5)
+    main = out.by_key[(('class', 'X'),)] = api.CompareResult(tmp_path, [row], design)
+    other = dict(row, effect=-1, ci_low=-1.5, ci_high=.1)
+    main.across['A across width'] = dict(choice='width', ref='narrow', column='A', file='widths.tsv',
+                                         values=['narrow', 'wide'],
+                                         subs={'narrow': SimpleNamespace(rows=[row]), 'wide': SimpleNamespace(rows=[other])})
+    page = api._compare_keyed_text(out, 'A', None)
+    assert 'direction resolved only at narrow' in page and 'not resolved at wide' in page
+    assert 'opposite sign' not in page
+
+
+def test_across_keeps_all_zero_estimates_and_names_all_sets():
+    from hicrun import api
+    values = [f'set{i}' for i in range(7)]
+    subs = {v: SimpleNamespace(rows=[dict(contrast='x', primary=True, effect=0)]) for v in values}
+    series = dict(choice='set', ref=values[0], values=values, subs=subs)
+    facts = api._across_facts(series)
+    assert facts['x', 'set0'] == 'unchanged at ' + ', '.join(values)
 
 
 def test_an_empty_main_value_keeps_the_other_values(tmp_path, monkeypatch):
@@ -161,6 +270,43 @@ def test_an_empty_main_value_keeps_the_other_values(tmp_path, monkeypatch):
     section = out.text.split('### A across corner_fraction (by_extent.tsv)\n', 1)[1].split('\n\n', 1)[0]
     assert 'ko vs wt at corner_fraction=0.1' in section and 'ko vs wt at corner_fraction=0.4' in section
     assert 'opposite' not in section
+
+
+@pytest.mark.parametrize('ko_on_set_b, want_state, want_opposite', [
+    (2.5, 'same sign, agree within intervals across loop_set', False),
+    (0.5, 'direction depends on loop_set', True),
+])
+def test_compare_across_reads_per_group_table_with_sample_column(tmp_path, monkeypatch, ko_on_set_b, want_state,
+                                                                 want_opposite):
+    """A per-group measure whose across table has one row per sample (loop_strength by_set.tsv) is compared at each
+    value of the choice, and the main row says whether the contrast's direction agrees or depends on the choice."""
+    import hicrun
+    from hicrun import api
+    from test_result_file import _fake, _fake_compare_job, _record as record_of, _registry
+    ds = _registry(tmp_path, n=3)
+    names = [s.name for s in ds.samples()]
+    record = record_of('ls', ['center_oe'], per='group', inputs={'maps': 'the maps'},
+                       outputs={'summary': {'file': 'summary.tsv'},
+                                'by_set': {'file': 'by_set.tsv', 'columns': {'loop_set': 'x', 'sample': 's', 'center_oe': 'y'}}},
+                       readings={'main': {'column': 'center_oe', 'answers': 'the strength'},
+                                 'across': [{'table': 'by_set', 'column': 'center_oe', 'by': 'loop_set', 'at': 'all',
+                                             'answers': 'the strength on each set'}]})
+    ko = lambda s: s.startswith('ko')
+    summary_rows = [{'sample': s, 'condition': 'ko' if ko(s) else 'wt', 'center_oe': 2.0 if ko(s) else 1.0} for s in names]
+    by_set_rows = [
+        {'loop_set': ls, 'sample': s, 'condition': 'ko' if ko(s) else 'wt',
+         'center_oe': (2.0 if ls == 'all' else 2.2 if ls == 'set_a' else ko_on_set_b) if ko(s) else 1.0}
+        for ls in ('all', 'set_a', 'set_b') for s in names
+    ]
+    _fake(tmp_path, monkeypatch, {'ls': record}, lambda m, l: {},
+          tables=lambda m, l: {'summary': summary_rows, 'by_set': by_set_rows})
+    values = hicrun.measure('ls', ds)
+    _fake_compare_job(tmp_path, monkeypatch, ci={'center_oe': (0.5, 1.5)})
+    out = api.compare(values, ds, reference='wt')
+    section = out.text.split('### center_oe across loop_set (by_set.tsv)\n', 1)[1].split('\n\n', 1)[0]
+    rows = {x.split(' | ')[0][2:]: x for x in section.splitlines()[2:]}
+    assert want_state in rows['ko vs wt at loop_set=all (main)']
+    assert ('opposite sign' in rows['ko vs wt at loop_set=set_b']) is want_opposite
 
 
 # ---------------------------------------------------------------------------------------------- resolution problem
@@ -182,8 +328,13 @@ def test_a_map_with_no_size_that_passes_is_finer_not_unknown():
 
 def test_the_resolution_problem_counts_only_the_maps_known_to_be_coarser():
     depth = {'a': _depth(100000), 'b': _depth(5000), 'c': _depth('')}
-    p = maps.resolution_problem(depth, ['a', 'c'], 10000, 'd', pooled=('n_eligible', ['3000', '3200']))
+    p = maps.resolution_problem(depth, ['a', 'c'], 10000, 'd')
     assert (p['n'], p['items']) == (1, ['a'])          # c has no map resolution: not counted as finer
+
+
+def test_windows_pooled_names_just_the_reported_support():
+    assert maps.pooled_windows('n_eligible', ['3000', '3200']) == '3,000 to 3,200 windows per row (n_eligible).'
+    assert not maps.pooled_windows('n_eligible', [''])
 
 
 def test_merged_problems_keep_the_text_of_the_larger_count():

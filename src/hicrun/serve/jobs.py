@@ -74,13 +74,9 @@ def _unreadable_maps(name):
     """The first registered contact-map path of a dataset that does not exist, or ''. A remote or unreadable registration
     is left to the analysis to report."""
     try:
-        for sample in data.dataset(name).samples():
-            path = str((sample.map_files() or [{}])[0].get('path') or '')
-            if path and '://' not in path and not Path(path).expanduser().exists():
-                return path
+        return data.dataset(name).missing_map()
     except Exception:
         return ''
-    return ''
 
 
 def as_chosen(profile, model=None):

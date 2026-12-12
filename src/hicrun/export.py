@@ -320,7 +320,8 @@ class Bundle:
                 if dependency := self.add_job(parent):
                     paths[name] = {'job': dependency['id'], 'group': group, 'name': label}
                     continue
-            reference = name in refs or Path(name).resolve().is_relative_to(config.references().resolve())
+            reference = name in refs or any(Path(name).resolve().is_relative_to(root.resolve())
+                                            for root in config.reference_roots())
             input_record = self._input(name, observations, reference=reference)
             paths[name] = {'input': input_record['id']}
         missing = [path for path, record in paths.items() if 'input' in record
@@ -870,9 +871,12 @@ def verify(bundle, work):
         if not record or record.get('failed'):
             print(f'Job {job["id"]} ({job["measure"]}): {"failed" if record else "no replay record"}')
             differences += 1
-        if not job['outputs'] and record and not record.get('failed'):
-            print(f'Job {job["id"]} ({job["measure"]}): no original output digests to check')
-            unchecked += 1
+        elif not job['outputs']:
+            if record.get('tables') or record.get('files'):
+                print(f'UNCHECKED Job {job["id"]} ({job["measure"]}): replay produced files without original digests')
+                unchecked += 1
+            else:
+                print(f'Job {job["id"]} ({job["measure"]}): completed with no declared files')
         for output in job['outputs']:
             path = (record.get(output['group']) or {}).get(output['name'])
             label = f'Job {job["id"]} {job["measure"]}/{job["label"]} {output["name"]}'
@@ -912,7 +916,7 @@ def verify(bundle, work):
     gaps = manifest.get('gaps') or []
     for issue in gaps:
         print(f'Source gap: {issue}')
-    return 1 if differences or unchecked or not matches or gaps or manifest.get('incomplete') else 0
+    return 1 if differences or unchecked or not manifest['jobs'] or gaps or manifest.get('incomplete') else 0
 
 
 def command(args):

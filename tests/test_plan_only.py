@@ -2,6 +2,7 @@
 new job runs, a finished job is still reused, and the agent's own call that would run a job is recorded
 (<work>/PLAN-CALLS.jsonl and a run log line `planned, not run`), prints a short page and ends the process with code 0.
 The job keys are the ones a real run uses. Off by default."""
+import hashlib
 import json
 import os
 import time
@@ -32,7 +33,7 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'images', lambda: images)
     monkeypatch.setattr(config, 'work', lambda: work)
     monkeypatch.setattr(config, 'cache', lambda: None)
-    monkeypatch.setattr(catalog, 'images', lambda: {'custardpy-3.6.1': {'local': 'fake.sif', 'sha256': 'abc', 'size': 10,
+    monkeypatch.setattr(catalog, 'images', lambda: {'custardpy-3.6.1': {'local': 'fake.sif', 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10,
                                                                          'python': '/usr/bin/python3'}})
     monkeypatch.delenv('HICRUN_PLAN_ONLY', raising=False)
     calls = []

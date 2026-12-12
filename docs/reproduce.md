@@ -73,11 +73,15 @@ Replaying job 4/61: map_depth (IAA)
 Replaying job 61/61: compare (strength_baseline-beside)
 MATCH Job 1 map_weights/UT cool
 …
-Job 10 (map_weights): no original output digests to check
+Job 10 (map_weights): completed with no declared files
 …
 MATCH Job 61 compare/strength_baseline-beside units
 197 matching output digest(s), 0 different or missing.
 ```
+
+A job with no declared files has nothing to check. `UNCHECKED` means an expected file lacks its original
+digest and verification fails. Text tables must match exactly. Changing numerical thread counts can move
+the last digit of an eigenvector. For exact replay, start with the recorded core budget and numerical environment.
 
 Input maps with a public URL are downloaded and checked against their recorded digest. The genome files (the GC
 table, the genome) are not in the package: give a folder that holds them at the paths `inputs.json` lists, as the

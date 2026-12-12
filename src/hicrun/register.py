@@ -581,7 +581,7 @@ def _check_assembly(assembly, inspected):
     build = _build_name(assembly)
     if build in ASSEMBLIES:
         expect.update(zip(('1', '2', 'x'), ASSEMBLIES[build][1]))
-    fai = config.references() / str(assembly) / 'genome.fa.fai'
+    fai = config.reference_path(assembly, 'genome.fa.fai')
     try:
         for line in fai.read_text().splitlines() if fai.is_file() else ():
             chrom, length = line.split('\t')[:2]

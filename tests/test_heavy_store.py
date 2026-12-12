@@ -2,6 +2,7 @@
 is answered in place from the store folder of its key, under any label (same input files, parameters, references,
 image digest, heavy_version); a different key computes as usual; the store is never written; non-heavy jobs never
 read it; without a store nothing changes."""
+import hashlib
 import json
 import os
 import shutil
@@ -10,7 +11,7 @@ import types
 
 import pytest
 
-from hicrun import catalog, config, run
+from hicrun import catalog, config, conversion_cache, run
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def lab(tmp_path, monkeypatch):
     old = time.time() - 3600
     for path in (sif, data):
         os.utime(path, (old, old))
-    state = {'store': None, 'sha': 'abc'}
+    state = {'store': None, 'sha': hashlib.sha256(sif.read_bytes()).hexdigest()}
     monkeypatch.setattr(config, 'assets', lambda: assets)
     monkeypatch.setattr(config, 'images', lambda: images)
     monkeypatch.setattr(config, 'work', lambda: work)
@@ -93,9 +94,14 @@ def test_a_different_key_computes_in_the_work_folder(lab):
     lab.state['store'] = lab.store
     other = convert(lab, resolution=25000)          # another parameter
     assert not other.reused and len(lab.calls) == 2 and other.folder.parent == lab.work / 'jobs' / 'hic_to_cool'
-    lab.state['sha'] = 'def'                        # another image digest
+    sif = config.images() / 'fake.sif'
+    original = sif.read_bytes()
+    sif.replace(sif.with_suffix('.old'))
+    sif.write_bytes(b'y' * 10)
+    lab.state['sha'] = hashlib.sha256(sif.read_bytes()).hexdigest()
     assert not convert(lab).reused and len(lab.calls) == 3
-    lab.state['sha'] = 'abc'
+    sif.with_suffix('.old').replace(sif)
+    lab.state['sha'] = hashlib.sha256(original).hexdigest()
     lab.data.write_text('new hic content')
     assert not convert(lab).reused and len(lab.calls) == 4
     assert snapshot(lab.store) == before
@@ -146,9 +152,12 @@ def test_a_conversion_with_a_missing_cached_cooler_is_computed(lab):
     assert not convert(lab).reused and len(lab.calls) == 2
 
 
-def test_content_change_is_detected_even_with_the_same_size_and_mtime(lab):
-    first = convert(lab)
+def test_content_change_is_detected_even_with_the_same_size_and_mtime(lab, monkeypatch):
     old = lab.data.stat()
+    # Both writes land in one filesystem tick. Even ctime looks unchanged.
+    monkeypatch.setattr(conversion_cache, 'os', types.SimpleNamespace(stat=lambda path: old, fstat=lambda fd: old))
+    monkeypatch.setattr(conversion_cache, 'time_ns', lambda: old.st_ctime_ns)
+    first = convert(lab)
     lab.data.write_text('hix')
     os.utime(lab.data, ns=(old.st_atime_ns, old.st_mtime_ns))
     second = convert(lab)

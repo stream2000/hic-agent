@@ -156,3 +156,13 @@ def test_the_start_estimate_rests_on_jobs_measured_here_and_is_given_only_within
     assert 'ending about' not in api._start_text('m', record, {'resolution': 100000}, jobs, 4, draws=1, n_maps=6)
     monkeypatch.setattr(api.run, 'would_run', lambda jobs: [])                    # a call run again: nothing to say
     assert api._start_text('m', record, {'resolution': 100000}, jobs, 4, 1, 6) is None
+
+
+def test_reuse_is_visible_without_changing_the_call_or_problem_fields(tmp_path):
+    path = tmp_path / 'm' / 'RESULT.md'
+    for _ in range(2):
+        runlog.write('measure', 'm', '1 problem (design: pairs)', path, work=tmp_path, label='WT')
+    assert runlog.path(tmp_path).read_text().count('(reused)') == 1
+    one, two = runlog.entries(tmp_path)
+    assert [one['number'], two['number']] == [1, 2]
+    assert all(one[k] == two[k] for k in ('kind', 'name', 'label', 'status', 'problems', 'result'))

@@ -166,6 +166,11 @@ def test_a_reading_summary_names_every_condition_and_up_to_eight_rows_every_row(
     rows = [{'condition': c, 'sample': f'{c}_{i}', 'v': v} for c, n in (('WT', 5), ('KO', 2), ('DKO', 2))
             for i, v in zip(range(n), [2.34, 2.6, 2.7, 2.84, 3.01])]
     assert all(c in value(rows) for c in ('WT', 'KO', 'DKO'))
+    sites = [{'condition': c, 'sample': f'{c}_{i}', 'site_set': site, 'v': base + i}
+             for c in ('WT', 'KO') for site, base in [('A', 1), ('B', 21)] for i in range(4)]
+    line = value(sites)
+    assert line.count('1 to 4 (4 rows') == line.count('21 to 24 (4 rows') == 2
+    assert line.count('site_set=A') == line.count('site_set=B') == 2
     seven = [{'analysis': a, 'v': v} for a, v in zip('abcdefg', [0.39, 0.14, -0.005, 0.2, 0.3, 0.1, -0.2])]
     assert all(f'analysis={a}' in value(seven) for a in 'abcdefg')
 

@@ -1,6 +1,7 @@
 """The read-only heavy-job cache (config `cache:`): a heavy job that misses in the work folder is copied from the cache
 when its folder is finished there (file times kept, result.json last) and reused; nothing else of the cache appears in
 the work folder; non-heavy jobs never read it."""
+import hashlib
 import json
 import os
 import shutil
@@ -31,7 +32,7 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'images', lambda: images)
     monkeypatch.setattr(config, 'work', lambda: work)
     monkeypatch.setattr(config, 'cache', lambda: state['cache'])
-    monkeypatch.setattr(catalog, 'images', lambda: {'custardpy-3.6.1': {'local': 'fake.sif', 'sha256': 'abc', 'size': 10,
+    monkeypatch.setattr(catalog, 'images', lambda: {'custardpy-3.6.1': {'local': 'fake.sif', 'sha256': hashlib.sha256(b'x' * 10).hexdigest(), 'size': 10,
                                                                          'python': '/usr/bin/python3'}})
     calls = []
 

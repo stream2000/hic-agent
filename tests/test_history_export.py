@@ -267,6 +267,22 @@ def test_replay_fails_despite_matching_table_when_original_has_a_gap(tmp_path, m
     assert manifest['incomplete'] and manifest['gaps']
 
 
+def test_verify_accepts_a_completed_check_without_files_but_requires_declared_digests(tmp_path, monkeypatch):
+    monkeypatch.setattr(export, '_state', lambda *_: (tmp_path, {}))
+    job = {'id': 1, 'measure': 'check', 'label': 'sample', 'outputs': []}
+    export.dump(tmp_path / 'replay.json', {'jobs': [job]})
+    assert export.verify(tmp_path, tmp_path) == 1  # no replay
+    export.dump(tmp_path / '1.json', {'failed': True})
+    assert export.verify(tmp_path, tmp_path) == 1
+    export.dump(tmp_path / '1.json', {'failed': False, 'tables': {}, 'files': {}})
+    assert export.verify(tmp_path, tmp_path) == 0
+    export.dump(tmp_path / '1.json', {'files': {'map': 'map.cool'}})
+    assert export.verify(tmp_path, tmp_path) == 1
+    job['outputs'].append({'group': 'files', 'name': 'map'})
+    export.dump(tmp_path / 'replay.json', {'jobs': [job]})
+    assert export.verify(tmp_path, tmp_path) == 1
+
+
 def test_verify_rejects_a_gap_even_if_the_manifest_says_complete(tmp_path, monkeypatch):
     table = tmp_path / 'value.tsv'
     table.write_text('value\n1\n')
@@ -482,3 +498,29 @@ def test_a_calls_tables_are_at_their_paths_and_downloaded_named_by_the_call_and_
     links = [pages.asset(p) for p in (job, again, stored, own)]
     assert links == ['/' + p.relative_to(tmp_path).as_posix().replace(' ', '%20') for p in (job, again, stored, own)]
     assert all((tmp_path / 'site' / p.relative_to(tmp_path)).read_text() == 'a\tb\n1\t2\n' for p in (job, stored))
+
+
+def test_methods_and_report_skip_newer_unfinished_sessions(tmp_path, monkeypatch):
+    from hicrun import ledger, methods, report, runlog
+
+    monkeypatch.setattr(config, 'work', lambda: tmp_path)
+    for n, status in enumerate(('done', 'running', 'queued'), 1):
+        session = tmp_path / 'sessions' / status
+        session.mkdir(parents=True)
+        export.dump(session / 'session.json', {'id': status, 'status': status, 'call_attribution': 'session_id',
+                                                'started': f'2026-12-0{n}T00:00:00Z'})
+        monkeypatch.setenv('HICRUN_SESSION_ID', status)
+        with runlog.call('query', 'test'):
+            ledger.append(kind='query', query='test', folder=str(session))
+            runlog.write('query', 'test', 'ok', session / 'RESULT.md')
+    monkeypatch.delenv('HICRUN_SESSION_ID')
+    assert methods.run_rows()[0] == 'session done'
+    reports = []
+    monkeypatch.setattr(report, 'build', lambda work, sid, *args: reports.append(sid))
+    for args in ([], ['last'], ['running']):
+        report.main(args)
+    assert reports == ['done', 'done', 'running']
+    monkeypatch.setenv('HICRUN_SESSION_ID', 'running')
+    assert methods.run_rows()[0] == 'session running'
+    with pytest.raises(SystemExit, match='no finished session'):
+        report.main([])

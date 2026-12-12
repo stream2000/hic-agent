@@ -1,6 +1,7 @@
 """prefer_light_images: a job may run in a lighter image registered as giving the same outputs as its own
 (images.yaml same_results_as), keyed by the image that runs and recorded as standing in for the one it replaces. The
 job key holds an image's registered content whatever the engine."""
+import hashlib
 import json
 import types
 
@@ -8,7 +9,7 @@ import pytest
 
 from hicrun import catalog, config, fetch, ledger, run
 
-FULL, LIGHT = 'a' * 64, 'b' * 64
+FULL, LIGHT = (hashlib.sha256(b * 10).hexdigest() for b in (b'x', b'y'))
 REGISTRY = {
     'full': {'local': 'full.sif', 'sha256': FULL, 'size': 10, 'python': '/usr/bin/python3',
              'source': {'docker': 'quay.io/x/full@sha256:' + 'c' * 64}},
@@ -24,7 +25,7 @@ def lab(tmp_path, monkeypatch):
     images.mkdir()
     (assets / 'recipes' / 'plain.py').write_text('pass\n')
     for name in ('full.sif', 'light.sif'):
-        (images / name).write_bytes(b'x' * 10)
+        (images / name).write_bytes((b'x' if name == 'full.sif' else b'y') * 10)
     monkeypatch.setattr(config, 'assets', lambda: assets)
     monkeypatch.setattr(config, 'images', lambda: images)
     monkeypatch.setattr(config, 'work', lambda: work)
