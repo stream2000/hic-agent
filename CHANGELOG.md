@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### For people who use the engine
+
+- **Live session view**: active runs (`queued`, `running`, `paused`, `asking`) open on a conversation thread with
+  folded tool stretches and a bottom dock (current step, background `hic` call progress, queue position, or reply box).
+  Active pages update in place and switch to **Overview** when finished.
+- **Reviewer Overview and call pages**: Overview adds **To keep in mind** (distinct problems once each), **Choices**
+  (analysis-choice table, agent settings first, defaults folded), **Made outside the library** (agent scripts and
+  unattributed outputs), and per-figure provenance notes; **Log** shows the same thread. Call pages title by analysis
+  with a copyable command, show Choices as a table, and read their session's saved snapshot.
+- **On-demand server and clean URLs**: `hic ui` and `hic serve` render pages on demand and serve files directly at
+  work-folder paths. Routes use `/`, `/sessions/<id>` (`/figures`, `/log`, `/files`, `.zip`), `/calls/<n>`,
+  `/datasets`, `/analyses`, and `/settings`, with short `/<id>` redirects; offline exports keep relative links.
+  Restarting `hic serve` preserves queued, paused, and asking runs.
+- **Latest channel and versioned docs**: `/latest/install.sh` tracks `dev`, and the documentation site serves both the
+  tagged stable release (`/docs/`) and `latest` (`/latest/docs/`) via a version selector.
+
 ## 0.10.1 (2026-12-12)
 
 ### For people who use the engine

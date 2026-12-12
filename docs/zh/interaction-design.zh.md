@@ -1,10 +1,10 @@
 ---
 title: "交互设计"
 status: current
-source: "docs/interaction-design.md (git blob 97ba73a2a98b)"
+source: "docs/interaction-design.md (git blob fcce9662d44a)"
 ---
 
-> 中文镜像，以英文原文 `docs/interaction-design.md` 为准（git blob 97ba73a2a98b，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/interaction-design.md` 为准（git blob fcce9662d44a，2026-12-12 同步）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 交互设计
 
@@ -255,7 +255,7 @@ source: "docs/interaction-design.md (git blob 97ba73a2a98b)"
 - **会话记录。**`hic ask` 以非交互方式在 `<work>/sessions/<id>/` 里起动 agent 一次，并在那里留 `session.json`：`id`、`question`、`agent`、`agent_version`、`model`、`started`、`ended`（带时区偏移的 ISO 8601）、`status`（`running`、`done`、`failed`、`stopped`）、`data`、`answer`（`answer.md`）、`transcript`（`log/transcript.jsonl`；文件夹的布局由 `hicrun.session_folder` 定，结束时 hic 写一份 `README.md`）、`runlog_from` 和 `runlog_to`（这次会话在 `RUNLOG.md` 里加的行）、`calls`（它们的文件夹：带着这次会话编号的调用，编号由 `hic ask` 通过 agent 的环境传下去，所以同时跑的几次会话各留各的调用）、`command`、`access`（agent 怎么运行：以完全访问运行，就是这个人在机器上自己的 agent，Claude Code 跳过权限确认，Codex 完全访问、不经批准），以及 agent 报告时的用量和花费。记录还有 `pid` 和 `host`；`failed` 表示会话因异常结束（`error` 存报错），或者事后读时一个 `running` 会话的进程已经不在了；`stopped` 表示 Ctrl-C，或对话里的问题在回答前被新问题取代。
 - **agent 自己对话里的会话。**`hic session start "<question>"`（或 `ask "<follow-up>"`）开一份会话记录，`agent` 写对话的来源（`claude chat`、`codex chat`），带 `mode: chat` 和 `turns`（每个问题和提问时间）；到 `hic session answer`（stdin 或 `--file`）之前，这个工作文件夹里发出的调用都带它的编号（由 `<work>/sessions/.open` 指出，排在 `hic ask` 的环境变量之后）。答案文件依次是第一次的答案、每个追问和它的答案，所以 `hic ui`、`hic history`、`hic export` 和 `hic methods` 读对话会话和读 `hic ask` 的一样。每次 `hic session answer` 都会生成这个会话的报告，和 `hic ask`、`hic serve` 运行结束时一样。问题答完、或提问 12 小时后，就不再收调用；在 `hic ask` 下这几个命令什么都不做。由技能让 agent 去跑它们；hic 自己开不了会话，因为它分不清一个对话和另一个，而且只有 agent 有答案。
 - **历史。**`hic history`、只打 `hic`（它的最后一行）和 `hic ui` 读会话记录和 `RUNLOG.md`。不属于任何会话的调用（对话里没跑 `hic session`）按时间分组，相隔一小时或以上就开新的一组。时间用本地时间显示，带时区。
-- **`hic ui` 的页面。**每一页同一个外框（`ui.shell`）：左侧导航、面包屑、标题、一行说明它是什么、它在服务器上的文件夹，然后是各自有地址的标签页。调用的 Result 标签先放人最先要找的：Problems（处理办法折叠在下面）、Result，然后是 RESULT.md 的其余各节、完整报告（只放页面上还没显示的节）和调用卡片，折叠；它的表和图各是一个标签。结果表里的空格写明原因（没算、每个条件一张图、没记录）。agent 读的 RESULT.md 保持自己的顺序。会话页的地址是 `session-<id>.html`（会话增加时不变），给一次答案和它所依据的东西；它的 Log 标签给从对话记录读出的 agent 过程（Claude Code 和 Codex 的：每条 shell 命令和每段对用户说的话，按先后）。答案里落在工作文件夹内的文件路径链接到文件。Sessions 表在每个问题下面显示答案里标明的结论句。
+- **`hic ui` 的页面。**每一页共用同一外框（`ui.shell`）和按对象分层的地址（`ui.links`：`/`、`/sessions/<id>` 及 `/figures`、`/log`、`/files`、`.zip`；`/calls/<n>` 及 `/tables`、`/figures`、`/files`；`/datasets`、`/analyses`、`/settings`；短链接 `/<id>` 自动跳转）。服务器按请求现算单页，并直接按工作目录路径发会话、调用和作业输出文件；离线副本（`hic ui --build`、`hic export`）写成 `<地址>/index.html` 加相对链接，可从磁盘直接打开。进行中的会话（`queued`、`running`、`paused`、`asking`）默认打开 Live 对话流（`ui.live`：工具段折叠、底部固定状态/回复栏），变化中的页面定时取回自身并原地更新（Live 页每 2 秒一次，后台标签页亦然，结束后切到 Overview 页顶）。已结束的会话展示 Overview 审阅页（`ui.reading`：答案及图片来源标注、**To keep in mind**、**Choices** 选择表、**Made outside the library** 与 **Calls**），**Log** 展示同一份对话流。调用页以分析名为标题、附可复制命令，Choices 以表格展示，并从会话留存的快照（`calls/call-<n>-RESULT.md`）读取以免被后续重跑覆盖；结果表空格写明原因。agent 读的 `RESULT.md` 保持自己的顺序。Sessions 表在每个问题下显示答案里标明的结论句。
 - **方法段落。**`hic methods` 从一次会话或调用的记账写出方法段落，不靠模型的记忆：查询和量以及每个作业记录下来的参数（调用者给的会标出）、这次运行记录的 hicrun 和资产提交、每个镜像的标识、来源和工具（以及替身所替代的镜像），以及每个资产 `sources:` 里的参考文献（按这次运行的资产提交读）。它是草稿：读数和解释由用户来定。
 - **导出的边界。**`hic export` 只重跑记账里有的东西：库的配方作业，每个带着它的配方、镜像摘要、输入（带摘要）和参数。agent 的回答和它自己的脚本作为记录放进导出包，在重跑之外，所以重跑不需要 agent，并核对它重算的每个输出；声明了却没有摘要的输出算一个缺口，有任何缺口核对就失败。接触图和参考文件是外部输入（校验和与来源）；有公开网址的会下载并按摘要核对。`prefer_light_images` 打开时，资产登记为与作业所记镜像给出相同输出的镜像（`images.yaml` 里的 `same_results_as`）可以用来重跑它；关着时，作业在它所记的镜像里重跑。
 

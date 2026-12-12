@@ -118,10 +118,13 @@ Your own agent keeps its own model setting.
 
 ## The pages
 
-A bar across the top leads to Sessions (every question asked here, the running ones first), Datasets and Analyses; on
-the right, New question opens the Submit page, then Settings. A session's page has its summary card, the list of its
-sections (Overview, Figures, Calls, Files, Log) and its calls on the left, what the answer rests on and the agent's
-log step by step: [The session page](results.md#the-session-page).
+The top bar links to **Sessions** (`/`), **Datasets** (`/datasets`), **Analyses** (`/analyses`), **New question**
+(`/submit`), and **Settings** (`/settings`). Each session lives at `/sessions/<id>` (with `/figures`, `/log`, `/files`,
+and `/sessions/<id>.zip`; a bare `/<id>` or unique suffix such as `/8757` redirects there), and each call at
+`/calls/<n>` (`/tables`, `/figures`, `/files`).
+
+Pages render on demand from the current records, and active pages update in place without full-page reloads. See
+[The session page](results.md#the-session-page) for the Live thread and finished Overview layout.
 
 ## Two ways to use it
 
@@ -160,9 +163,9 @@ the same agent to go on. It resumes that job's conversation, with the same data 
 and ran. The answer joins the same session page, after the first, as in a chat session.
 
 **When the agent asks you.** In an interactive run the agent may stop at something only you can tell (whether the
-replicates are biological or technical, the assembly, which samples to use). The job then reads "asking": its page shows
-the question with a reply box, and `hic_job` gives the question. Your reply (the box, or `hic_submit session=<id>` with
-your words) resumes the same agent from there. A headless run never asks.
+replicates are biological or technical, the assembly, which samples to use). The job then reads "asking": the dock at
+the bottom of its Live page shows the question with a reply box, and `hic_job` gives the question. Your reply (the box,
+or `hic_submit session=<id>` with your words) resumes the same agent from there. A headless run never asks.
 
 ///
 
@@ -220,7 +223,7 @@ A follow-up is quick either way: a job that already ran in the same project fold
 | read a table or a text file | `hic_result` with `file=<name>`: one page at a time, the header with every page, `from_row` to go on |
 | get a figure | `hic_result` with `file=<a .png>` (a call's own figure: `file=figures/<figure>.png`, named on its page), or `hic_job` with `figure=N` for a finished job |
 | see the result page and its figures | the page link that `hic_job` and a finished `hic_run` give, opened in your browser through the tunnel |
-| download the session | the link `/export-<session>.zip` that `hic_job`, a finished `hic_run` and the session page (Download) give: the session folder as it is (README, answer, figures, tables, scripts, report, log) and the result pages of the calls the answer cites (`calls/`). The replay bundle (recorded inputs, replay recipe) is `hic export <session> <folder> --zip` |
+| download the session | the link `/sessions/<id>.zip` that `hic_job`, a finished `hic_run` and the session page (Download) give: the session folder as it is (README, answer, figures, tables, scripts, report, log) and the result pages of the calls the answer cites (`calls/`). The replay bundle (recorded inputs, replay recipe) is `hic export <session> <folder> --zip` |
 | work on the server | the folder each reply ends with ("Folder on the server"), the same folder as "On the server" in the session page's summary card |
 
 A contact map stays on the server.
@@ -310,8 +313,9 @@ completes the agent's step, it ends its turn, and the server resumes its convers
 (calls that end within half a minute of each other come back together). The agent reads those results, starts what
 follows from them and hands the rest over again with one `hic wait`, so a short call's next step does not wait for a long
 one (a call that is the only one the agent started first gets a line asking for the others). Nothing
-runs the agent while it waits, so shell time limits and a restart of the server do not touch it. Meanwhile the page and
-`hic_job` say "Paused until call X ends" (or "the first of" several), and Cancel stops the calls. The answer and the report are those of a run
-that never paused.
+runs the agent while it waits, so shell time limits and server restarts do not interrupt queued, paused, or asking runs
+(a running session whose process on this host died without recording an end is marked failed). Meanwhile the Live
+page's dock and `hic_job` show what it is waiting on, and Cancel stops the calls. The answer and report are the same as
+for an uninterrupted run.
 
 **Next:** [Coming back and replaying](reproduce.md).

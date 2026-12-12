@@ -618,16 +618,19 @@ These are for the user coming back to a run and handing it on; the agent meets t
 - **History.** `hic history`, a bare `hic` (its last line) and `hic ui` read the session records and `RUNLOG.md`.
   Calls made outside any session (a chat that did not run `hic session`) are grouped by time, a gap of an hour or
   more starting a new group. Times are shown in local time with the zone.
-- **Pages in `hic ui`.** One frame for every page (`ui.shell`): the side navigation, a breadcrumb, the title, a line
-  of what it is, the folder on the server, then tabs that are pages of their own. A call's Result tab puts what a
-  person looks for first: Problems (the ways to handle them folded under it), Result, then the other sections of RESULT.md, the full report (only its
-  sections the page has not shown) and the call card, folded; its tables and figures are tabs of their own. Empty
-  cells in the result tables say why (not computed, one map per condition, not recorded). RESULT.md, which the agent
-  reads, keeps its own order. A session's page, at `session-<id>.html` (stable as sessions are added), gives the
-  answer once and what it rests on; its Log tab gives the agent's activity read from its transcript (Claude Code's
-  and Codex's: each shell command and each message to the user, in order). File paths in
-  the answer that lie in the work folder link to the file. The Sessions table shows the answer's labelled
-  conclusion sentence under each question where it has one.
+- **Pages in `hic ui`.** Every page shares one shell (`ui.shell`) and one URL scheme (`ui.links`: `/`, `/sessions/<id>`
+  with `/figures`, `/log`, `/files`, `.zip`; `/calls/<n>` with `/tables`, `/figures`, `/files`; `/datasets`,
+  `/analyses`, `/settings`; short `/<id>` redirects). The server renders only the requested page on demand and serves
+  session, call, and job-output files directly at their work-folder paths; offline copies (`hic ui --build`,
+  `hic export`) write `<address>/index.html` with relative links so they open from disk. Active sessions (`queued`,
+  `running`, `paused`, `asking`) open on the Live thread (`ui.live`: folded tool stretches and a fixed bottom dock);
+  pages that change while a run is active pull themselves and morph in place (Live every 2 s, including in background
+  tabs, switching cleanly to Overview at the top when done). Finished sessions open on Overview (`ui.reading`: answer
+  with figure provenance, **To keep in mind**, **Choices** table, **Made outside the library**, and **Calls**), with
+  **Log** showing the same thread. Call pages title by analysis with a copyable command, display **Choices** as a
+  table, and read from the session's saved copy (`calls/call-<n>-RESULT.md`) so later reruns do not overwrite them;
+  empty result cells state why. `RESULT.md`, which the agent reads, keeps its own order. The Sessions table shows each
+  answer's labelled conclusion sentence under its question.
 - **Methods.** `hic methods` writes a methods section from the ledger of one session or call, not from what a model
   remembers: the queries and measures with their parameters as each job recorded them (the caller's marked), the
   hicrun and asset commits the run recorded, each image's identity, source and tools (and the image a substitute

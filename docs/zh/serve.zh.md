@@ -1,10 +1,10 @@
 ---
 title: "从笔记本上用，或当服务运行"
 status: current
-source: "docs/serve.md (git blob ff417fcbf798)"
+source: "docs/serve.md (git blob 12faa6ba1883)"
 ---
 
-> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob ff417fcbf798，2026-12-11 翻译）。原文改了，这里在同一个提交里跟着改。
+> 中文镜像，以英文原文 `docs/serve.md` 为准（git blob 12faa6ba1883，2026-12-12 同步）。原文改了，这里在同一个提交里跟着改。
 
 # 从笔记本上用，或当服务运行
 
@@ -91,7 +91,9 @@ agent 在服务器上以运行 `hic serve` 的那个用户登录。`hic_profiles
 
 ## 页面 {#the-pages}
 
-顶部一条栏通向 Sessions（这里问过的每个问题，正在跑的排最前）、Datasets 和 Analyses；右边是 New question（打开提交页），然后是 Settings。一个 session 的页面有摘要卡、左边列出它的各节（Overview、Figures、Calls、Files、Log）和各次调用、答案靠什么成立，以及 agent 一步一步的记录：见[会话页](../results.md#the-session-page)。
+顶栏通向 **Sessions**（`/`）、**Datasets**（`/datasets`）、**Analyses**（`/analyses`）、**New question**（`/submit`）和 **Settings**（`/settings`）。每个 session 位于 `/sessions/<id>`（带 `/figures`、`/log`、`/files` 和 `/sessions/<id>.zip`；直接访问 `/<id>` 或唯一后缀如 `/8757` 会自动跳转过去），每次调用位于 `/calls/<n>`（带 `/tables`、`/figures`、`/files`）。
+
+页面按请求从当前记录现算，运行中的页面在原地局部更新、不整页刷新。Live 实时会话流和结束后的 Overview 审阅页布局见[会话页](../results.md#the-session-page)。
 
 ## 两种用法 {#two-ways-to-use-it}
 
@@ -106,7 +108,7 @@ agent 在服务器上以运行 `hic serve` 的那个用户登录。`hic_profiles
 
 **追问。** 作业结束后，在它的页面上按 Follow-up，或者用 `hic_submit session=<id>` 加上新问题，让同一个 agent 接着做。它接上那个作业的对话，数据和 profile 不变，所以记得它读过和跑过的东西。答案接在同一个 session 页面上第一个答案的后面，和对话式 session 一样。
 
-**agent 问你的时候。** 交互式运行里，agent 碰到只有你能说清的事（重复是生物学重复还是技术重复、基因组版本、用哪些样本）时可能会停下来。作业这时显示 "asking"：页面上是它的问题和一个回复框，`hic_job` 也给出这个问题。你的回复（回复框，或用 `hic_submit session=<id>` 加上你的话）让同一个 agent 从那里接着做。无头运行从不提问。
+**agent 问你的时候。** 交互式运行里，agent 碰到只有你能说清的事（重复是生物学重复还是技术重复、基因组版本、用哪些样本）时可能会停下来。作业这时显示 "asking"：Live 页底栏会显示它的问题和回复框，`hic_job` 也给出这个问题。你的回复（底栏回复框，或用 `hic_submit session=<id>` 加上你的话）让同一个 agent 从那里接着做。无头运行从不提问。
 
 ///
 
@@ -156,7 +158,7 @@ hic_run  session="20261210-100710-1923"  answer="The loop-scale slope of P(s) is
 | 读一个表或文本文件 | `hic_result` 加 `file=<name>`：一次一页，每页都带表头，用 `from_row` 往下翻 |
 | 拿一张图 | `hic_result` 加 `file=<一个 .png>`（调用自己的图：`file=figures/<figure>.png`，结果页上写着），或对已完成的作业用 `hic_job` 加 `figure=N` |
 | 看结果页和它的图 | `hic_job` 和跑完的 `hic_run` 给的结果页链接，经隧道在浏览器里打开 |
-| 下载这个 session | `hic_job`、跑完的 `hic_run` 和 session 页（Download）给的链接 `/export-<session>.zip`：session 文件夹原样（README、回答、图、表、脚本、报告、日志），加上回答引用的调用的结果页（`calls/`）。重跑用的导出包（记录的输入、重跑配方）是 `hic export <session> <folder> --zip` |
+| 下载这个 session | `hic_job`、跑完的 `hic_run` 和 session 页（Download）给的链接 `/sessions/<id>.zip`：session 文件夹原样（README、回答、图、表、脚本、报告、日志），加上回答引用的调用的结果页（`calls/`）。重跑用的导出包（记录的输入、重跑配方）是 `hic export <session> <folder> --zip` |
 | 在服务器上动手 | 每个回复最后那行给的文件夹（"Folder on the server"），和 session 页摘要卡里的 "On the server" 是同一个 |
 
 接触图留在服务器上。
@@ -218,6 +220,6 @@ agent 用那个账号的登录和权限运行，profile 的 `env`（比如 API k
 | `serve_public_url` | 放进工具返回的链接里的地址（默认：agent 的请求所到的地址） |
 | `serve_resume_on_wait` | 默认开：agent 把长时间的等待交给服务器（见下）；关掉时它在 `hic wait` 里等 |
 
-**`serve_resume_on_wait`（默认开）。** agent 先把所有互不依赖结果的调用都启动起来，再用一个 `hic wait` 等它们全部。一分钟后它们还在跑，`hic wait` 就把它们交给服务器：agent 的这一步就此完成，它结束这一轮，只要其中一个调用结束，服务器就接上它的对话（半分钟内相继结束的调用一起带回）。agent 读这些结果、启动由它们引出的下一步，再用一个 `hic wait` 把其余的交出去，所以短调用的下一步不必等长调用（如果某个调用是 agent 启动的唯一一个，会先得到一行提示，请它把其他的也启动）。等待期间没有在跑的 agent，所以 shell 的时间限制和服务器重启都影响不到它。这时页面和 `hic_job` 显示 "Paused until call X ends"（几个调用时是 "the first of"），Cancel 会停掉这些调用。答案和报告与一次没有暂停的运行相同。
+**`serve_resume_on_wait`（默认开）。** agent 先把所有互不依赖结果的调用都启动起来，再用一个 `hic wait` 等它们全部。一分钟后它们还在跑，`hic wait` 就把它们交给服务器：agent 的这一步就此完成，它结束这一轮，只要其中一个调用结束，服务器就接上它的对话（半分钟内相继结束的调用一起带回）。agent 读这些结果、启动由它们引出的下一步，再用一个 `hic wait` 把其余的交出去，所以短调用的下一步不必等长调用（如果某个调用是 agent 启动的唯一一个，会先得到一行提示，请它把其他的也启动）。等待期间没有在跑的 agent，所以 shell 时限和服务器重启都不会打断 queued、paused 或 asking 中的运行（若本机上正在运行的会话进程未记录结束就退出了，会被标为失败）。这时 Live 页底栏和 `hic_job` 会显示它在等哪些调用，Cancel 会停掉这些调用。答案和报告与未中断的运行相同。
 
 **下一步：**[回头再看和重放](../reproduce.md)。

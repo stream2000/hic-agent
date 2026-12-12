@@ -12,33 +12,38 @@ source: "src/hicrun/result.py; src/hicrun/page.py; src/hicrun/design.py; src/hic
 question asked, the running ones first), Datasets and Analyses; under `hic serve`, New question on the right opens the
 Submit page, beside Settings.
 
-The page opens with the question as its title and the session's state after it: grey when it ended well, amber with a
-problem, red when it failed. A **summary card** under the title gives how long it took, the agent and model, the
-data, the number of calls and of problems (coloured only when there are some), the cost and, on a row of its own, the
-session's folder on the server, to copy into a shell. The list on the **left** holds the page's sections in the order
-you read them, then each call with a dot for its state and its time:
+The page opens with the question as its title and a state badge: grey when done, green while running, amber with a
+problem or waiting for a reply, red on failure.
 
-- **Overview**: the answer the agent wrote, as it wrote it, then what the run recorded.
-    - **The answer**, in the agent's order (`hic session answer --help` asks for the conclusion first). Each call it
-      cites, "(call 9)", is a small marker linking to that call's line below; each picture it shows carries its number
-      among the session's figures.
-    - **More figures of this session** (folded): the session's figures the answer does not show. A session of calls
-      with no answer (calls made with `hic_run`) shows them open.
-    - **Calls**: one line per call, from its record: what it read and how (maps, region, chromosomes, resolution,
-      depth; a value the agent set says so), its state, its problems, its result page. A question is said to be
-      stopped only when the session's record says so.
-- **Figures**: the session's figures, numbered as `hic_job` numbers them: the files of its `figures/` folder, where each
-  call's figures are placed when it ends and the agent's own are written.
-- **Calls**: each call with its analysis, data, result and time.
-- **Files**: the session's folder ([below](#looking-at-the-files-of-a-session)); on the pages of `hic ui` and `hic serve`,
-  not in a copy.
-- **Log**: the agent's steps, a list on the left and the step you choose on the right: a command with what it printed,
-  or a message as the agent wrote it. A command that ran a hic call shows the call's dot and links to it.
+**While running** (`queued`, `running`, `paused`, `asking`), the page opens on **Live** — a conversation thread showing
+your question, the agent's messages, and folded tool stretches (the active stretch stays open). A **dock** at the
+bottom shows the current step, running `hic` calls with job progress, queue position, or the agent's question with a
+reply box. The page updates in place and switches to **Overview** once the run finishes.
+
+**Once finished**, a **summary card** under the title shows duration, agent and model, data, calls, distinct problems
+(linked to **To keep in mind**), cost, and the server folder to copy. The left sidebar lists the sections and each call
+with its status dot and duration:
+
+- **Overview** (**Live** while running):
+    - **The answer**: rendered as written. Call citations like `(call 9)` link to the call list below; figures carry
+      their number, a source tag (library call, agent script, or added by the agent), and a one-line provenance note.
+    - **More figures of this session**: figures not embedded in the answer (folded; open if there is no answer).
+    - **To keep in mind**: each distinct library problem once, naming its calls, with remediation steps folded.
+    - **Choices**: table of analysis choices (setting, value, who set it, what the alternative does, and calls);
+      agent-set values first, library defaults folded.
+    - **Made outside the library**: the agent's own scripts (inputs and outputs) and figures or tables without a
+      recorded script — review these as you would a colleague's code.
+    - **Calls**: one line per call with inputs, agent-set parameters, status, and a link to its result page.
+- **Figures**: all files in the session's `figures/` folder, numbered to match `hic_job`, each with its provenance note.
+- **Files**: read-only browser for the session folder and its calls ([below](#looking-at-the-files-of-a-session); live
+  server only).
+- **Log**: the full conversation thread, with raw log files folded at the bottom.
 
 ![A session page: the title with its state, the summary card, the list of sections and calls on the left, the answer as the agent wrote it and one line per call below](images/session-page.png)
 
-Each call opens on its own page, with the session's list still on the left: its result page (below), its tables and
-figures, its files.
+Each call opens at `/calls/<n>` with the session sidebar intact, titled by its analysis with a copyable command:
+**Problems** (handling folded), **Result**, **Figures**, **Choices** table, and **About this run** (with **Full
+report** and **Call card** folded), plus **Tables**, **Figures**, and **Files** tabs.
 
 ## A call's result page
 

@@ -58,10 +58,10 @@ $ hic export 20261210-095925-b6d8 bundle --zip
 ~/bundle.zip
 ```
 
-The package (the export bundle) is standalone: it holds the result pages and answers (open `results/index.html`), the record of every call and
-input, and two scripts. `reproduce.sh` reruns every job with the recorded library commit, image digests and
-parameters; `verify.sh` compares the new outputs with the recorded digests (Cooler files by content). A colleague
-replays it with HiCAgent installed and no agent:
+The package (the export bundle) is standalone: it holds the result pages and answers (open `results/index.html`
+directly from disk with no server), the record of every call and input, and two scripts. `reproduce.sh` reruns every
+job with the recorded library commit, image digests and parameters; `verify.sh` compares the new outputs with the
+recorded digests (Cooler files by content). A colleague replays it with HiCAgent installed and no agent:
 
 ```console
 $ cd bundle && ./reproduce.sh ~/replay-work ~/replay-inputs
