@@ -2,6 +2,7 @@
 
 The analysis (what an agent runs):
   hic guide                                   the full usage for agents and people (USAGE.md)
+  hic version (or --version)                  hicrun's version and commit, as hic doctor's first line
   hic list [keyword]                          every composite analysis, analysis and method note, one line each, by
                                               keyword (an analysis area such as compartments, or a narrower one)
   hic describe <name> [<name> ...]            for choosing: what each answers, what not, a composite analysis's steps
@@ -311,6 +312,10 @@ def _main(argv):
     if argv[0] in ('wait', 'history'):
         from hicrun import calls
         return calls.main(argv)
+    if argv[:1] in (['--version'], ['version']):      # the same line as hic doctor's first
+        from hicrun.setup.doctor import version
+        print(version())
+        return 0
     if argv[:1] == ['guide']:
         from hicrun.setup import usage_path
         print(usage_path().read_text(), end='')

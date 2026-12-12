@@ -586,3 +586,9 @@ def test_doctor_names_the_commit_of_a_tarball_install(tmp_path, monkeypatch):
     (tmp_path / 'COMMIT').write_text('de3f54d7371234567890\n')               # the receipt the installer packs
     monkeypatch.setattr(doctor, 'repo', lambda: tmp_path)
     assert doctor.version() == 'hicrun 0.9.0 (de3f54d737)'
+
+
+def test_hic_version_prints_the_doctors_first_line(capsys):
+    from hicrun import cli
+    for argv in (['--version'], ['version']):
+        assert cli.main(argv) == 0 and capsys.readouterr().out.strip() == doctor.version()

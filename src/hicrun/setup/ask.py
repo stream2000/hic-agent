@@ -619,7 +619,10 @@ and what the data cannot tell.'''
 def handed_over(sid, work):
     """The calls hic serve waits on for session `sid` once its agent handed a wait over (hic wait wrote waiting.json):
     every call of the session that still runs in a process of its own, those started beside the hand-over included
-    (12-11, Q40: Codex started a query in parallel with the hic wait that handed over); [] when nothing was handed over."""
+    (12-11, Q40: Codex started a query in parallel with the hic wait that handed over), and the calls the hand-over
+    named even when they have ended since: a call that ends before the agent ends its turn is still one it waits on, and
+    the queue resumes it at once with its page (12-12, Q52: such a run ended with the agent's waiting line as its
+    answer); [] when nothing was handed over."""
     from hicrun import calls
     try:
         ids = json.loads(calls.waiting_file(sid, work).read_text())['calls']
@@ -627,7 +630,7 @@ def handed_over(sid, work):
         return []
     running = {r['id'] for r in calls.records(work) if r.get('session_id') == sid and calls.state(r) == 'running'
                and calls.detached(r)}
-    return sorted(running | {i for i in ids if (rec := calls.record(i, work)) and calls.state(rec) == 'running'})
+    return sorted(running | {i for i in ids if calls.record(i, work)})
 
 
 def _interrupt(signum, frame):

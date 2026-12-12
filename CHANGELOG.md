@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.1 (2026-12-12)
+
+### For people who use the engine
+
+- `hic serve`: when a call the agent handed over to a `hic wait` ends before the agent ends that turn, the agent is
+  resumed at once with the call's page. Before, the run ended with the agent's one line "waiting on these calls" as its
+  answer.
+- `hic version` (or `hic --version`) prints hicrun's version and commit, the first line of `hic doctor`.
+
 ## 0.10.0 (2026-12-11)
 
 Everything since 0.9.0. It was published in rounds before this release took a number; from 0.10.0 on, each release

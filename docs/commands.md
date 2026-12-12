@@ -67,6 +67,7 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 | Command | What it does | Example |
 |---|---|---|
 | `hic doctor [--disk] [--settings]` | is everything ready: one line per item, with the command that fixes it, then the next step for this machine (`--next` prints only that); `--settings` adds every setting and where it comes from | `hic doctor` |
+| `hic version` (or `hic --version`) | hicrun's version and commit, the first line of `hic doctor` | `hic --version` |
 | `hic guide` | the usage guide your agent reads (the skill holds the same text) | `hic guide` |
 | `hic settings` | runtime settings and laboratory defaults, with who changed each and why | `hic settings` |
 | `hic settings set <key> <value>` | change a setting or a laboratory default; `--reason "..."` is required | `hic settings set prefer_light_images false --reason "full edition"` |

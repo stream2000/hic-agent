@@ -56,11 +56,15 @@ def test_a_lone_call_first_asks_for_the_others_then_every_running_call_is_handed
     assert lines[-1].startswith('hic wait: ' + calls.HANDED_OVER) and 'abc123 def456' in lines[-1]
     assert ask.handed_over('s1', tmp_path) == ['abc123', 'def456']  # every running call of the session
     _call(tmp_path, 'abc123', running=False)
-    assert ask.handed_over('s1', tmp_path) == ['def456']
+    # a handed-over call that ends before the agent ends its turn is still waited on: the queue resumes the agent at
+    # once (12-12, Q52: it was dropped, and the run ended with the agent's waiting line as its answer)
+    assert ask.handed_over('s1', tmp_path) == ['abc123', 'def456']
+    _call(tmp_path, 'def456', running=False)
+    assert ask.handed_over('s1', tmp_path) == ['abc123', 'def456']
+    assert jobs._woken({'id': 's1', 'waiting_on': ask.handed_over('s1', tmp_path)})
     text = calls.woken_text(['abc123'])
     assert '[abc123] measure m: ok (run log line 3)' in text and 'Read it whole:' in text
     calls.waiting_file('s1').unlink()
-    _call(tmp_path, 'def456', running=False)
     assert calls.hand_over('abc123', out=lines.append, **clock) == 0 and not calls.waiting_file('s1').exists()
 
 
