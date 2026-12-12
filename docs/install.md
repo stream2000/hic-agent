@@ -186,7 +186,7 @@ The end of a fresh install on a Linux server over ssh (Apptainer, three agents f
 
 ```text
 ==> Doctor
-HiCAgent doctor: hicrun 0.10.1 (6dfe870052) at ~/.hicagent/hic-agent (12 items ok)
+HiCAgent doctor: hicrun 0.11.0 (9f4bcdfbfd) at ~/.hicagent/hic-agent (12 items ok)
   warn  claude  2.1.340 (Claude Code); not logged in (its login has expired, or was never made); skill installed
                 -> On the server, as the account that runs hic, run claude auth login (for a service that runs unattended: claude setup-token, and set CLAUDE_CODE_OAUTH_TOKEN in the profile's environment); then run hic doctor again
   warn  codex   codex-cli 0.172.0; not logged in (its login has expired, or was never made); skill installed

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-12)
 
 ### For people who use the engine
 
@@ -26,6 +26,13 @@
   the far-cis comparison with trans and within-map autosome length correlations. P(s) maxima identify the
   count space. Measured median minutes per 100 kb job are 1.02 for slope, 1.06 for curve and 0.41 for DLR.
   `drf` explains single and pooled controls and shows the control–control correlation.
+- **Redrawing results**. Use `hic figure render` to export PNG, SVG or PDF from saved tables.
+  Switching map layout or colour limits reuses the computation. Figures use the recorded reference and
+  label each equal-depth draw separately. Ratio panels preserve the measure's median filter.
+  Map and profile images now live in the call's `figures/` folder. Python callers can still use
+  `job.files` for the generated images. Earlier map tables may lack the axes needed for an exact redraw.
+- **Python outputs**. Select result sections and session collectors with `hicrun.outputs.use`.
+  An optional figure can fail without invalidating the analysis.
 - **Figures**. Region panels find tracks in the same session. Boundary profiles match the call, layer
   and window. Captions identify track sources. Saddle limits count maps across layouts.
 - **Files and reuse**. Folder names escape separators and controls, preserving labels in records.

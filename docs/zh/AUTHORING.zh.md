@@ -1,10 +1,10 @@
 ---
 title: "写一个量（measure）"
 status: current
-source: "assets/AUTHORING.md (git blob 30189868f669)"
+source: "assets/AUTHORING.md (git blob c8ca5d378e26)"
 ---
 
-> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob 30189868f669，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `assets/AUTHORING.md` 为准（git blob c8ca5d378e26，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 写一个量（measure）
 
@@ -240,7 +240,9 @@ readings:
 
 ## 图
 
-图用调用中各作业写出的表画出来。`figures/<name>.yaml` 给出 `title`、`measure`（一个名字；或者一个列表，其中任何一个都能给出那些表，这时用 `reads: {measure: [files]}` 按量写读哪些文件）、`look_for`（图里看什么）、`parameters`（每个带 `level` 和 `source`，和量的一样），以及在自己的图下面画别的量的表时的 `tracks: {measure: {file, column, label}}`。`figures/<name>.py` 定义 `draw(jobs, params, plt, read)`（定义里有 tracks 时还接收 `tracks=`）。默认 `track_scope: call` 只用本次调用的轨道。`track_scope: session` 还查同一会话里其他调用的轨道。数据集和图中的样本要匹配。`track_match: [resolution, window]` 要求双方都有的各项设置相同（边界剖面）。区域图允许 E1 用不同的网格。显式给出的轨道调用对相应的量优先。带编号的图注标出来源，曲线取自不同调用时列出样本。单独给作业目录时只能用作业元数据和路径。按登记的条件上色（`job.conditions`）。图加载时，它的文件夹和 `recipes/` 在路径上：`figures/_figure.py` 给出各图共用的东西（`number`、`condition_colours`、`DASHES`），图也可以导入配方的辅助模块（`_mapplot`）。`reports/default.yaml` 排定 session 报告画哪些图、按什么顺序；报告先每种图各取一张，再取第二张。`tests/definitions/check_figures.py` 拿每个定义对照它的量的输出，并用一套合成的表画出来：新图要在那里加一份夹具。
+图用调用中各作业写出的表画出来。`figures/<name>.yaml` 给出 `title`、`measure`（一个名字；或者一个列表，其中任何一个都能给出那些表，这时用 `reads: {measure: [files]}` 按量写读哪些文件）、`look_for`（图里看什么）、`parameters`（每个带 `level` 和 `source`，和量的一样），以及在自己的图下面画别的量的表时的 `tracks: {measure: {file, column, label}}`。`figures/<name>.py` 定义 `draw(jobs, params, plt, read)`（定义里有 tracks 时还接收 `tracks=`）。默认 `track_scope: call` 只用本次调用的轨道。`track_scope: session` 还查同一会话里其他调用的轨道。数据集和图中的样本要匹配。`track_match: [resolution, window]` 要求双方都有的各项设置相同（边界剖面）。区域图允许 E1 用不同的网格。显式给出的轨道调用对相应的量优先。带编号的图注标出来源，曲线取自不同调用时列出样本。单独给作业目录时只能用作业元数据和路径。按登记的条件上色（`job.conditions`）。图加载时，它的文件夹、`recipes/` 和 `rules/` 在路径上：`figures/_figure.py` 给出各图共用的东西（`number`、`condition_colours`、`DASHES`），`figures/_mapplot.py` 提供共用的矩阵绘图函数。`reports/default.yaml` 排定 session 报告画哪些图、按什么顺序；报告先每种图各取一张，再取第二张。`tests/definitions/check_figures.py` 拿每个定义对照它的量的输出，并用一套合成的表画出来：新图要在那里加一份夹具。
+
+只在参数完全不影响计算值时标记 `render_only: true`。绘图参数用 `from_job: shape` 继承这一设置。`when` 和 `unless` 控制自动出图。`per_job: true` 表示每个作业单独画图，`job_file: figure` 让调用者通过返回作业的 `files` 读取该图。重画需要的坐标和标签应随表保存。一个量同时有全深度和等深度读数时，`primary_depth: equal_depth` 让主读数和图都选等深度表，默认值是 `full_depth`。每次抽样分别作图，图和结果页使用相同的规则。
 
 ## 方法说明
 

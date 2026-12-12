@@ -89,6 +89,12 @@ In a shared work folder, bare `hic wait` follows your session or, outside one, s
 `hic wait 12`, `hic methods 12` or `hic report <session>`. A run log entry marked `(reused)` has its own
 call number and shares an earlier result path.
 
+To change the layout of a single-region contact map without repeating the analysis, run
+`hic figure render region_map 12 --param shape=triangle --file map.svg`. The default format is PNG.
+Use `.pdf` or `.svg` for vector output. For ratio maps, `ratio_map` draws saved values at the original
+resolution. The `region_tracks` caption identifies any additional smoothing, masking or binning.
+When the main reading uses several equal-depth draws, each draw gets a separate labelled figure.
+
 For tracks computed later in the same session, rerun `hic figure render region_tracks 12` on map call 12.
 Explicit track calls take precedence for their measures. The report keeps its saved figure.
 For saddles, `max_samples` counts distinct maps across class sets.

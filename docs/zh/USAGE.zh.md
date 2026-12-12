@@ -1,10 +1,10 @@
 ---
 title: "验证过的 Hi-C 分析：`hic` 与 `import hicrun`"
 status: current
-source: "src/hicrun/USAGE.md (git blob 3c074f542c63)"
+source: "src/hicrun/USAGE.md (git blob b544c875205d)"
 ---
 
-> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob 3c074f542c63，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `src/hicrun/USAGE.md` 为准（git blob b544c875205d，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 验证过的 Hi-C 分析：`hic` 与 `import hicrun`
 
@@ -71,6 +71,7 @@ hic clean [--dry-run]                   # 腾盘：只删 hic 自己取来、能
 - 之后再回来：只打 `hic` 会说出上一次会话，`hic history` 列出所有会话，`hic ui` 在浏览器里显示每次调用和结果，`hic export <session> <folder>` 写出一个导出包，不用 agent 就能从记账重跑这次运行的作业并核对输出。`hic methods` 是草稿：要对着结果页核对。
 - 分析有库内图的调用，结束时就画好这张图；它的结果页在 Figures 下写出文件名，`hic figure render <figure> <call>...` 用几次调用画一张图（几个位点并排）。把这些给用户看，只有它们表达不了的才自己画。这次会话的报告就是你的回答按问题排好、连着运行记录：每个回答按 `hic session answer --help` 说的写（结论在前，它依据的图，每个数标出来自哪次调用）；`hic ui` 里这次会话的页面显示它，`hic report <session> --public` 写出一份不带路径、可以发出去的副本，所以不用自己另做页面。
 
+- 用 `hic figure render region_map 12 --param shape=triangle --file map.svg` 重画已有的图（默认 PNG，也支持 PDF）。要逐像素查看已保存的比值，用 `ratio_map`。`region_tracks` 图注会写明显示时的变换。带编号的各次等深度抽样都来自同一批数据。
 - 区域图能用同一会话里同一数据集和所画样本已有的轨道。轨道后算时，重新运行 `hic figure render region_tracks 12`。显式给出的轨道调用对相应的量优先。报告保留已保存的图。鞍形图的 `max_samples` 限制所有分类方案合在一起的图数，同一张图只算一次。
 - `hic query` 只接受其定义页列出的参数（`label=`、`units=`、`cores_per_job=` 属于 `hic measure`；`depth_draws=` 只在查询页列出时才能用）。
 - `hic samples <dataset> --detail` 列出的登记文件需按路径传入。它的 `features` 列给出每个样本登记的特征文件个数（发表的环列表、结构域调用、峰），表下面的清单每类一行；`--detail` 给出每个样本的文件和路径，以及流程自己的结果的路径。这是别的运行的结果，没有量会自己去读它们；要用时把它交给接收这类文件的输入（`reference_loops calls={name: path}` 或 `domains=`、`loop_strength loops=`）。
