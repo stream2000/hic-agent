@@ -336,61 +336,49 @@ def read_entries(folder):
 
 # ---- when a call ends --------------------------------------------------------------------------------------
 
-def result_jobs(out, number):
-    """{measure: [Job]} of a finished call's result object: a measure's jobs, a query's steps' (each named by its step,
-    as the report names them), the jobs of the measure a comparison compared; `number` its run log line."""
+def result_jobs(call):
+    """Group the finished call's table sources by measure, adding the job's recorded inputs and design."""
     from hicrun import ledger
-    every = {r.get('id'): r for r in ledger.read() if r.get('id')}
-    rows = {i: r for i, r in every.items() if r.get('kind') == 'job'}
+    every = {r['id']: r for r in ledger.read() if r.get('id')}
     found = {}
-
-    def add(result):
-        if result is None:
-            return
-        if hasattr(result, 'results'):                     # a query: its steps
-            for step in result.results.values():
-                add(step)
-            return
-        if not hasattr(result, 'jobs'):                    # a comparison: the measure it compared
-            add(getattr(result, 'measured', None))
-            return
-        reading = call_label(result.folder)
-        for job in result.jobs.values():
-            if job.error or not job.tables:
-                continue
-            row = rows.get(job.ledger_id, {})
-            found.setdefault(result.name, []).append(
-                Job(row.get('label') or job.label, Path(next(iter(job.tables.values()))).parent,
-                    row.get('params', result.params),
-                    (row.get('context') or {}).get('condition'), number, result.name, row.get('inputs'), reading,
-                    (row.get('context') or {}).get('dataset'), _query_params(every, row)))
-    add(out)
+    for source in call.sources:
+        row = every.get(source.ledger_id, {})
+        context = row.get('context') or {}
+        found.setdefault(source.measure, []).append(
+            Job(row.get('label') or source.label, source.table_dir, row.get('params', source.params),
+                context.get('condition'), call.number, source.measure, row.get('inputs'), call_label(source.folder),
+                context.get('dataset'), _query_params(every, row)))
     return {m: _unique(jobs) for m, jobs in found.items()}
 
 
-def draw_call(out, number, work=None, assets=None):
+def draw_call(call, assets=None):
     """Draw the figures of a call that just ended into <call folder>/figures/ (NAME.png, NAME-2.png
     for a second of the same figure; figures.json beside them) and return the entries. The tracks a figure draws
     under its own come from the call and from the other calls of the session it belongs to. A figure that cannot be
     drawn is an entry with its error; the call stands. A comparison's figure of the measure it compared, from the same
     jobs, is that measure's file (a hard link), not drawn again."""
-    own = result_jobs(out, number)
+    own = result_jobs(call)
     if not own:
         return []
     names = {m for f in catalog(assets).values() for m in measures_of(f)}
     if not names & set(own):
         return []
+    work, number = call.work, call.number
     history, calls = None, []
     if any(f.get('tracks') for f in catalog(assets).values()):
         from hicrun.ui.history import History
-        history = History(Path(work or config.work()).expanduser().resolve())
-        session = next((s for s in history.sessions if any(c['number'] == number for c in s['items'])), None)
-        calls = [c for c in (session['items'] if session else []) if c['number'] != number]
-    folder = Path(out.folder) / 'figures'
-    measured = getattr(out, 'measured', None)          # a comparison: the figures its measure's call drew
-    before = {(e['name'], tuple(e.get('jobs') or ())): Path(measured.folder) / 'figures' / e['file']
-              for e in read_entries(Path(measured.folder) / 'figures') if not e.get('error')} \
-        if measured is not None and getattr(measured, 'folder', None) and Path(measured.folder) != Path(out.folder) else {}
+        history = History(work)
+        sid = call.session_id
+        session = next((s for s in history.sessions if s['id'] == sid), None)
+        if not session:
+            session = next((s for s in history.sessions if any(c['number'] == number for c in s['items'])), None)
+        if session:
+            calls = [c for c in session['items'] if c['number'] != number]
+    folder = call.result_path.parent / 'figures'
+    measured = call.measured_folder
+    before = {(e['name'], tuple(e.get('jobs') or ())): measured / 'figures' / e['file']
+              for e in read_entries(measured / 'figures') if not e.get('error')} \
+        if measured and measured != call.result_path.parent else {}
     entries, counts = [], {}
     for figure, jobs, tracks in plan(history, calls, history.work if history else None, assets, own):
         counts[figure['name']] = counts.get(figure['name'], 0) + 1
@@ -425,17 +413,6 @@ def result_lines(entries):
         lines.append(f'- {e["name"]} not drawn: {e["error"]}' if e.get('error')
                      else f'- figures/{e["file"]}: {e["title"]}')
     return lines + ['']
-
-
-def add_to_call(out, number):
-    """Draw the call's figures and add their Figures section to its RESULT.md and to `out.text`."""
-    try:
-        lines = result_lines(draw_call(out, number))
-    except Exception as error:         # never costs the call its result
-        lines = ['## Figures', f'- not drawn: {type(error).__name__}: {error}', '']
-    if lines:
-        out.text = out.text.rstrip('\n') + '\n\n' + '\n'.join(lines)
-        Path(out.result_path).write_text(out.text)
 
 
 # ---- hic figure ------------------------------------------------------------------------------------------------

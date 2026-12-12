@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hicrun import api
+from hicrun import api, comparison
 
 
 def _table(path, rows):
@@ -38,11 +38,11 @@ def test_expanded_key_keeps_both_samples_if_triggered_or_requested(tmp_path, fla
             for region, value, show in [('core', 1, 'yes'), ('expanded', expanded, flag)]]
     result = _result(tmp_path, RECORD, rows)
     ds = SimpleNamespace(samples=lambda: [SimpleNamespace(name=s, condition=s) for s in ('wt', 'ko')])
-    _, groups = api._keyed_values(result, 'signal', where, None, ds, 'wt', ['ko'], None)
+    _, groups = comparison._keyed_values(result, 'signal', where, None, ds, 'wt', ['ko'], None)
     key = (('region', 'expanded'),)
     assert groups[key] == {'wt': 1.5, 'ko': 1.6}
     beside = RECORD['readings']['beside'][0]
-    by, _ = api._key_values(result, beside, 'background', key, where, groups[key])
+    by, _ = comparison._key_values(result, beside, 'background', key, where, groups[key])
     assert by == {'wt': 2, 'ko': 2.1}
 
 
@@ -61,10 +61,10 @@ def test_single_key_can_report_an_ambiguous_beside_table(tmp_path):
         jobs[sample] = SimpleNamespace(label=sample, error='', tables={'parts': path})
     result = _result(tmp_path / 'result', record,
                      [{'sample': s, 'signal': v, **scoped} for s, v in [('wt', 1), ('ko', 2)]], jobs=jobs)
-    comparison = api.CompareResult(None, [], {'value': 'signal'})
-    api._compare_beside(comparison, result, None, 'signal', {}, None)
-    assert 'parts.tsv' in comparison.not_compared['background']
-    assert not comparison.beside
+    out = api.CompareResult(None, [], {'value': 'signal'})
+    comparison._compare_beside(api.run_job, out, result, None, 'signal', {}, None)
+    assert 'parts.tsv' in out.not_compared['background']
+    assert not out.beside
 
 
 
@@ -75,7 +75,7 @@ def test_the_page_limit_retry_preserves_the_comparison_options(tmp_path, monkeyp
 
     ds = _registry(tmp_path)
     rows = [{'sample': sample.name, 'region': f'region-{i}', 'signal': 2 if sample.condition == 'wt' else 8,
-             'show': 'yes'} for sample in ds.samples() for i in range(api.COMPARE_PAGE_ROWS + 1)]
+             'show': 'yes'} for sample in ds.samples() for i in range(comparison.COMPARE_PAGE_ROWS + 1)]
     result = _result(tmp_path / 'result', RECORD, rows)
     calls = []
 
@@ -129,14 +129,14 @@ def test_either_trans_share_compares_the_other_by_its_table_keys(tmp_path):
     ds = SimpleNamespace(samples=lambda: [SimpleNamespace(name=s, condition=s) for s in ('wt', 'ko')])
     expected = {'trans_fraction': {'wt': .2, 'ko': .3}, 'trans_over_long_cis': {'wt': .5, 'ko': .4}}
     for main, side in [('trans_fraction', 'trans_over_long_cis'), ('trans_over_long_cis', 'trans_fraction')]:
-        _, groups = api._keyed_values(result, main, {'region': 'x'}, None, ds, 'wt', ['ko'], None)
+        _, groups = comparison._keyed_values(result, main, {'region': 'x'}, None, ds, 'wt', ['ko'], None)
         (key, actual), = groups.items()
         assert actual == expected[main]
         page = api.CompareResult(None, [], {'value': main})
-        reruns, *_ = api._compare_beside_plan(page, result, main, keyed=True)
+        reruns, *_ = comparison._compare_beside_plan(page, result, main, keyed=True)
         (_, reading, differs, source, column, _), = reruns
         assert differs == 'denominator' and column == side
-        by, _ = api._key_values(source, reading, column, key)
+        by, _ = comparison._key_values(source, reading, column, key)
         assert by == expected[side]
 
 
@@ -172,11 +172,11 @@ def test_equal_depth_uses_projected_means_and_names_first_draw_readings(tmp_path
     maps.merge_equal(full, [draw1, draw2], RECORD['summary']['columns'], id_columns=['region'])
     values = _result(tmp_path / 'result', record, full, equal_depth=branches)
     out = api.CompareResult(None, [], {'value': 'signal_equal_depth'})
-    planned, across_source, _, across = api._compare_beside_plan(out, values, 'signal_equal_depth', keyed=True, multiple=True)
+    planned, across_source, _, across = comparison._compare_beside_plan(out, values, 'signal_equal_depth', keyed=True, multiple=True)
     key = (('region', 'core'),)
     effects = {}
     for name, reading, _, source, column, _ in planned:
-        by, _ = api._key_values(source, reading, column, key)
+        by, _ = comparison._key_values(source, reading, column, key)
         effects[name] = by['ko'] - by['wt']
     assert effects['background at equal depth'] == pytest.approx(.1)
     assert effects['contrast at equal depth (draw 1 of 2)'] == pytest.approx(-.2)
@@ -198,9 +198,9 @@ def test_a_key_blank_on_every_row_is_one_key_and_blank_on_some_is_refused(tmp_pa
     ds = SimpleNamespace(samples=lambda: [SimpleNamespace(name=s, condition=s) for s in ('wt', 'ko')])
     blank = _result(tmp_path / 'blank', record, [{'sample': 'wt', 'region': '', 'signal': 1},
                                                   {'sample': 'ko', 'region': '', 'signal': 2}])
-    _, groups = api._keyed_values(blank, 'signal', None, None, ds, 'wt', ['ko'], None)
+    _, groups = comparison._keyed_values(blank, 'signal', None, None, ds, 'wt', ['ko'], None)
     assert groups == {(): {'wt': 1, 'ko': 2}}
     some = _result(tmp_path / 'some', record, [{'sample': 'wt', 'region': 'a', 'signal': 1},
                                                 {'sample': 'ko', 'region': '', 'signal': 2}])
     with pytest.raises(api.MeasureError, match='empty declared row key'):
-        api._keyed_values(some, 'signal', None, None, ds, 'wt', ['ko'], None)
+        comparison._keyed_values(some, 'signal', None, None, ds, 'wt', ['ko'], None)

@@ -447,7 +447,7 @@ def test_setup_references_refuses_to_adopt_an_existing_folder(tmp_path, monkeypa
 
 
 def test_registered_fasta_takes_priority_over_generated_gc(tmp_path, monkeypatch):
-    from hicrun import api, data
+    from hicrun import measure_inputs, data
 
     genome = tmp_path / 'custom.fa'
     genome.write_text('>chr1\nAAA\n')
@@ -460,7 +460,7 @@ def test_registered_fasta_takes_priority_over_generated_gc(tmp_path, monkeypatch
     (generated / 'gc.100.parquet').touch()
     monkeypatch.setattr(config, 'references', lambda: tmp_path)
     ds = data.Dataset('custom', registry)
-    refs, _ = api._references(ds, {'references': ['gc']}, 100)
+    refs, _ = measure_inputs.references(ds, {'references': ['gc']}, 100)
     assert refs == {'fasta': genome}
 
 

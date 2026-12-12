@@ -240,7 +240,7 @@ class Dataset:
         bad = [f'{k}={v!r}' for k, vs in given.items() for v in ([] if vs is None else [vs] if isinstance(vs, str) else vs)
                if v not in self.conditions]
         if bad:
-            from hicrun.result import MeasureError
+            from hicrun.definitions import MeasureError
             raise MeasureError(f'{who}: {", ".join(bad)} ' + ('is not a condition' if len(bad) == 1 else
                                                                 'are not conditions') + f' of {self.name}; conditions '
                                '(their samples): ' + '; '.join(

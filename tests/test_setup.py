@@ -31,11 +31,13 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'user_config', lambda: h / '.hicagent' / 'config.yaml')
     monkeypatch.setattr(config, 'work', REAL_WORK)
     monkeypatch.chdir(tmp_path)        # the work folder is ./hic where a command runs (the config writes none)
-    config.config.cache_clear()
-    catalog.images.cache_clear()       # an earlier test in this process read another asset set's images.yaml
+    # Doctor reads the whole catalog. Its synthetic measures must not reach the next describe or UI build.
+    caches = (config.config, catalog.images, catalog.measures, catalog.queries, catalog.methods)
+    for cached in caches:
+        cached.cache_clear()
     yield h
-    config.config.cache_clear()
-    catalog.images.cache_clear()
+    for cached in caches:
+        cached.cache_clear()
 
 
 # A fake agent answers its login status as the real CLIs do (claude auth status: JSON; codex login status: the exit

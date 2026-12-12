@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api
+from hicrun import api, compare_page
 from hicrun.run import JobResult
 
 
@@ -215,8 +215,8 @@ def test_compare_presents_permutation_tails_by_design(tmp_path, exact, mode):
     design = dict(reference='wt', conditions=['ko'], units={'wt': ['w1', 'w2'], 'ko': ['k1', 'k2']},
                   strata_field=None, pairs=[], within=None, level=None)
     out = api.CompareResult(tmp_path, rows, design)
-    api._compare_card(tmp_path, 'score', design, rows, out)
-    for page in (api._compare_text(out, 'score', None), out.card()):
+    compare_page.write(out, 'score', None)
+    for page in (out.text, out.card()):
         for row in rows:
             line = next(line for line in page.splitlines() if row['test'] in line and 'two-sided p' in line)
             assert all(label in line for label in (mode, 'one-sided p', 'two-sided p'))

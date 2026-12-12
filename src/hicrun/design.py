@@ -9,8 +9,8 @@ compare also reads here the pipeline QC registered beside the compared maps (lib
 job."""
 import re
 
-from hicrun import result as rs
-from hicrun.result import MeasureError
+from hicrun import problems as gates, result_values as rv
+from hicrun.definitions import MeasureError
 
 
 P_COLUMN = re.compile(r'^(p|q)(_|$)|_(p|q)$|^p_|_p_')
@@ -150,16 +150,16 @@ def library_problems(design, compared):
         got = [v[2][column] for v in qc.values() if v[3] == c and v[2].get(column) == v[2].get(column)]
         if not got:
             return ''
-        g = (lambda v: f'{v:,.0f}') if column == 'valid_pairs' else rs.g
+        g = (lambda v: f'{v:,.0f}') if column == 'valid_pairs' else rv.g
         return f'{c} {g(sum(got) / len(got))}' + (f' ({g(min(got))}-{g(max(got))})' if len(got) > 1 else '')
     text = []
     for c in split:
         low, high, qc = numbers[c]
-        text.append(f'{c} against {ref}: the closest libraries of the two differ by {rs.g(low)} in a share, the '
-                    f'farthest of one condition by {rs.g(high)}; '
+        text.append(f'{c} against {ref}: the closest libraries of the two differ by {rv.g(low)} in a share, the '
+                    f'farthest of one condition by {rv.g(high)}; '
                     + '; '.join(f'{col} ' + ', '.join(t for t in (side(qc, ref, col), side(qc, c, col)) if t)
                                 for col in LIBRARY_NUMBERS))
-    return [rs.problem(
+    return [gates.problem(
         'design', 'library composition and condition',
         'The registered pipeline QC sets the conditions apart (library_batches\' rule: the largest difference of the cis, '
         'duplicate and valid shares between two libraries; across the conditions above gap_factor x the largest within '
@@ -189,7 +189,7 @@ def measure_problems(record, name, samples, units):
     if len(per) < 2 or min(len(v) for v in per.values()) > 1:
         return []
     said = '; '.join(f'{c} counts {counts[c]}' for c in cols if counts.get(c)) or f'{", ".join(cols)} count bins, genes or regions'
-    return [rs.problem(
+    return [gates.problem(
         'design', 'units', f'{said}, not biological units, and this call has '
         + '; '.join(f'{c} {len(u)}' for c, u in per.items()) + ' units per condition.',
         'with one unit on a side no test over units is possible: this p says that the objects differ between the '
@@ -213,7 +213,7 @@ def one_unit_problems(per):
     if len(per) < 2 or not one:
         return []
     more = [f'{c} {len(u)}' for c, u in per.items() if len(u) > 1]
-    return [rs.problem(
+    return [gates.problem(
         'design', 'one unit a condition', f'One unit a condition for {", ".join(one)}'
         + (f' (units: {", ".join(more)})' if more else '') + ': a reading compared or ordered between these conditions '
         'has no test over biological units.',
@@ -327,7 +327,7 @@ def unit_problems(design, compared, has_p):
     if counted and has_p:
         # said plainly that no unit is registered and that the libraries are counted as units (a run read an earlier
         # wording as the registry having checked the libraries)
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'design', 'units', f'No unit is registered for {counted}: libraries are counted as units, so n is the '
             'number of libraries; the registry does not say whether they are independent biological replicates.',
             'if they are technical repeats or libraries of one source, n is larger than the number of independent units '
@@ -335,7 +335,7 @@ def unit_problems(design, compared, has_p):
             "units='pooled' averages a condition's replicate libraries into one unit; units=<registry field> takes the "
             'unit from a field', measure='compare'))
     if design.get('own_unit'):
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'design', 'units field', f'Without the field {design["unit_source"]}, each is its own unit: '
             + ', '.join(design['own_unit']) + '.', 'these samples count as separate units', "give units= another "
             "field, or units='pooled'; say which unit each p counts", n=len(design['own_unit']), items=design['own_unit'], measure='compare'))

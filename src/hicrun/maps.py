@@ -14,8 +14,8 @@ api.measure calls these; nothing here binds a measure's inputs, builds its jobs 
 import csv
 from collections import Counter
 
-from hicrun import catalog, config, result as rs, run
-from hicrun.result import MeasureError
+from hicrun import catalog, config, problems as gates, result_values as rv, run
+from hicrun.definitions import MeasureError
 
 
 # ---------------------------------------------------------------------------------------------- layer and normalization
@@ -131,7 +131,7 @@ def resolve_balancing(name, record, params, given, samples, draw=None):
     hic = [s for s in samples if s.map_kind() == 'hic']
     cool = [s for s in samples if s.map_kind() != 'hic']
     effective, why = asked, ''
-    if asked == 'stored' and rs.reads_balanced_trans(record, params):
+    if asked == 'stored' and gates.reads_balanced_trans(record, params):
         effective, why = 'genome_ice', 'this call reads balanced trans contacts, which a per-chromosome vector does not balance'
     elif asked == 'stored' and hic and cool:
         effective, why = 'cis_ice', ('the call compares .hic and cooler maps, which store different vectors: every map '
@@ -220,7 +220,7 @@ def prepare(ds, name, record, params, given, samples, map_norm, job_extra, draw,
     map drawn (_map_uris); at full depth the weights are checked once per map (_map_weights). `convert(samples,
     resolution, normalization)` converts .hic maps: the caller's hic_to_cool measure call, so the conversion is a call
     of its own with its card, reused when done. Genome-wide ICE that did
-    not converge changes no reading of a call that does not read balanced trans contacts (rs.reads_balanced_trans): for
+    not converge changes no reading of a call that does not read balanced trans contacts (gates.reads_balanced_trans): for
     it a Choices line, not a problem."""
     def converted(hic, resolution, mode):
         """convert, then a stored vector the converted maps do not all carry at this resolution turns the call to
@@ -231,14 +231,14 @@ def prepare(ds, name, record, params, given, samples, map_norm, job_extra, draw,
             asked = params['weight']
             params.update(weight='weight', balancing='cis_ice')
             _resolved(params, f'balancing stored -> cis_ice: {", ".join(lacking)} do not hold {asked} at '
-                              f'{rs.size(resolution)} (the registry lists the vector at another resolution): every '
+                              f'{rv.size(resolution)} (the registry lists the vector at another resolution): every '
                               'map is fitted per-chromosome ICE')
         return conv
 
     uris, notes, problems = _map_uris(ds, samples, params['resolution'], converted, draw=draw,
                                       carried=not _converts_with_ice(name, record, params))
     choices = []
-    if not rs.reads_balanced_trans(record, params):
+    if not gates.reads_balanced_trans(record, params):
         for p in [p for p in problems if p['object'] == 'genome-wide balancing']:
             problems.remove(p)
             choices.append({'param': 'weights', 'value': 'cis-only', 'how': 'hicrun', 'default': None,
@@ -328,14 +328,14 @@ def _map_uris(ds, samples, resolution, convert, draw=None, carried=False):
             if False in conv:
                 loose.append((n, conv.count(False), len(conv)))
         if failed_draws:
-            problems.append(rs.problem(
+            problems.append(gates.problem(
                 'left out', 'equal-depth draws', f'The equal-depth draw of {", ".join(failed_draws)} failed: '
                 + '; '.join(dict.fromkeys(failed_draws.values())) + '.',
                 'the equal-depth reading leaves these maps out', 'read the map_draw job log (hic ledger)',
                 n=len(failed_draws), of=len(uris), unit='maps', items=list(failed_draws)))
         if loose:
             # map_draw's facts give one flag a chromosome, not their names: the count each map, said so
-            problems.append(rs.problem(
+            problems.append(gates.problem(
                 'balance', 'equal-depth balancing', 'The cis rebalancing of the drawn map did not converge on '
                 + '; '.join(f'{k} of {t} chromosomes of {n}' for n, k, t in loose) + ' (the final weights were kept; the '
                 'draw\'s facts do not name the chromosomes).', 'the equal-depth values of those chromosomes may be off',
@@ -345,22 +345,22 @@ def _map_uris(ds, samples, resolution, convert, draw=None, carried=False):
                      'exists on a drawn map)')
         uris = drawn
     if left:
-        problems.append(rs.problem(
-            'left out', 'maps', f'The .hic of {", ".join(left)} could not be converted at {rs.size(resolution)}: '
+        problems.append(gates.problem(
+            'left out', 'maps', f'The .hic of {", ".join(left)} could not be converted at {rv.size(resolution)}: '
             + '; '.join(dict.fromkeys(why.values())) + '.', 'these samples have no values in this call',
             'read the conversion job log (hic ledger); another resolution= may convert', n=len(left),
             of=len(samples), unit='maps', items=left))
     if unconverged:
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'balance', 'balancing', 'ICE of the converted map did not converge on '
             + '; '.join(f'{n}: {", ".join(c[:6])}' + (f' +{len(c) - 6} more' if len(c) > 6 else '') for n, c in unconverged.items())
-            + f' at {rs.size(resolution)} (the final weights were kept).',
+            + f' at {rv.size(resolution)} (the final weights were kept).',
             'balanced values on those chromosomes may be off', 'leave them out with chroms=, or read another resolution=',
             n=len(unconverged), of=len(samples), unit='maps', items=list(unconverged)))
     if cis_only:
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'balance', 'genome-wide balancing', f'Genome-wide ICE did not converge for {", ".join(cis_only)} at '
-            f'{rs.size(resolution)}; their weights come from per-chromosome (cis) ICE.',
+            f'{rv.size(resolution)}; their weights come from per-chromosome (cis) ICE.',
             'cis readings are balanced; balanced trans readings of these maps are not available',
             'a trans reading of these maps needs genome-wide weights: another resolution= may converge',
             n=len(cis_only), of=len(samples), unit='maps', items=cis_only))
@@ -399,7 +399,7 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
     spec = record.get('parameters') or {}
     key = 'balancing' if 'balancing' in spec else 'balance_scope' if 'balance_scope' in spec else None
     cis_value = 'cis_ice' if key == 'balancing' else 'cis-only'
-    genome = params.get('balancing') == 'genome_ice' if key == 'balancing' else rs.reads_balanced_trans(record, params)
+    genome = params.get('balancing') == 'genome_ice' if key == 'balancing' else gates.reads_balanced_trans(record, params)
     # balancing cis_ice or genome_ice: every map fitted in that scope by the library, stored weights already in it
     # included (fit); stored reads each map's own weights, recovered only when unusable
     fit = key == 'balancing' and params.get('balancing') in ('cis_ice', 'genome_ice')
@@ -445,23 +445,23 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
     if key == 'balancing' and (recovered or read):
         # a measure with balancing names the weights every map was read with, fitted or stored
         info['choices'].append({'param': 'weights', 'value': None, 'how': 'hicrun', 'default': None,
-                                'text': f'weights read ({weight!r} at {rs.size(params["resolution"])}, balancing '
+                                'text': f'weights read ({weight!r} at {rv.size(params["resolution"])}, balancing '
                                         f'{params.get("balancing")}): ' + '; '.join(
                                             f'{n} {recovered.get(n) or read.get(n)}' for n in names
                                             if n in recovered or n in read)})
     elif recovered:
         info['choices'].append({'param': 'weights', 'value': None, 'how': 'hicrun', 'default': None,
-                                'text': f'weights recovered once (map_weights, {weight!r} at {rs.size(params["resolution"])}; '
+                                'text': f'weights recovered once (map_weights, {weight!r} at {rv.size(params["resolution"])}; '
                                         'every job reads the recovered copy): '
                                         + '; '.join(f'{n} {v}' for n, v in recovered.items())})
     if loose:
-        info['problems'].append(rs.problem(
+        info['problems'].append(gates.problem(
             'balance', 'balancing', f'ICE did not converge for {", ".join(loose)} after recovery: '
             + '; '.join(f'{n} {v}' for n, v in loose.items()) + '.', 'balanced values of these maps may be off',
             'leave the chromosomes out with chroms=, or read another resolution=', n=len(loose), of=len(names),
             unit='maps', items=list(loose)))
     if failed:
-        info['problems'].append(rs.problem(
+        info['problems'].append(gates.problem(
             'balance', 'weight check', f'The weight check failed for {", ".join(failed)} ('
             + '; '.join(dict.fromkeys(failed.values())) + '); they are read with their stored weights.',
             'their weights were not checked', 'read the map_weights job log (hic ledger)', n=len(failed), of=len(names),
@@ -474,7 +474,7 @@ def _map_weights(ds, name, record, params, given, samples, uris, map_norm, extra
     elif cis and len(cis) < len(scopes):
         line += (f' {", ".join(cis)} carry only cis-only weights and the other maps genome-wide weights'
                  + (' (genome-wide ICE did not converge on them).' if genome else ' (this measure has no balancing).'))
-        info['problems'].append(rs.problem(
+        info['problems'].append(gates.problem(
             'balance', 'balancing scope', f'{", ".join(cis)} carry only per-chromosome (cis-only) weights and the other '
             'maps genome-wide weights.', 'the compared maps are balanced differently'
             + (' (genome-wide ICE did not converge on them)' if genome else ' (this measure has no balancing)'),
@@ -538,20 +538,20 @@ def depth_line(depth, resolution, samples_order):
     for n in names[:12]:
         d = depth[n]
         res = d.get('map_resolution_bp', '')
-        at_finest = rs.is_number(res) and str(res) == str(d.get('finest_examined_bp'))
-        res_text = (f'map resolution {"<= " if at_finest else ""}{rs.size(res)}' if rs.is_number(res) and float(res) == float(res) else
-                    f'no examined size passes ({rs.size(d.get("finest_examined_bp"))}: '
+        at_finest = rv.is_number(res) and str(res) == str(d.get('finest_examined_bp'))
+        res_text = (f'map resolution {"<= " if at_finest else ""}{rv.size(res)}' if rv.is_number(res) and float(res) == float(res) else
+                    f'no examined size passes ({rv.size(d.get("finest_examined_bp"))}: '
                     f'{float(d.get("fraction_enough_at_finest_examined") or "nan"):.0%} of bins)')
-        share = float(d['cis_share']) if rs.is_number(d.get('cis_share')) else float('nan')
-        parts.append(f'{n} total {rs.g(d["total_contacts"])}, cis {rs.g(d["cis_contacts"])} ({share:.0%}), {res_text}')
+        share = float(d['cis_share']) if rv.is_number(d.get('cis_share')) else float('nan')
+        parts.append(f'{n} total {rv.g(d["total_contacts"])}, cis {rv.g(d["cis_contacts"])} ({share:.0%}), {res_text}')
     more = f'; ... {len(names) - 12} more in depth.tsv' if len(names) > 12 else ''
     ends = _cis_ends(depth, names)
     ratio = ''
     if ends:
         (lo, low), (hi, high) = ends
-        ratio = f' Cis contacts from {rs.g(low)} ({lo}) to {rs.g(high)} ({hi}): depth ratio {high / low:.3g}.'
+        ratio = f' Cis contacts from {rv.g(low)} ({lo}) to {rv.g(high)} ({hi}): depth ratio {high / low:.3g}.'
     finer = _finer(depth, resolution, names)
-    finer_text = (f' The read layer {rs.size(resolution)} is finer than the map resolution of {", ".join(finer[:12])}.'
+    finer_text = (f' The read layer {rv.size(resolution)} is finer than the map resolution of {", ".join(finer[:12])}.'
                   if finer else '')
     return ('Depth (raw contacts; map resolution = smallest stored bin size with >= 80 % of bins holding >= 1,000 '
             'contacts, Rao et al. 2014, searched down to the read layer; <= when the finest examined size passes): ' + '; '.join(parts) + more + '.' + ratio
@@ -560,12 +560,12 @@ def depth_line(depth, resolution, samples_order):
 
 def _finer(depth, resolution, names):
     """The maps among `names` whose map resolution is not known to be at or finer than the read layer."""
-    if not rs.is_number(resolution):
+    if not rv.is_number(resolution):
         return []
     out = []
     for n in names:
         res = depth[n].get('map_resolution_bp')
-        if not (rs.is_number(res) and float(res) == float(res) and float(res) <= float(resolution)):
+        if not (rv.is_number(res) and float(res) == float(res) and float(res) <= float(resolution)):
             out.append(n)
     return out
 
@@ -573,7 +573,7 @@ def _finer(depth, resolution, names):
 def _cis_ends(depth, names):
     """((name, cis contacts) of the shallowest map, the same of the deepest) among `names`, or None with fewer than two
     counted or a count at 0."""
-    cis = {n: float(depth[n]['cis_contacts']) for n in names if rs.is_number(depth[n].get('cis_contacts'))}
+    cis = {n: float(depth[n]['cis_contacts']) for n in names if rv.is_number(depth[n].get('cis_contacts'))}
     if len(cis) < 2 or min(cis.values()) <= 0:
         return None
     hi, lo = max(cis, key=cis.get), min(cis, key=cis.get)
@@ -588,13 +588,13 @@ def depth_status(depth, resolution, names):
     ratio = None
     if ends and ends[0][1] != ends[1][1]:
         (lo, low), (hi, high) = ends
-        ratio = {'value': high / low, 'low': f'{rs.g(low)} {lo}', 'high': f'{rs.g(high)} {hi}'}
+        ratio = {'value': high / low, 'low': f'{rv.g(low)} {lo}', 'high': f'{rv.g(high)} {hi}'}
     return _finer(depth, resolution, names), ratio
 
 
 def ratio_text(ratio):
     """'depth ratio 1.4, cis contacts 1e8 A to 1.4e8 B' of a depth_status ratio, or ''."""
-    return f'depth ratio {rs.g(ratio["value"])}, cis contacts {ratio["low"]} to {ratio["high"]}' if ratio else ''
+    return f'depth ratio {rv.g(ratio["value"])}, cis contacts {ratio["low"]} to {ratio["high"]}' if ratio else ''
 
 
 def given_calls_problem(name, key, lists, ratio, again=None, both=False):
@@ -610,7 +610,7 @@ def given_calls_problem(name, key, lists, ratio, again=None, both=False):
     else:
         action = ('no library call makes these calls at equal depth: map_draw the maps to the lowest cis contacts and '
                   'call them again with the same tool, or report these counts with the depth ratio')
-    return rs.problem(
+    return gates.problem(
         'depth', name, f'The {key}= lists, read as given, were called on maps that differ in depth '
         f'({ratio_text(ratio)}).', 'the number of calls grows with the depth of the map they were called on, so part of '
         'a difference between these lists can come from depth', action,
@@ -620,7 +620,7 @@ def given_calls_problem(name, key, lists, ratio, again=None, both=False):
 def depths_differ(depth, names=None):
     """True when the compared maps (map_depth rows) hold different cis contacts."""
     names = names or list(depth)
-    cis = [float(depth[n]['cis_contacts']) for n in names if depth.get(n) and rs.is_number(depth[n].get('cis_contacts'))]
+    cis = [float(depth[n]['cis_contacts']) for n in names if depth.get(n) and rv.is_number(depth[n].get('cis_contacts'))]
     return len(cis) >= 2 and max(cis) != min(cis)
 
 
@@ -633,7 +633,7 @@ def _below_rule(row, resolution):
     examined under 80 %), when the read layer is at most that size: the layer is then finer than the map resolution
     too (four human maps said 'not known' while each held 70-79 % at 40 kb). None otherwise."""
     size, share = row.get('finest_examined_bp'), row.get('fraction_enough_at_finest_examined')
-    if not (rs.is_number(size) and rs.is_number(share) and rs.is_number(resolution)):
+    if not (rv.is_number(size) and rv.is_number(share) and rv.is_number(resolution)):
         return None
     size, share = float(size), float(share)
     if share == share and share < RULE_SHARE and float(resolution) <= size:
@@ -657,19 +657,19 @@ def resolution_problem(depth, finer, resolution, ds_name, equal=None, pooled=Non
 
     def part(depth, finer):
         res = {n: depth[n].get('map_resolution_bp') for n in finer}
-        known = {n: float(v) for n, v in res.items() if rs.is_number(v) and float(v) == float(v)}
+        known = {n: float(v) for n, v in res.items() if rv.is_number(v) and float(v) == float(v)}
         below = {n: b for n in finer if n not in known for b in [_below_rule(depth[n], resolution)] if b}
         unknown = [n for n in finer if n not in known and n not in below]
         listed = sorted(known, key=lambda n: -known[n])
         shown = []
         if known:
             sizes = sorted(set(known.values()))
-            shown.append(f'map resolution {rs.size(int(sizes[0]))}'
-                         + (f' to {rs.size(int(sizes[-1]))}' if len(sizes) > 1 else ''))
+            shown.append(f'map resolution {rv.size(int(sizes[0]))}'
+                         + (f' to {rv.size(int(sizes[-1]))}' if len(sizes) > 1 else ''))
         if below:
-            sizes = ', '.join(rs.size(int(x)) for x in sorted({b[0] for b in below.values()}))
+            sizes = ', '.join(rv.size(int(x)) for x in sorted({b[0] for b in below.values()}))
             shown.append(f'{len(below)} with no stored size passing the rule, coarser than {sizes}: '
-                         f'{rs.span(100 * b[1] for b in below.values())} % of their {sizes} bins hold >= 1,000 contacts')
+                         f'{rv.span(100 * b[1] for b in below.values())} % of their {sizes} bins hold >= 1,000 contacts')
         hit = len(known) + len(below)
         text = (f'finer than the map resolution of {hit} of {len(depth)} maps ({"; ".join(shown)}; each map: '
                 'depth.tsv)' if hit else '')
@@ -681,16 +681,16 @@ def resolution_problem(depth, finer, resolution, ds_name, equal=None, pooled=Non
     full_text, known, below, items, n = part(depth, finer)
     if equal:
         eq_text, eq_known, eq_below, eq_items, eq_n = part(*equal)
-        text = (f'The read layer {rs.size(resolution)} at full depth is {full_text}; at equal depth (the maps drawn to '
+        text = (f'The read layer {rv.size(resolution)} at full depth is {full_text}; at equal depth (the maps drawn to '
                 f'the lowest cis contacts, sparser) it is {eq_text} ({rule})')
         known = {k: max(v, eq_known.get(k, 0)) for k, v in {**eq_known, **known}.items()}
         below = {**eq_below, **below}
         items = list(dict.fromkeys(items + eq_items))
         n = max(n, eq_n)
     elif known or below:
-        text = f'The read layer {rs.size(resolution)} is {full_text} ({rule})'
+        text = f'The read layer {rv.size(resolution)} is {full_text} ({rule})'
     else:
-        text = (f'The read layer {rs.size(resolution)} is set against the map resolution of these maps ({rule})'
+        text = (f'The read layer {rv.size(resolution)} is set against the map resolution of these maps ({rule})'
                 + (f'; {full_text}' if finer else ''))
     if not n:            # no map counted finer: the maps named are those whose resolution is not known
         n = len(items)
@@ -698,12 +698,12 @@ def resolution_problem(depth, finer, resolution, ds_name, equal=None, pooled=Non
     means = ('bins at this layer hold fewer contacts than the rule asks; values there carry more sampling noise, most '
              'in the sparsest maps' if known or below else 'whether bins at this layer hold the contacts the rule asks '
              'is not known for these maps')
-    action = ((f'a coarser resolution= at or above {rs.size(int(coarsest))} reads every map within it; ' if known else '')
+    action = ((f'a coarser resolution= at or above {rv.size(int(coarsest))} reads every map within it; ' if known else '')
               + (f'no stored size of {len(below)} of these maps passes the rule; ' if below else '')
               + f'hic samples {ds_name} --depth gives each map\'s resolution')
     if pooled:
         column, values = pooled
-        counts = sorted(float(v) for v in values if rs.is_number(v))
+        counts = sorted(float(v) for v in values if rv.is_number(v))
         whole = lambda x: f'{int(round(x)):,}'
         many = whole(counts[0]) if counts[0] == counts[-1] else f'{whole(counts[0])} to {whole(counts[-1])}'
         text += (f'. This measure averages {many} windows a row ({column}): each value pools the contacts '
@@ -712,8 +712,8 @@ def resolution_problem(depth, finer, resolution, ds_name, equal=None, pooled=Non
                  'noise than one bin, and the range over replicate maps shows how much it moves')
         action = ('compare over the replicate maps gives the range of the averaged value; ' + action.replace(
             'reads every map within it', 'reads every map within the rule, at bins coarser than the features read at '
-            f'{rs.size(resolution)}'))
-    return rs.problem('resolution', 'map resolution', text + '.', means, action, n=n, of=len(depth), unit='maps',
+            f'{rv.size(resolution)}'))
+    return gates.problem('resolution', 'map resolution', text + '.', means, action, n=n, of=len(depth), unit='maps',
                       items=items)
 
 
@@ -757,7 +757,7 @@ SETTING_COLUMNS = ('window_bp', 'bin_size', 'resolution', 'window', 'tolerance_b
 
 def _merged_columns(rows, cols):
     """Summary columns that get an _equal_depth twin: numeric ones that are not settings (window, bin size)."""
-    return [c for c in cols if c not in SETTING_COLUMNS and any(rs.is_number(r.get(c)) for r in rows)]
+    return [c for c in cols if c not in SETTING_COLUMNS and any(rv.is_number(r.get(c)) for r in rows)]
 
 
 def _branch_key(row, free, names=()):
@@ -828,7 +828,7 @@ def merge_equal(rows, branches, cols, names=(), *, id_columns=None):
              [_pair(rows, b, free, merged, names) for b in branches])
     for row in rows:
         for c in merged:
-            vals = [float(p[id(row)][c]) for p in pairs if id(row) in p and rs.is_number(p[id(row)].get(c))]
+            vals = [float(p[id(row)][c]) for p in pairs if id(row) in p and rv.is_number(p[id(row)].get(c))]
             row[c + EQUAL] = sum(vals) / len(vals) if vals else ''
             if len(branches) > 1:
                 row[c + EQUAL + '_min'], row[c + EQUAL + '_max'] = (min(vals), max(vals)) if vals else ('', '')
@@ -838,7 +838,7 @@ def merge_equal(rows, branches, cols, names=(), *, id_columns=None):
 def equal_gaps(rows, cols, unpaired):
     """What the merged equal-depth columns lack, in a few words for the card and the result page ('' when nothing):
     rows no draw paired, and columns empty on every row."""
-    empty = [c + EQUAL for c in cols if not any(rs.is_number(r.get(c + EQUAL)) for r in rows)]
+    empty = [c + EQUAL for c in cols if not any(rv.is_number(r.get(c + EQUAL)) for r in rows)]
     out = []
     if unpaired:
         out.append(f'{unpaired} of {len(rows)} rows have no counterpart in the drawn maps (their {EQUAL} cells are '
@@ -854,10 +854,10 @@ def equal_gaps(rows, cols, unpaired):
 def add_depth_columns(rows, depth):
     for row in rows:
         s = row.get('sample')
-        if s in depth and rs.is_number(depth[s].get('cis_contacts')):
+        if s in depth and rv.is_number(depth[s].get('cis_contacts')):
             row['cis_contacts'] = depth[s]['cis_contacts']
         a, b = row.get('sample_a'), row.get('sample_b')
-        if a in depth and b in depth and rs.is_number(depth[a].get('cis_contacts')) and float(depth[b]['cis_contacts']):
+        if a in depth and b in depth and rv.is_number(depth[a].get('cis_contacts')) and float(depth[b]['cis_contacts']):
             row['cis_ratio_a_over_b'] = float(depth[a]['cis_contacts']) / float(depth[b]['cis_contacts'])
     return rows
 
@@ -868,7 +868,7 @@ def drawn_line(spec, draws, compared, targets, cols, branches, gaps=''):
     errors = [e for b in branches for e in b.errors]
     return (f'Equal depth (depth_draws={draws}; ' + (spec.get('source') or 'asked by the caller') + '): every map drawn '
             f'per chromosome (cis) to the lowest cis contacts among the {len(compared)} compared maps '
-            f'({rs.g(sum(targets.values()))} cis contacts on {len(targets)} chromosomes; trans dropped), rebalanced '
+            f'({rv.g(sum(targets.values()))} cis contacts on {len(targets)} chromosomes; trans dropped), rebalanced '
             'cis, and the measure redone; ' + ', '.join(f'{c}{EQUAL}' for c in cols[:6]) + ' beside the full-depth '
             'columns' + (' (mean over draws, with _min/_max)' if draws > 1 else '') + (f'; {gaps}' if gaps else '')
             + '. Card: '

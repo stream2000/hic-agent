@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api, cli, config, design, maps, page, result as rs, runlog
+from hicrun import api, measure_findings, cli, config, design, maps, page, result as rs, runlog
 from hicrun.run import JobResult
 
 from test_given_sets import _two_maps
@@ -227,7 +227,7 @@ def test_method_flags_of_many_samples_are_one_problem_counting_samples(tmp_path)
     record = {'name': 'm', 'summary': {'columns': ['p']}}
     jobs = {s: Job(s, z) for s, z in (('a', '-1.72'), ('b', '-1.10'), ('c', '+1.40'))}
     result = api.MeasureResult('m', record, {}, {}, jobs, tmp_path)
-    api._findings(result, [], [], [], {}, {}, [], None, [], {}, 0, 'registry')
+    measure_findings.collect(result, [], [], [], {}, {}, [], None, [], {}, 0, 'registry')
     flag = [p for p in result.problems if p['kind'] == 'validity']
     assert len(flag) == 1 and (flag[0]['n'], flag[0]['of'], flag[0]['unit']) == (3, 3, 'samples')
 

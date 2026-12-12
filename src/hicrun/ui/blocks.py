@@ -7,7 +7,7 @@ from the agent's answer: the same records give the same lines. The session page 
 line per call below the answer the agent wrote."""
 import re
 
-from hicrun import result, settings
+from hicrun import problem_page, problems, settings
 
 AGENTS = {'claude', 'codex', 'agy', 'gemini', 'claude chat', 'hic ask'}
 CAVEATS = ('design',)       # a problem of the study's design: true of every call that reads it, said once
@@ -236,7 +236,7 @@ def caveats(calls):
     for call in calls:
         for p in _problems(call):
             if p.get('kind') in CAVEATS:
-                entry = groups.setdefault(result.page_key(p), {'p': p, 'calls': []})
+                entry = groups.setdefault(problem_page.page_key(p), {'p': p, 'calls': []})
                 entry['calls'].append(call['number'])
     return [{'title': problem_title(e['p']), 'said': problem_said(e['p']), 'calls': sorted(set(e['calls']))}
             for e in groups.values()]
@@ -368,13 +368,13 @@ def rule_said(g):
 
 
 def care(calls):
-    """The problems of the calls, once each (result.page_key): the same problem raised by several calls is one entry
+    """The problems of the calls, once each (problem_page.page_key): the same problem raised by several calls is one entry
     that names them. Entries keep the order of problems_page: kind, then count."""
     groups = {}
     for call in calls:
         for p in _problems(call):
-            groups.setdefault(result.page_key(p), []).append({'call': call['number'], 'p': p})
-    order = {k: i for i, k in enumerate(result.KINDS)}
+            groups.setdefault(problem_page.page_key(p), []).append({'call': call['number'], 'p': p})
+    order = {k: i for i, k in enumerate(problems.KINDS)}
     out = []
     for hits in groups.values():
         p = hits[0]['p']
@@ -382,7 +382,7 @@ def care(calls):
         out.append({'kind': p['kind'], 'title': problem_title(p), 'text': problem_said(p),
                     'action': (p.get('action') or '').strip(), 'calls': [h['call'] for h in own],
                     'carried': sorted({h['call'] for h in hits} - {h['call'] for h in own}),
-                    'facts': result.page_section(hits) != result.PAGE_SECTIONS[0],
+                    'facts': problem_page.page_section(hits) != problem_page.PAGE_SECTIONS[0],
                     'rank': (order.get(p['kind'], 99), -max(h['p'].get('n') or 0 for h in hits),
                              min(h['call'] for h in hits))})
     return sorted(out, key=lambda e: (e['facts'], e['rank']))

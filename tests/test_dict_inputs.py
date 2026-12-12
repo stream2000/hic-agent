@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 import hicrun
-from hicrun import api, maps
+from hicrun import api, measure_inputs, maps
 
 
 def _setup(tmp_path, monkeypatch):
@@ -72,7 +72,7 @@ def test_a_table_given_by_its_path_out_of_a_job_folder_names_that_job_as_its_sou
     (folder / 'out').mkdir(parents=True)
     (folder / 'job.json').write_text('{"label": "s1"}')
     (folder / 'out' / 'loops.tsv').write_text('x\n')
-    assert api._source(str(folder / 'out' / 'loops.tsv')) == {'measure': 'calls', 'label': 's1'}
+    assert measure_inputs.source(str(folder / 'out' / 'loops.tsv')) == {'measure': 'calls', 'label': 's1'}
     other = tmp_path / 'given.tsv'
     other.write_text('x\n')
-    assert api._source(str(other)) is None
+    assert measure_inputs.source(str(other)) is None

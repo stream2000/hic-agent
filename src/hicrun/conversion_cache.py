@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time_ns
 
 from hicrun import config, fetch
 
@@ -16,13 +17,15 @@ def _stamp(st):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
-@lru_cache(maxsize=256)
 def _digest(path, stamp):
     with open(path, 'rb') as handle:
         if _stamp(os.fstat(handle.fileno())) != stamp:
             return None
         digest = fetch.stream_digest(handle, 'sha256')
         return digest if _stamp(os.fstat(handle.fileno())) == stamp else None
+
+
+_cached_digest = lru_cache(maxsize=256)(_digest)
 
 
 def entry(recipe, identity):
@@ -32,7 +35,11 @@ def entry(recipe, identity):
     if not (hic := identity['inputs'].get('hic')):
         return None
     try:
-        digest = _digest(hic, _stamp(os.stat(hic)))
+        st = os.stat(hic)
+        # Even a nanosecond ctime can repeat within one filesystem clock tick. Don't
+        # memoize a fresh file until its whole timestamp second has passed.
+        lookup = _digest if time_ns() - st.st_ctime_ns < 1_000_000_000 else _cached_digest
+        digest = lookup(hic, _stamp(st))
     except OSError:
         return None
     if digest is None:

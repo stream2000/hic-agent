@@ -3,7 +3,7 @@ maps, the clustered order and the maps least like the others above that."""
 import itertools
 from types import SimpleNamespace
 
-from hicrun import api, page, result
+from hicrun import api, measure_page, page, result
 
 
 def _call(tmp_path, names, value):
@@ -20,7 +20,7 @@ def _call(tmp_path, names, value):
                              dataset=SimpleNamespace(samples=lambda: []))
     call.readings = result.readings(spec, [], [job])
     columns = {}
-    rows, forks, _ = api._measure_records(call, [], columns)
+    rows, forks, _ = measure_page.records(call, [], columns)
     return rows, forks, columns
 
 

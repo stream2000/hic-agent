@@ -1,8 +1,8 @@
 """The decision page of a call: what the call found as three kinds of keyed records, and the files rendered from them.
 
-  Gate     a problem of a hard kind (rs.KINDS: failed jobs, left out, balance, resolution, depth, validity, design): a
+  Gate     a problem of a hard kind (problems.KINDS: failed jobs, left out, balance, resolution, depth, validity, design): a
            reading cannot be read as it is, or the agent is to act (run again, leave objects out). Built by gate()
-           (result.problem with the kind checked and the facts as data). The call's Problems section holds gates only.
+           (problems.problem with the kind checked and the facts as data). The call's Problems section holds gates only.
   Reading  one row of a Result table: a label of eight words or so, its value (with the numbers it rests on) and its
            basis or range (the third column: a test, an interval and what it is over, or a pointer). `conclusion` is
            what the row says (a direction, presence, an order), given by the asset from the recipe's columns, empty
@@ -29,9 +29,7 @@ Three renderings of the same records (no other text, so the three never disagree
 
 The run log line and PROBLEMS.md read the same records (hicrun.runlog): the gates and open forks are counted on the
 run log line and gathered over the run's calls in PROBLEMS.md."""
-import re
-
-from . import config, result as rs
+from hicrun import config, problems
 
 FORK_ACTION = 'Forks: give the reading the question asks for and say why, or each reading with its numbers.'
 DEFAULT_COLUMNS = ('value', 'basis or range')
@@ -44,13 +42,13 @@ def _clean(text):
 
 def gate(kind, object, text, means='', action='', n=None, of=None, unit='', items=(), measure='', facts=None,
          table=''):
-    """A problem of a hard kind (rs.KINDS): `text` says what this call found, with its numbers; `means` what it means for
+    """A problem of a hard kind (problems.KINDS): `text` says what this call found, with its numbers; `means` what it means for
     the readings (the page gives its first clause, the report all of it); `action` what can be done (a registered
     parameter value or call); `facts` {name: value} the numbers as data (for scripts: QueryResult.gates); `table` the
     file that lists every object."""
-    if kind not in rs.KINDS:
-        raise ValueError(f'gate: {kind!r} is no hard kind ({", ".join(rs.KINDS)}); readings read two ways are a fork')
-    out = rs.problem(kind, object, text, means, action, n=n, of=of, unit=unit, items=items, measure=measure)
+    if kind not in problems.KINDS:
+        raise ValueError(f'gate: {kind!r} is no hard kind ({", ".join(problems.KINDS)}); readings read two ways are a fork')
+    out = problems.problem(kind, object, text, means, action, n=n, of=of, unit=unit, items=items, measure=measure)
     out['facts'] = dict(facts or {})
     out['table'] = str(table or '')
     return out
@@ -114,31 +112,41 @@ def shown(readings, forks):
 
 
 def layout(readings, forks):
-    """[(section, readings, forks)] in the order the sections first appear; a fork goes under the section of its last
-    reading. Numbers the open forks F1..Fk in that order (fork['id']); a settled fork's id is 'settled'. Each reading a
-    fork names gets the pointer in its third column ('pointer')."""
-    by_key = {r['key']: r for r in readings}
-    order = list(dict.fromkeys(r['section'] for r in readings))
-    under = {}
+    """Group records in section order. Each fork follows the section of its last reading."""
+    rows, under = {}, {}
+    by_key = {}
+    for r in readings:
+        by_key[r['key']] = r['section']
+        rows.setdefault(r['section'], []).append(r)
     for f in forks:
-        under.setdefault(by_key[f['readings'][-1]]['section'], []).append(f)
-    sections = [(s, [r for r in readings if r['section'] == s], under.get(s, [])) for s in order]
+        under.setdefault(by_key[f['readings'][-1]], []).append(f)
+    return [(section, group, under.get(section, [])) for section, group in rows.items()]
+
+
+def finalize(readings, forks):
+    """Select and number a call's forks before any output reads its status.
+
+    Keep the declarations untouched. The result object, card, report and log all read the same copies.
+    Fork IDs follow section order, even when the declarations list them in a different order.
+    """
+    readings = [dict(r) for r in readings]
+    forks = list(forks)
+    check_keys(readings, forks)
+    forks = [dict(f) for f in shown(readings, forks)]
+    pointers = {}
     k = 0
-    for _, _, fs in sections:
+    for _, _, fs in layout(readings, forks):
         for f in fs:
             if f['status'] == 'open':
                 k += 1
                 f['id'] = f'F{k}'
             else:
                 f['id'] = 'settled'
-    pointers = {}
-    for _, _, fs in sections:
-        for f in fs:
             for key in f['readings']:
                 pointers.setdefault(key, []).append(f'{f["id"]} below')
     for r in readings:
         r['pointer'] = ', '.join(dict.fromkeys(pointers.get(r['key'], [])))
-    return sections
+    return readings, forks
 
 
 def open_forks(forks):
@@ -179,11 +187,11 @@ def gate_lines(gates, forks, full=False):
     also the steps it came from and its facts."""
     lines = []
     for i, p in enumerate(gates, 1):
-        count = rs._count_text(p)
+        count = problems.count_text(p)
         items = p.get('items') or []
-        shown_ = (': ' + ', '.join(map(str, items[:rs.SHOWN_ITEMS])) + (f', +{len(items) - rs.SHOWN_ITEMS} more'
-                                                                        if len(items) > rs.SHOWN_ITEMS else '')) if items else ''
-        if rs.pointer(p) and not full:
+        shown_ = (': ' + ', '.join(map(str, items[:problems.SHOWN_ITEMS])) + (f', +{len(items) - problems.SHOWN_ITEMS} more'
+                                                                        if len(items) > problems.SHOWN_ITEMS else '')) if items else ''
+        if problems.pointer(p) and not full:
             where = '; '.join(f'run log line {v["entry"]}, {v["result"]}' if v.get('entry') else v['result']
                               for v in p['via'][:2])
             lines.append(f'{i}. {p["kind"].capitalize()} ({p["object"]}{count}{shown_}): the same problem as in its '
@@ -299,9 +307,8 @@ def result_lines(design, sections, readings, forks, columns=None, full=False):
 
 
 def page(kind, name, line2, gates, choices, design, readings, forks, more, columns=None, failed=False):
-    """RESULT.md of a measure, a comparison or a query, given as records (L0; printed whole on stdout). `forks` as
-    shown() gives them (a measure has none; a comparison's are a beside reading's `fork`). The asset set is named when
-    it is not the one the run log's head names."""
+    """RESULT.md of a measure, a comparison or a query, given the records from finalize() (L0, printed whole
+    on stdout). The asset set is named when it differs from the one the run log's head names."""
     from hicrun import runlog
     sections = layout(readings, forks)
     out = [heading(kind, name, gates, forks, failed), line2, '']

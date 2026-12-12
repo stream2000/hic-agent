@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple, Optional
 
 from hicrun import catalog, config, conversion_cache, engine, fetch, ledger, runlog, schedule
 
@@ -204,17 +205,16 @@ def job_key(recipe, image_name, inputs, params, references, backend=None, nuclea
     return hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()[:16], identity
 
 
-def _earlier_heavy(measure, recipe, identity, inputs, params, references, image_name):
+def _earlier_heavy(measure, location):
     """A finished folder of the same heavy job under an older key, or None. Same inputs, parameters and references
     (job.json), and its result written after the input files last changed. A folder that records heavy_version and the
     image it ran in (job.json of every later folder; fetch.recorded_key maps it to its key value) must match both and the
     input file identities. An older folder records
     neither; it counts as version 1 only when its recipe's _UNVERSIONED_V1 rule says the current code writes the same output
     for it, and its log names the current image file, older than the result."""
-    if recipe.name not in HEAVY:
-        return None
-    want = json.loads(json.dumps([inputs, params, {k: str(v) for k, v in references.items()}], default=str))
-    paths = set(_paths_in(inputs)) | set(_paths_in(references))
+    identity = location.identity
+    want = json.loads(json.dumps([identity['inputs'], identity['params'], identity['references']], default=str))
+    paths = set(_paths_in(identity['inputs'])) | set(_paths_in(identity['references']))
     newest = max((os.stat(p).st_mtime for p in paths), default=0)
     found = []
     for old in (config.work() / 'jobs' / measure).glob('*/'):
@@ -240,8 +240,8 @@ def _earlier_heavy(measure, recipe, identity, inputs, params, references, image_
                   and fetch.recorded_key(ran) == identity['image']
                   and sorted(map(list, j.get('files') or [])) == sorted(map(list, identity['files'])))
         else:
-            ok = HEAVY[recipe.name] == 1 and _unversioned_image(old, image_name, res) and \
-                _UNVERSIONED_V1[recipe.name](json.loads(res.read_text()), params)
+            ok = HEAVY[location.recipe.name] == 1 and _unversioned_image(old, location.image, res) and \
+                _UNVERSIONED_V1[location.recipe.name](json.loads(res.read_text()), identity['params'])
         if ok:
             found.append((res.stat().st_mtime, old))
     return max(found)[1] if found else None
@@ -269,30 +269,21 @@ def _loop_calls_v1(result, params):
 _UNVERSIONED_V1 = {'loop_calls.py': _loop_calls_v1}
 
 
-def _from_cache(measure, recipe, folder):
-    """A heavy job that misses in the work folder is copied from the read-only cache (config.cache()) when the same
-    folder (<measure>/<label>-<key>/) is finished there, then reused as usual. File times are kept: a later job that
-    reads one of its files holds the file's mtime_ns in its key. result.json is copied last, so a partial copy is never
-    taken for a finished job. Nothing else of the cache is read, so only the jobs asked for appear in the work folder."""
-    cache = config.cache()
-    if cache is None or recipe.name not in HEAVY:
-        return False
-    source = cache / measure / folder.name
-    if not (source / 'result.json').is_file():
-        return False
+def _copy_cached(source, folder):
+    """Copy a finished heavy job, keeping file times for downstream job keys. Copy result.json last so a partial
+    copy is never taken for a finished job."""
     shutil.copytree(source, folder, copy_function=shutil.copy2, dirs_exist_ok=True,
                     ignore=lambda d, names: ['result.json'] if Path(d) == source else [])
     shutil.copy2(source / 'result.json', folder / 'result.json')
-    return True
 
 
-def _from_store(measure, recipe, key):
+def _from_store(measure, key):
     """The finished folder of this heavy job in the shared store (config.heavy_store()), or None: <store>/<measure>/
     <label>-<key>/ with its result.json, under any label. The key holds the input files' identities (path, size,
     mtime_ns), the parameters, the references, the image digest and heavy_version, so the same key is the same job. The
     folder is read in place; nothing is written to the store."""
     store = config.heavy_store()
-    if store is None or recipe.name not in HEAVY:
+    if store is None:
         return None
     found = sorted(p.parent for p in (store / measure).glob(f'*-{key}/result.json'))
     return found[0] if found else None
@@ -350,6 +341,17 @@ class PlanOnly(SystemExit):
         self.jobs = jobs
 
 
+class _JobLocation(NamedTuple):
+    """Where a job belongs and the recipe, device and image that determine its identity."""
+    recipe: Path
+    device: Optional[str]
+    key: str
+    identity: dict
+    folder: Path
+    image: str
+    stands_for: Optional[str]
+
+
 def _job_folder(measure, label, recipe_name, inputs, params, references, image_name=DEFAULT_IMAGE,
                 nuclear_chromosomes=None, map_normalization=None, input_chroms=None, input_groups=None,
                 contig_base=None):
@@ -375,7 +377,7 @@ def _job_folder(measure, label, recipe_name, inputs, params, references, image_n
         # job. A job finished under another label in this work folder is this job, as the shared store reads it.
         done = sorted(p.parent for p in folder.parent.glob(f'*-{key}/result.json'))
         folder = done[0] if done else folder
-    return recipe, device, key, identity, folder, image_name, stands_for
+    return _JobLocation(recipe, device, key, identity, folder, image_name, stands_for)
 
 
 def _short(value):
@@ -389,29 +391,47 @@ def _short(value):
     return value if isinstance(value, (str, int, float, bool, type(None))) else str(value)
 
 
-def _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name, cores=None):
-    """None when the job would be reused (finished in the work folder, in the cache, an earlier heavy folder or the
-    shared store), else
-    the record of a job that would have to run. Reads only; nothing is written."""
+def _reuse_source(measure, location):
+    """Find an existing job in priority order. Planning only reads it. Execution checks again under the job
+    lock before copying a cache hit or reading a job in place. A conversion has its own lock and is checked last."""
+    folder = location.folder
+    if (folder / 'result.json').exists():
+        return 'work', folder
+    if location.recipe.name not in HEAVY:
+        return None
     cache = config.cache()
-    if (folder / 'result.json').exists() or (
-            cache is not None and recipe.name in HEAVY and (cache / measure / folder.name / 'result.json').is_file()):
+    if cache is not None:
+        source = cache / measure / folder.name
+        if (source / 'result.json').is_file():
+            return 'cache', source
+    earlier = _earlier_heavy(measure, location)
+    if earlier:
+        return 'earlier', earlier
+    stored = _from_store(measure, location.key)
+    if stored:
+        return 'store', stored
+    return None
+
+
+def _plan_record(measure, label, location):
+    return {'measure': measure, 'label': label, 'key': location.key, 'folder': str(location.folder),
+            'recipe': location.recipe.name, 'image': location.image, 'params': _short(location.identity['params']),
+            'inputs': _short(location.identity['inputs'])}
+
+
+def _planned(measure, label, location, cores):
+    """The job that would have to run at its allocated core count, or None for a hit. Reads only."""
+    if _reuse_source(measure, location) or _cached_conversion(location.identity.get('conversion_cache'), cores):
         return None
-    if _earlier_heavy(measure, recipe, identity, inputs, params, references, image_name) or \
-            _from_store(measure, recipe, key) or _cached_conversion(identity.get('conversion_cache'), cores):
-        return None
-    return {'measure': measure, 'label': label, 'key': key, 'folder': str(folder), 'recipe': recipe.name,
-            'image': image_name, 'params': _short(params), 'inputs': _short(inputs)}
+    return _plan_record(measure, label, location)
 
 
 def reused(measure, label, recipe_name, inputs, params, references, image_name=DEFAULT_IMAGE,
-           nuclear_chromosomes=None, map_normalization=None, contig_base=None):
-    """True when run_job would reuse this job rather than run it: finished in the work folder, in the cache, an earlier
-    heavy folder or the shared store. Reads only; nothing is written."""
-    recipe, _, key, identity, folder, image_name, _ = _job_folder(measure, label, recipe_name, inputs, params,
-                                                                  references, image_name, nuclear_chromosomes,
-                                                                  map_normalization, contig_base=contig_base)
-    return _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name) is None
+           nuclear_chromosomes=None, map_normalization=None, contig_base=None, *, cores=None):
+    """Check reuse without writing. Omit cores when looking for a conversion before scheduling its jobs."""
+    location = _job_folder(measure, label, recipe_name, inputs, params, references, image_name, nuclear_chromosomes,
+                           map_normalization, contig_base=contig_base)
+    return _planned(measure, label, location, cores) is None
 
 
 def run_job(measure, label, recipe_name, inputs, params, references, cores=1, image_name=DEFAULT_IMAGE,
@@ -420,21 +440,21 @@ def run_job(measure, label, recipe_name, inputs, params, references, cores=1, im
     """nuclear_chromosomes: the dataset's nuclear chromosomes (Dataset.nuclear_chromosomes); map_normalization: how the
     sample's stored values are normalized (Sample.map_normalization, e.g. NONE). Each is passed to the recipe as the job
     field of that name, and is in the job key only when given. sources: {input: {measure, label}} of the inputs bound
-    from a library result (api._source), the job field `sources`; not in the key, because the bound path already
+    from a library result (measure_inputs.source), the job field `sources`; not in the key, because the bound path already
     names the job folder that wrote the table. input_chroms: {input: {entry: {chroms, read}}} of the inputs a measure
-    joins (api._joined_chroms), the job field of that name and in the key (two tables alike can come from calls that
+    joins (measure_inputs.joined_chroms), the job field of that name and in the key (two tables alike can come from calls that
     read different chromosomes). input_groups: {input: {name: condition}} of a {name: table} input whose names are
     registered samples (api: each keeps its condition, as a result of that sample gives it), the job field of that name
     and in the key. contig_base: the dataset's mapping of phased contigs to assembly chromosomes, passed to the
     recipe and included in the key only when given."""
-    recipe, device, key, identity, folder, image_name, stands_for = _job_folder(
+    location = _job_folder(
         measure, label, recipe_name, inputs, params, references, image_name, nuclear_chromosomes, map_normalization,
         input_chroms, input_groups, contig_base)
     if config.plan_only():
-        planned = _planned(measure, label, recipe, key, identity, folder, inputs, params, references, image_name,
-                           cores=cores)
+        planned = _planned(measure, label, location, cores)
         if planned:
             raise PlanOnly([planned])
+    folder = location.folder
     folder.mkdir(parents=True, exist_ok=True)
     # one job folder per content: a second call of the same job (another process or thread) waits for the first and
     # reuses its result instead of writing into the same folder
@@ -444,39 +464,36 @@ def run_job(measure, label, recipe_name, inputs, params, references, cores=1, im
         except BlockingIOError:
             fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            return _run_job_locked(measure, label, recipe, key, identity, folder, inputs, params, references, cores,
-                                   image_name, context, recipe_name, device, sources, stands_for)
+            return _run_job_locked(measure, label, location, inputs, params, references, cores, context, recipe_name,
+                                   sources)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def _run_job_locked(measure, label, recipe, key, identity, folder, inputs, params, references, cores, image_name,
-                    context, recipe_name, device=None, sources=None, stands_for=None):
-    result_path = folder / 'result.json'
-    # a job in a substitute image says so on its result (api's card), reused or not: its key is that image's
-    substituted = {'image': image_name, 'substitute_for': stands_for} if stands_for else {}
-    if not result_path.exists():
-        _from_cache(measure, recipe, folder)
-    earlier = None if result_path.exists() else _earlier_heavy(measure, recipe, identity, inputs, params, references,
-                                                               image_name)
-    stored = None if result_path.exists() or earlier else _from_store(measure, recipe, key)
-    if result_path.exists() or earlier or stored:
-        source = earlier or stored or folder
-        result = _stored_result(stored) if stored else json.loads((source / 'result.json').read_text())
-        entry = ledger.append(kind='job', measure=measure, label=label, key=key, folder=str(source), reused=True,
-                              **({'reused_earlier_folder': True} if earlier else {}),
-                              **({'heavy_store': {'folder': str(stored), 'key': key}} if stored else {}),
+def _run_job_locked(measure, label, location, inputs, params, references, cores, context, recipe_name, sources):
+    substituted = {'image': location.image, 'substitute_for': location.stands_for} if location.stands_for else {}
+    hit = _reuse_source(measure, location)
+    if hit:
+        kind, source = hit
+        if kind == 'cache':
+            _copy_cached(source, location.folder)
+            source = location.folder
+        result = _stored_result(source) if kind == 'store' else json.loads((source / 'result.json').read_text())
+        entry = ledger.append(kind='job', measure=measure, label=label, key=location.key, folder=str(source), reused=True,
+                              **({'reused_earlier_folder': True} if kind == 'earlier' else {}),
+                              **({'heavy_store': {'folder': str(source), 'key': location.key}} if kind == 'store' else {}),
                               params=params, inputs=inputs, context=context or {})
         return JobResult(label, source, result['tables'], result.get('files', {}), result['facts'], result['notes'],
                          0.0, True, ledger_id=entry['id'],
-                         extra={**({'heavy_store': str(stored)} if stored else {}), **substituted})
-    with conversion_cache.locked(identity.get('conversion_cache')) as cached:
-        return _compute(measure, label, recipe, key, identity, folder, inputs, params, references, cores, image_name,
-                        context, recipe_name, device, sources, stands_for, substituted, cached)
+                         extra={**({'heavy_store': str(source)} if kind == 'store' else {}), **substituted})
+    with conversion_cache.locked(location.identity.get('conversion_cache')) as cached:
+        return _compute(measure, label, location, inputs, params, references, cores, context, recipe_name, sources,
+                        substituted, cached)
 
 
-def _compute(measure, label, recipe, key, identity, folder, inputs, params, references, cores, image_name, context,
-             recipe_name, device, sources, stands_for, substituted, cached):
+def _compute(measure, label, location, inputs, params, references, cores, context, recipe_name, sources,
+             substituted, cached):
+    recipe, device, key, identity, folder, image_name, stands_for = location
     result_path = folder / 'result.json'
     tmp = folder / 'tmp'
     tmp.mkdir(parents=True, exist_ok=True)
@@ -510,6 +527,8 @@ def _compute(measure, label, recipe, key, identity, folder, inputs, params, refe
                               params=params, inputs=inputs, context=context or {}, conversion_cache=cached.name)
         return JobResult(label, folder, result['tables'], result.get('files', {}), result['facts'], result['notes'],
                          0.0, True, ledger_id=entry['id'], extra=substituted)
+    if config.plan_only():  # a conversion could disappear or fail to copy after the read-only check
+        raise PlanOnly([_plan_record(measure, label, location)])
     (folder / 'job.json').write_text(json.dumps(job, indent=1, default=str))
     image, record = image_of(image_name)
     read = sorted({str(recipe.parent)} | set(_paths_in(inputs)) | set(_paths_in(references)))
@@ -647,24 +666,33 @@ def _sha(path):
     return fetch.file_digest(Path(path), 'sha256')
 
 
-def _planned_jobs(jobs):
-    """The record (_planned) of each job of a batch that would run rather than be reused. Reads only."""
-    planned = []
+def _batch_arguments(jobs, cores_per_job, total_cores, scheduler):
+    """Apply the same job overrides and enclosing call budget to a preview and to its workers."""
+    total = min(total_cores or config.cores(), scheduler.total)
+    default = max(1, int(cores_per_job or 1))
+    batch = []
     for job in jobs:
-        args = {k: job[k] for k in ('measure', 'label', 'recipe_name', 'inputs', 'params', 'references')}
-        extra = {k: job[k] for k in ('image_name', 'nuclear_chromosomes', 'map_normalization', 'input_chroms',
-                                       'input_groups', 'contig_base') if k in job}
-        recipe, _, key, identity, folder, image_name, _ = _job_folder(**args, **extra)
-        found = _planned(job['measure'], job['label'], recipe, key, identity, folder, job['inputs'], job['params'],
-                         job['references'], image_name)
+        args = dict(job)
+        args['cores'] = min(args.pop('allocated_cores', default), total)
+        batch.append(args)
+    return total, batch
+
+
+def _planned_jobs(batch):
+    planned = []
+    for job in batch:
+        location = _job_folder(**{k: v for k, v in job.items() if k not in ('context', 'sources', 'cores')})
+        found = _planned(job['measure'], job['label'], location, job['cores'])
         if found:
             planned.append(found)
     return planned
 
 
-def would_run(jobs):
+def would_run(jobs, cores_per_job=1, total_cores=None):
     """The jobs of a batch that would run rather than be reused (api's starting line counts them). Reads only."""
-    return _planned_jobs(jobs)
+    with schedule.use(total_cores) as scheduler:
+        _, batch = _batch_arguments(jobs, cores_per_job, total_cores, scheduler)
+        return _planned_jobs(batch)
 
 
 _IMAGES_SAID = set()
@@ -701,22 +729,16 @@ def image_changes(jobs, out=None):
 
 def run_many(jobs, cores_per_job=1, total_cores=None):
     """Run jobs (dicts of run_job arguments) in parallel within the session's cores; results in the same order."""
-    if config.plan_only():
-        # every job of the batch is checked here, so the record lists the whole batch, not the first job a worker met
-        planned = _planned_jobs(jobs)
-        if planned:
-            raise PlanOnly(planned)
-    record = runlog.running()          # the call's record counts its jobs for `hic wait`
-    if record:
-        record.update(jobs_total=len(jobs))
-        image_changes(jobs)
     with schedule.use(total_cores) as scheduler:
-        total = min(total_cores or config.cores(), scheduler.total)
-        cores = max(1, min(int(cores_per_job or 1), total))
-        calls = []
-        for job in jobs:
-            args = dict(job)
-            request = min(args.pop('allocated_cores', cores), total)
-            calls.append(partial(run_job, cores=request, **args))
+        total, batch = _batch_arguments(jobs, cores_per_job, total_cores, scheduler)
+        if config.plan_only():
+            # Report the whole batch, not just the first miss a worker met.
+            planned = _planned_jobs(batch)
+            if planned:
+                raise PlanOnly(planned)
+        record = runlog.running()          # the call's record counts its jobs for hic wait
+        if record:
+            record.update(jobs_total=len(batch))
+            image_changes(batch)
+        calls = [partial(run_job, **args) for args in batch]
         return schedule.batch(calls, total, done=(lambda _: record.update(jobs_done=1)) if record else None)
-
