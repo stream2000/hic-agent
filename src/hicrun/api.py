@@ -13,12 +13,14 @@ import os
 import time
 from pathlib import Path
 
-from hicrun import catalog, comparison, config, design as study_design, fetch, ledger, maps
-from hicrun import measure_findings, measure_inputs, measure_page, outputs, queries, result as rs, run, runlog, schedule
+from hicrun import catalog, comparison, config, design as study_design, fetch, ledger, maps, measure_findings
+from hicrun import measure_inputs, measure_page, outputs, problems as gates, queries, readings
+from hicrun import result_values as rv, run, runlog, schedule
 from hicrun.artifacts import write_tsv
 from hicrun.call_result import CompareResult, MeasureResult, QueryResult, summary_rows
 from hicrun.data import Sample, dataset as load_dataset
 from hicrun.definitions import InputRules, MeasureError
+from hicrun.reading_rows import id_columns
 from hicrun.run import PlanOnly, clause_matches, run_job, run_many
 
 # Existing asset scripts import these helpers from hicrun.api.
@@ -113,7 +115,7 @@ def _given_lists(record, inputs_given, ds):
     that call's result at both depths)} of the inputs given as files named after registered samples ({sample: file}:
     a caller's lists, each made on that sample's own map, read as they are), when the measure's readings follow depth
     (it names the depth note): the lists whose maps' depth the call reads and sets beside each other."""
-    if ds is None or rs.DEPTH_NOTE not in (record.get('methods') or []):
+    if ds is None or readings.DEPTH_NOTE not in (record.get('methods') or []):
         return {}
     from hicrun.register import feature_kind
     samples = {s.name: s for s in ds.samples()}
@@ -193,7 +195,7 @@ def _remade(key, spec, value, params, inputs_given, given):
     remade = _again(value.name, value.dataset, value.call, **{**value.call.get('given', {}), **want})
     inputs_given[key] = given[key] = remade
     for theirs, own_name, target, old in said:
-        unit = rs.size if 'window' in theirs or theirs.endswith('_bp') else str
+        unit = rv.size if 'window' in theirs or theirs.endswith('_bp') else str
         lines.append(f'{key} ({value.name}) made again at {theirs}={unit(target)} (given: {unit(old)}); '
                      f'pass {own_name}={old!r} to compare at the given {theirs}'
                      + (f'; {len(remade.errors)} of its jobs failed' if remade.errors else ''))
@@ -217,7 +219,7 @@ def _beside_at(key, spec, params, inputs_given, given):
             continue
         side = _again(value.name, value.dataset, value.call, **{**value.call.get('given', {}), theirs: alt})
         inputs_given[side_key] = given[side_key] = side
-        unit = rs.size if 'window' in theirs or theirs.endswith('_bp') else str
+        unit = rv.size if 'window' in theirs or theirs.endswith('_bp') else str
         lines.append(f'{side_key} ({value.name}) made at {theirs}={unit(alt)} beside the {unit(main_value)} input and '
                      f'read beside it; pass {own["beside"]}=0 to skip it'
                      + (f'; {len(side.errors)} of its jobs failed' if side.errors else ''))
@@ -448,7 +450,7 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
             "files name it: dataclasses.replace(s, record={**s.record, 'files': {'cool': {'path': <file>}}}) with "
             'resolution= its bin size')
     params, changed = catalog.resolve_params(record, given)
-    said = rs.refused(record, params)
+    said = gates.refused(record, params)
     if said:
         raise MeasureError(f'{name}: {said}')
     for key, when in (record.get('inputs_when') or {}).items():
@@ -674,7 +676,7 @@ def _measure(name, ds=None, samples=None, cores_per_job=None, label=None, units=
             summary = record.get('summary') or {}
             cols, unpaired = maps.merge_equal(rows, [b.values() for b in result.equal_depth],
                                               summary.get('columns') or [], set(by_label),
-                                              id_columns=rs.id_columns(record, summary.get('table')))
+                                              id_columns=id_columns(record, summary.get('table')))
             card['equal_columns'] = cols
             result.equal_gaps = maps.equal_gaps(rows, cols, unpaired)
             card['equal'] = maps.drawn_line(spec, draws, compared, targets, cols, result.equal_depth,

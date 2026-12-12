@@ -1,6 +1,7 @@
 """Measure records, their decision page and the full card for a single call."""
-from hicrun import catalog, maps, page, result as rs
+from hicrun import catalog, choices, maps, page, problems as gates, reading_text, result_values as rv
 from hicrun.artifacts import atomic_text, write_tsv
+from hicrun.definitions import _where_text, num
 from hicrun.design import P_COLUMN
 
 CARD_ROWS = 40
@@ -87,7 +88,7 @@ def _on_these_data(result):
     """'On these data: ...' lines under the main reading: a criterion the job computed on its own data (facts
     on_these_data, a sentence or a list), such as which of two readings fits this data or whether they agree. One line
     per distinct sentence; sentences that differ only in their numbers (one per map, each with its own share) are one,
-    each number as its range over the jobs (rs.same_text_merged); a sentence the jobs do not all write is prefixed
+    each number as its range over the jobs (choices.same_text_merged); a sentence the jobs do not all write is prefixed
     with the labels of those that do."""
     said = {}
     for job in result.jobs.values():
@@ -97,12 +98,12 @@ def _on_these_data(result):
         for text in [got] if isinstance(got, str) else got:
             text = ' '.join(str(text).split())
             if text:
-                said.setdefault(rs.NUMBER.sub('#', text), []).append((job.label, text))
+                said.setdefault(choices.NUMBER.sub('#', text), []).append((job.label, text))
     n = sum(1 for j in result.jobs.values() if not j.error)
     out = []
     for members in said.values():
         labels = list(dict.fromkeys(label for label, _ in members))
-        text = rs.same_text_merged([t for _, t in members])[0]
+        text = choices.same_text_merged([t for _, t in members])[0]
         out.append(f'On these data: {text}' if len(labels) == n else f'On these data ({", ".join(labels)}): {text}')
     return out
 
@@ -114,7 +115,7 @@ def _write_sign_differs(folder, found):
     """sign_differs.tsv: every row of a reading whose sign differs from its base reading's on the same row
     ([(reading, base, [(key, base value, value)])])."""
     rows = [{'reading': name, 'against': base, 'row': label, 'value': v, 'against_value': b}
-            for name, base, other in found for label, (_, b, v) in zip(rs._row_labels([k for k, *_ in other]), other)]
+            for name, base, other in found for label, (_, b, v) in zip(reading_text.row_labels([k for k, *_ in other]), other)]
     if rows:
         write_tsv(folder / SIGN_DIFFERS, rows)
 
@@ -135,7 +136,7 @@ def _side_by_side(item, sample_records):
             return [], []      # keep the ordinary display when the remaining row keys do not identify a row
         labels = sample_records.get(keys.get('sample'), {}).get(spec.get('sample_labels'))
         activity = labels.get(col) if isinstance(labels, dict) else None
-        text = rs.g(value, 6) if rs.num(value) is not None else '—'
+        text = rv.g(value, 6) if num(value) is not None else '—'
         cells[col] = ' · '.join(str(v) for v in (text, activity, basis) if v)
     return list(headings), [(dict(row), cells) for row, cells in groups.items()]
 
@@ -145,8 +146,8 @@ def records(result, rows, columns=None):
     'readings' (main first, then the readings beside it, the equal-depth one among them), each across reading a
     section of its own (one row per value of its choice), the facts the jobs computed on their own data ('on these
     data'). The third column: the row's interval and basis columns, and where two
-    signed readings differ in sign on a row, that fact (rs.opposite_text). A beside reading declared a fork of its base
-    (its `fork`) read otherwise on the rows both give (rs.fork_reads: a direction state on a row, by its interval where
+    signed readings differ in sign on a row, that fact (reading_text.opposite_text). A beside reading declared a fork of its base
+    (its `fork`) read otherwise on the rows both give (fork_reads: a direction state on a row, by its interval where
     it has one; a missing row left out) has an open fork of the two rows of the page, and where the rows fall in
     another order one fork more sets the two orders side by side, as compare does for its contrasts; where every
     shared row agrees, the two are one row, one sentence giving each its numbers. An across reading declared with
@@ -168,7 +169,7 @@ def records(result, rows, columns=None):
         for item in result.readings:
             if item['role'] == 'across':
                 if item['values']:          # no row of its table in this call: nothing to read along (as beside)
-                    for label, value, third in rs.across_rows(item):
+                    for label, value, third in reading_text.across_rows(item):
                         add(label, value, third, section=f'{item["name"]} ({item["file"]})')
                     signs += [(f'{item["column"]} at {item["by"]}={v}', f'{item["by"]}={item["ref"]}', other)
                               for v, (_, other) in item['opposite_at'].items() if other]
@@ -178,7 +179,7 @@ def records(result, rows, columns=None):
                     base['basis'] = '; '.join(x for x in (base['basis'], said) if x)
                 continue
             if (item['role'] == 'beside' or item.get('also')) and not item.get('why_empty') and \
-                    not any(rs.num(v) is not None for _, v in item['rows']):
+                    not any(num(v) is not None for _, v in item['rows']):
                 continue          # no value in this call: nothing to read beside the main reading
             name = item['name'] + (f' ({item["file"]})' if item['file'] != 'values.tsv' else '')
             main = item['role'] == 'main' and not item.get('also')
@@ -186,7 +187,7 @@ def records(result, rows, columns=None):
             if columns is not None and item.get('side_by_side'):
                 headings, side_rows = _side_by_side(item, sample_records)
             got, base = item.get('fork_reads'), at.get(item['base'] or '')
-            short[item['name']] = rs._where_text(item['where']) or item['column']
+            short[item['name']] = _where_text(item['where']) or item['column']
             if side_rows:
                 heading = name + _said(item, main)
                 columns[heading] = ('row', *headings, '')
@@ -196,7 +197,7 @@ def records(result, rows, columns=None):
                     out[-1]['cells'] = {h: (cells.get(h, '—'), None) for h in headings[1:]}
                 got = None          # one row a sample label: no fork between whole readings here
             else:
-                value, third = rs.reading_value(item, failed=bool(result.errors))
+                value, third = reading_text.reading_value(item, failed=bool(result.errors))
                 if got and base is not None and got['agree'] and not got['reads'] and base['key'] not in merged:
                     # two readings declared ways to read one thing whose rows all agree: one sentence, each its numbers
                     base.update(label=f'{base["label"]} and {item["name"]}{_said(item)}',
@@ -206,7 +207,8 @@ def records(result, rows, columns=None):
                     at[item['name']] = base
                 else:
                     at[item['name']] = add(name + _said(item, main), value, third)
-                if main and columns is not None and (matrix := rs.pair_matrix_rows(item)) is not None:
+                pairs = reading_text.pair_matrix(item) if main else None
+                if pairs and columns is not None and (matrix := reading_text.matrix_rows(pairs)) is not None:
                     # pairs of maps, map by map (clustered order) under the reading's own row
                     order, cells = matrix
                     heading = f'{item["name"]} map by map (clustered order)'
@@ -214,7 +216,7 @@ def records(result, rows, columns=None):
                     for row_map, row in cells:
                         add(row_map, row[order[0]], section=heading)
                         out[-1]['cells'] = {h: (row[h], None) for h in order[1:]}
-                elif main and (order_text := rs.pair_order_text(item)) is not None:
+                elif pairs and (order_text := reading_text.order_text(pairs)) is not None:
                     add(f'{item["column"]}, map by map', order_text)
             if got and base is not None and got['reads']:
                 base['conclusion'], at[item['name']]['conclusion'] = got['reads']
@@ -237,9 +239,9 @@ def records(result, rows, columns=None):
                     add(head.lower(), text)
     elif rows:
         cols = [c for c in (record.get('summary') or {}).get('columns') or []
-                if any(rs.is_number(r.get(c)) for r in rows)]
+                if any(rv.is_number(r.get(c)) for r in rows)]
         for c in cols[:8]:
-            add(c, f'{rs.span(r.get(c) for r in rows)} over {len(rows)} rows',
+            add(c, f'{rv.span(r.get(c) for r in rows)} over {len(rows)} rows',
                 '' if c != cols[0] else f'no main reading declared: hic describe {result.name} --detail says which '
                 'column answers what')
     depths = result.depth or ({label: maps.depth_rows(job) for label, job in result.jobs.items()}
@@ -249,7 +251,7 @@ def records(result, rows, columns=None):
             continue
         count = depth['homolog_contacts']
         text = f"{count} stored contacts between {depth['homolog_contigs']} at {depth['layer_bp']} bp."
-        if rs.num(count) == 0 and result.dataset is not None:
+        if num(count) == 0 and result.dataset is not None:
             text += f' See the registration notes ({result.dataset.path}) for map construction.'
         add(label, text, section='Between homologs')
     return out, forks, signs
@@ -260,7 +262,7 @@ def _said(item, main=False):
     reading, else the first clause of its `answers` (with `main: ` on the main reading)."""
     if item['role'] == 'beside' and item.get('differs_by'):
         return f' (differs by {item["differs_by"]})'
-    said = rs.first_clause(item.get('answers'))
+    said = gates.first_clause(item.get('answers'))
     return f' (main: {said})' if main and said else ' (main)' if main else f' ({said})' if said else ''
 
 
@@ -271,7 +273,7 @@ def write(result, rows, resolution, label):
     n = len(result.jobs)
     members = result.params.get('_members') or []
     what = (f'{n} samples' if result.per == 'sample' else f'one job over {len(members)} samples' if members else 'one job')
-    line2 = what + (f' at {rs.size(resolution)}' if rs.is_number(resolution) else '') + f'. Folder: {result.folder}'
+    line2 = what + (f' at {rv.size(resolution)}' if rv.is_number(resolution) else '') + f'. Folder: {result.folder}'
     columns = {}
     readings, forks, signs = records(result, rows, columns)
     result.records, result.forks = page.finalize(readings, forks)

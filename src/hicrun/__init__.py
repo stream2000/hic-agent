@@ -20,8 +20,9 @@ from hicrun.api import CompareResult, MeasureError, MeasureResult, QueryResult, 
 from hicrun.data import Dataset, Sample, dataset, datasets
 from hicrun.describe import describe
 from hicrun import config, ledger, outputs
+from hicrun import result as result  # noqa: F401  (also available as hicrun.result)
 from hicrun.page import fork, gate, reading
-from hicrun.result import problem
+from hicrun.problems import problem
 from hicrun.schedule import parallel
 
 __all__ = ['describe', 'dataset', 'datasets', 'measure', 'compare', 'query', 'parallel', 'ledger', 'config', 'outputs',

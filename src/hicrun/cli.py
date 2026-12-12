@@ -257,8 +257,8 @@ def known_errors():
     """The failures that say what happened and what to do in their message (an image or a download that could not be
     made ready, no usable engine, a call refused, a lost connection): printed as one line, not a traceback."""
     import urllib.error
-    from hicrun import engine, fetch, result, settings
-    return (fetch.FetchError, engine.EngineError, result.MeasureError, result.AssetError, settings.SettingError,
+    from hicrun import definitions, engine, fetch, settings
+    return (fetch.FetchError, engine.EngineError, definitions.MeasureError, definitions.AssetError, settings.SettingError,
             urllib.error.URLError, ConnectionError, TimeoutError)
 
 

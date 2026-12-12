@@ -343,7 +343,7 @@ def refusal(name, param, record):
 def parameter_value(name, param, raw):
     """The typed value of a laboratory default, checked against the parameter's level, type and choices."""
     from hicrun import catalog
-    from hicrun.result import MeasureError
+    from hicrun.definitions import MeasureError
     _, record = _record(name)
     why = refusal(name, param, record)
     if why:
@@ -394,7 +394,7 @@ def lab_defaults(record):
 
 def _not_applied(name, param, record, value):
     from hicrun import catalog
-    from hicrun.result import MeasureError
+    from hicrun.definitions import MeasureError
     why = refusal(name, param, record)
     if why:
         return why

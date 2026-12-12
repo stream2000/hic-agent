@@ -5,12 +5,14 @@ import json
 import math
 from pathlib import Path
 
-from hicrun import compare_page, config, design as study_design, ledger, maps, result as rs, runlog
+from hicrun import compare_page, config, design as study_design, ledger, maps, problems as gates, readings
+from hicrun import result_values as rv, runlog
 from hicrun.artifacts import atomic_text
-from hicrun.call_result import REGISTRY_FIELDS, CompareResult, MeasureResult, example_call, summary_rows
+from hicrun.call_result import CompareResult, MeasureResult, REGISTRY_FIELDS, example_call, summary_rows
 from hicrun.data import dataset as load_dataset
-from hicrun.definitions import MeasureError
+from hicrun.definitions import MeasureError, _pattern, num, reading_base, reading_name
 from hicrun.maps import DEPTH_COLUMNS, EQUAL
+from hicrun.reading_rows import file_of, id_columns, matches, reading_rows
 
 
 def _pair_columns(pair_by):
@@ -49,7 +51,7 @@ def _values_from(values, column, pair_by=None, weight=None, where=None, referenc
                                + f' needs the columns {", ".join(need)}; the table has {list(rows[0])}')
         if column is None:
             skip = {'sample', *cols, weight, 'condition', 'unit', 'replicate', 'cohort', 'batch', 'series'}
-            numeric = [k for k in rows[0] if k not in skip and rs.is_number(rows[0][k])]
+            numeric = [k for k in rows[0] if k not in skip and rv.is_number(rows[0][k])]
             if len(numeric) != 1:
                 raise MeasureError(f'compare: name the value column (value=...); numeric columns: {numeric}')
             column = numeric[0]
@@ -77,12 +79,12 @@ def _values_from(values, column, pair_by=None, weight=None, where=None, referenc
                                        f'{name!r}; give one spelling per chromosome within each sample')
                 key_parts.append(spellings[bare])
             key = key_parts[0] if len(cols) == 1 else tuple(key_parts)
-            v = float(r[column]) if rs.is_number(r[column]) else float('nan')
+            v = float(r[column]) if rv.is_number(r[column]) else float('nan')
             if key in keyed.setdefault(r['sample'], {}):
                 _compare_where_error(values, column, rows, where, f'two rows of sample {r["sample"]} at '
                                      f'{" ".join(cols)} {key}', identity=('sample', *cols), args={'pair_by': pair_by, 'weight': weight, 'reference': reference})
             keyed[r['sample']][key] = v
-            w = float(r[weight]) if weight and rs.is_number(r[weight]) else (float('nan') if weight else 1.0)
+            w = float(r[weight]) if weight and rv.is_number(r[weight]) else (float('nan') if weight else 1.0)
             pairs.append({'sample': r['sample'], 'key': list(key_parts), 'value': v, 'weight': w})
         if all(p['value'] != p['value'] for p in pairs):
             raise _all_empty(column)
@@ -105,7 +107,7 @@ def _values_from(values, column, pair_by=None, weight=None, where=None, referenc
     if column is None:
         skip = {'sample', 'condition', 'unit', 'replicate', 'cohort', 'batch', 'series', 'study_sample', 'paired_control',
                 *DEPTH_COLUMNS}
-        numeric = [k for k in rows[0] if k not in skip and EQUAL not in k and rs.is_number(rows[0][k])]
+        numeric = [k for k in rows[0] if k not in skip and EQUAL not in k and rv.is_number(rows[0][k])]
         if len(numeric) != 1:
             raise MeasureError(f'compare: name the value column (value=...); numeric columns: {numeric}')
         column = numeric[0]
@@ -116,7 +118,7 @@ def _values_from(values, column, pair_by=None, weight=None, where=None, referenc
     if len({r['sample'] for r in rows}) != len(rows):
         _compare_where_error(values, column, rows, where, 'several rows per sample',
                              args={'reference': reference})
-    out = {r['sample']: float(r[column]) if rs.is_number(r.get(column)) else float('nan') for r in rows}
+    out = {r['sample']: float(r[column]) if rv.is_number(r.get(column)) else float('nan') for r in rows}
     if all(v != v for v in out.values()):
         raise _all_empty(column)
     return out, column
@@ -133,7 +135,7 @@ def _compare_filter(rows, where):
     unknown = where.keys() - available.keys()
     if unknown and rows:
         raise MeasureError(f'compare: where= names unknown columns {sorted(unknown)}; the table has {list(available)}')
-    selected = [row for row in rows if rs._matches(row, where)]
+    selected = [row for row in rows if matches(row, where)]
     if not selected:
         raise MeasureError(f'compare: where={where!r} selects no rows')
     return selected
@@ -165,7 +167,7 @@ def _reading_source(values, reading, column):
     summary = (values.record.get('summary') or {}).get('table')
     table = reading.get('table') or summary
     rows = values.values() if table == summary else []
-    needed = [*(rs.id_columns(values.record, table) or []), *(reading.get('where') or {})]
+    needed = [*(id_columns(values.record, table) or []), *(reading.get('where') or {})]
     if rows and any(column in r for r in rows) and all(all(c in r for c in needed) for r in rows):
         return [r for r in rows if column in r]
     if values.per != 'sample':
@@ -189,13 +191,13 @@ def _reading_scope(rows, reading, ids, where, eligible=None):
     keyed = {c: v for c, v in scope.items() if c in ids or not ids}
     facts = {c: v for c, v in scope.items() if c not in keyed}
     row_key = lambda row: tuple(row.get(c) for c in ids)
-    named = (facts and any(c in (where or {}) and not rs._pattern(where[c]) for c in ids)
+    named = (facts and any(c in (where or {}) and not _pattern(where[c]) for c in ids)
              and len({row_key(row) for row in rows}) == 1)
-    rows = [row for row in rows if rs._matches(row, keyed)]
+    rows = [row for row in rows if matches(row, keyed)]
     if not facts or named:
         return rows
     visible = {row_key(row) for row in rows
-               if (eligible is None or row.get('sample') in eligible) and rs._matches(row, facts)}
+               if (eligible is None or row.get('sample') in eligible) and matches(row, facts)}
     return [row for row in rows if row_key(row) in visible]
 
 
@@ -209,7 +211,7 @@ def _keyed_values(values, column, where, samples, ds, reference, conditions, lev
     reading = next((r for r in _declared_readings(spec)
                     if r.get('column') == base), {})
     table = reading.get('table') or summary
-    ids = [c for c in (rs.id_columns(record, table) or []) if c != 'sample']
+    ids = [c for c in (id_columns(record, table) or []) if c != 'sample']
     if not ids:
         return None
     rows = _reading_source(values, reading, column) if column else values.values()
@@ -243,7 +245,7 @@ def _keyed_values(values, column, where, samples, ds, reference, conditions, lev
     if column is None:
         skip = {'sample', 'condition', 'unit', 'replicate', 'cohort', 'batch', 'series', *REGISTRY_FIELDS,
                 *DEPTH_COLUMNS, *ids}
-        numeric = [c for c in rows[0] if c not in skip and EQUAL not in c and rs.is_number(rows[0][c])]
+        numeric = [c for c in rows[0] if c not in skip and EQUAL not in c and rv.is_number(rows[0][c])]
         if len(numeric) != 1:
             raise MeasureError(f'compare: name the value column (value=...); numeric columns: {numeric}')
         column = numeric[0]
@@ -257,7 +259,7 @@ def _keyed_values(values, column, where, samples, ds, reference, conditions, lev
         if sample in by:
             _compare_where_error(values, column, rows, where, f'duplicate row key {dict(key)!r} for sample {sample!r}',
                                  identity=('sample', *ids))
-        by[sample] = float(r[column]) if rs.is_number(r.get(column)) else float('nan')
+        by[sample] = float(r[column]) if rv.is_number(r.get(column)) else float('nan')
     return column, groups
 
 
@@ -268,10 +270,10 @@ def _key_values(values, reading, column, key, where=None, samples=None):
     # A filter on the main table may refer to a fact absent from a related table; the key still aligns them.
     shared = {c: v for c, v in given.items() if rows and c in rows[0]}
     table = reading.get('table') or (values.record.get('summary') or {}).get('table')
-    ids = rs.id_columns(values.record, table)
+    ids = id_columns(values.record, table)
     if ids is not None:
         key = tuple((c, v) for c, v in key if c in ids)
-    rows = [r for r in rows if (samples is None or r.get('sample') in samples) and rs._matches(r, shared)]
+    rows = [r for r in rows if (samples is None or r.get('sample') in samples) and matches(r, shared)]
     by = {}
     for row in _reading_scope(rows, reading, ids or (), given):
         if not all(row.get(c) == v for c, v in key):
@@ -279,7 +281,7 @@ def _key_values(values, reading, column, key, where=None, samples=None):
         sample = row.get('sample')
         if sample in by:
             return {}, f'several rows per sample for {dict(key)!r}'
-        by[sample] = float(row[column]) if rs.is_number(row.get(column)) else float('nan')
+        by[sample] = float(row[column]) if rv.is_number(row.get(column)) else float('nan')
     return by, 'no value for this row key'
 
 
@@ -314,9 +316,9 @@ def _chromosome_input(values, column, key, rows):
         for r in _read_tsv(tables[sample]):
             if not all(r.get(c) == v for c, v in (key or ())):
                 continue
-            if not rs._matches(r, main.get('where') or {}):
+            if not matches(r, main.get('where') or {}):
                 continue
-            if not all(r.get(c) for c in keys) or any(rs.num(r.get(c)) is None or
+            if not all(r.get(c) for c in keys) or any(num(r.get(c)) is None or
                                                      not math.isfinite(float(r[c])) for c in columns):
                 return {}
             sample_blocks.append({'sample': sample, 'condition': row['condition'],
@@ -333,7 +335,7 @@ def _compare_depth(values, compared):
         return {}
     shares = {}
     for sample in compared:
-        value = rs.num(values.depth.get(sample.name, {}).get('trans_share_nuclear'))
+        value = num(values.depth.get(sample.name, {}).get('trans_share_nuclear'))
         if value is not None and math.isfinite(value):
             shares[sample.name] = value
     return shares
@@ -359,7 +361,7 @@ def _main_reading(values):
     spec = ((values.record.get('readings') or {}).get('main') or {}) if isinstance(values, MeasureResult) else {}
     summary = (values.record.get('summary') or {}).get('table') if isinstance(values, MeasureResult) else None
     if spec.get('column') and (not spec.get('where') and spec.get('table') in (None, summary)
-                               or rs.id_columns(values.record, spec.get('table') or summary)):
+                               or id_columns(values.record, spec.get('table') or summary)):
         return spec['column']
     return None
 
@@ -374,10 +376,10 @@ def _main_at_equal_depth(values):
     call has that column (the compared maps differ in depth): the column the measure's Result gives as its main
     reading, so compare's default reads the same; else None."""
     main = _main_reading(values)
-    if main is None or rs.DEPTH_NOTE not in (values.record.get('methods') or []):
+    if main is None or readings.DEPTH_NOTE not in (values.record.get('methods') or []):
         return None
     twin = main + EQUAL
-    return twin if any(rs.is_number(r.get(twin)) for r in values.values()) else None
+    return twin if any(rv.is_number(r.get(twin)) for r in values.values()) else None
 
 
 def evaluate(run_job, values, ds, value=None, reference=None, conditions=None, strata='auto', effect_kind='difference',
@@ -570,12 +572,12 @@ def _compare_keyed(run_job, values, ds, column, groups, where, reference, condit
             sub.not_compared[name] = why
         for a in across:
             spec = across_source.record
-            item = rs._across(spec, spec['readings'], a, across_source.values(),
+            item = readings.across_reading(spec, spec['readings'], a, across_source.values(),
                               list(across_source.jobs.values()), across_source.params, across_source.per == 'group',
                               bool(spec['readings'].get('change')))
             if a.get('_depth_draw'):
                 item['name'] += f' ({a["_depth_draw"]})'
-            if across_source.per != 'sample' or item['ref'] is None or len(item['values']) > rs.ACROSS_COMPARED:
+            if across_source.per != 'sample' or item['ref'] is None or len(item['values']) > readings.ACROSS_COMPARED:
                 out.not_compared[item['name']] = f'its values are in {item["file"]}'
                 continue
             series = sub.across[item['name']] = {**item, 'subs': {}}
@@ -648,17 +650,17 @@ def _finish(out, column, label, ds, compared, job):
 def _compare_findings(out, values, column, args, strata, field_name, defaulted, compared, where=None):
     """Collect the problems and choices of a comparison, including those inherited from its input."""
     design, choices = out.design, []
-    problems = study_design.unit_problems(design, compared, any(rs.num(r.get('p')) is not None for r in out.rows))
+    problems = study_design.unit_problems(design, compared, any(num(r.get('p')) is not None for r in out.rows))
     problems += study_design.one_unit_problems(design['units'])
     within_yardstick = [c for c, y in out.yardstick.items() if not y['larger']]
     if within_yardstick:
         field = next(iter(out.yardstick.values()))['field']
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'validity', f'difference between {field}',
             f'In {", ".join(within_yardstick)}, the change is larger than the difference between {field} at '
             f'{design["reference"]} in no {field}: '
-            + '; '.join(f'{c}: {", ".join(f"{s} {rs.g(v)}" for s, v in out.yardstick[c]["effects"].items())} '
-                        f'against {rs.g(out.yardstick[c]["spread"])}' for c in within_yardstick) + '.',
+            + '; '.join(f'{c}: {", ".join(f"{s} {rv.g(v)}" for s, v in out.yardstick[c]["effects"].items())} '
+                        f'against {rv.g(out.yardstick[c]["spread"])}' for c in within_yardstick) + '.',
             f'on these maps the change is no larger than the {field} difference: a change of this size is seen '
             f'between {field} at the reference alone',
             f'say that the change is within the {field} difference (comparison.tsv strata_larger); more maps per '
@@ -670,7 +672,7 @@ def _compare_findings(out, values, column, args, strata, field_name, defaulted, 
         mates = '; '.join(f'{b["compared"]} with {", ".join(b["same_batch"])}' for b in separated.values()
                           if b.get('same_batch'))
         mates = f' ({mates})' if mates else ''
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'design', f'{field} and condition',
             f'The {field} separates the conditions in ' + '; '.join(
                 f'{c} ({b["compared"]} in {field} {", ".join(b["condition"])}, {design["reference"]} in '
@@ -683,7 +685,7 @@ def _compare_findings(out, values, column, args, strata, field_name, defaulted, 
     if not (isinstance(values, MeasureResult) and values.name == 'library_batches'):
         problems += study_design.library_problems(design, compared)
     if design.get('not_in_registry'):
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'left out', 'values', f'{len(design["not_in_registry"])} rows name samples the registry does not have: '
             + ', '.join(design['not_in_registry'][:6]) + '.', 'they are not compared',
             'name the rows by registry sample names (hic samples <dataset>)', n=len(design['not_in_registry']),
@@ -693,7 +695,7 @@ def _compare_findings(out, values, column, args, strata, field_name, defaulted, 
         if out.by_key:
             # The comparison recomputes these from the samples and conditions that are actually compared.
             inherited = [p for p in inherited if p['kind'] != 'design' or p['object'] not in COMPARE_UNIT_PROBLEMS]
-        problems += rs.carried(inherited, f'input values ({values.name})', values.result_path, values.entry)
+        problems += gates.carried(inherited, f'input values ({values.name})', values.result_path, values.entry)
     if defaulted:
         full = column[:-len(EQUAL)] if column.endswith(EQUAL) else None
         choices.append({'param': 'value', 'value': column, 'how': 'default', 'default': None,
@@ -716,7 +718,7 @@ def _compare_findings(out, values, column, args, strata, field_name, defaulted, 
                             'text': f'{k} = {args[k]!r} (your choice)'})
     if where:
         choices.append({'param': 'where', 'value': where, 'how': 'changed', 'text': f'where = {where!r}'})
-    out.problems = rs.merge(runlog.once_a_run(problems, out.result_path))
+    out.problems = gates.merge(runlog.once_a_run(problems, out.result_path))
     out.choices = choices
 
 
@@ -744,7 +746,7 @@ def _compare_beside_plan(out, values, column, keyed=False, multiple=False):
         listed = [r for r in listed if not r['column'].endswith(EQUAL)]
     if current is None:
         return
-    parent = {id(r): rs.reading_base(spec, r) for r in listed if r is not spec['main']}
+    parent = {id(r): reading_base(spec, r) for r in listed if r is not spec['main']}
 
     def up(r):
         """r, its base, the base's base ... (a reading named by `of` in a loop ends the chain)."""
@@ -763,19 +765,19 @@ def _compare_beside_plan(out, values, column, keyed=False, multiple=False):
     group = [r for r in listed if r is not current and up(r)[-1] is up(current)[-1]]
     branch = (values.equal_depth or [None])[0]
     draws = len(values.equal_depth)
-    across = [a for a in spec.get('across') or [] if rs.across_of(spec, a) is current]
+    across = [a for a in spec.get('across') or [] if readings.across_of(spec, a) is current]
     if at_equal and draws > 1:
         across = [{**a, '_depth_draw': f'draw 1 of {draws}'} for a in across]
     across_source = branch if at_equal and branch is not None else values
-    has = lambda col: bool(rows) and any(rs.is_number(x.get(col)) for x in rows)
+    has = lambda col: bool(rows) and any(rv.is_number(x.get(col)) for x in rows)
     for r in spec.get('beside') or []:
         if r is not current and r not in group:
-            name = rs.reading_name(r)
+            name = reading_name(r)
             runnable = plain(r) and has(r['column'])
-            said = rs.first_clause(r.get('answers'))
-            out.not_compared[name] = ((f'beside {rs.reading_name(spec["main"])}: {said}' if said else
+            said = gates.first_clause(r.get('answers'))
+            out.not_compared[name] = ((f'beside {reading_name(spec["main"])}: {said}' if said else
                                        'measures something else (no differs_by, no answers)')
-                                      + f'; its values are in {rs._file_of(record, r.get("table"))}'
+                                      + f'; its values are in {file_of(record, r.get("table"))}'
                                       + (f": compare(<this measure's result>, ds, value='{r['column']}')" if runnable
                                          else ''))
     reruns = []          # (name, reading, differs_by, values or None, value column, why not compared)
@@ -784,7 +786,7 @@ def _compare_beside_plan(out, values, column, keyed=False, multiple=False):
         if multiple:
             scope = current.get('where') or {}
             display = {**r, 'where': {c: v for c, v in (r.get('where') or {}).items() if scope.get(c) != v}}
-        name = rs.reading_name(display)
+        name = reading_name(display)
         if at_equal:
             name += ' at equal depth'
             projected = r['column'] + EQUAL
@@ -802,10 +804,10 @@ def _compare_beside_plan(out, values, column, keyed=False, multiple=False):
     # the compared reading at the other depth, unless a declared reading of the same question already reads it
     if at_equal:
         reruns.append((f'{base} at full depth', {**current, 'answers': 'the same reading on the full-depth maps'},
-                       rs.EQUAL_DEPTH_CHOICE, values, base, ''))
+                       readings.EQUAL_DEPTH_CHOICE, values, base, ''))
     elif has(column + EQUAL) and not any(r['column'] == column + EQUAL for r in group):
         reruns.append((f'{column} at equal depth', {**current, 'answers': 'the same reading on maps drawn to equal depth'},
-                       rs.EQUAL_DEPTH_CHOICE, values, column + EQUAL, ''))
+                       readings.EQUAL_DEPTH_CHOICE, values, column + EQUAL, ''))
     return reruns, across_source, current, across
 
 
@@ -831,14 +833,14 @@ def _compare_beside(run_job, out, values, ds, column, args, label, key=None, whe
             side_label = f'{label or column}-beside{i}'
         elif plain(r) or col != r['column']:
             src_rows = rows if source is values else source.values()
-            if not src_rows or not any(rs.is_number(x.get(col)) for x in src_rows):
+            if not src_rows or not any(rv.is_number(x.get(col)) for x in src_rows):
                 out.not_compared[name] = 'no value in this call'
                 continue
             side_label = f'{label or column}-beside' + ('' if source is values else f'{i}')
         else:
             source, why = _reading_by_sample(source, r)
             if source is None:
-                out.not_compared[name] = why + f'; its values are in {rs._file_of(values.record, r.get("table"))}'
+                out.not_compared[name] = why + f'; its values are in {file_of(values.record, r.get("table"))}'
                 continue
             side_label = f'{label or column}-beside{i}'
         side_args = _reading_design(source, ds, args) if key is not None or where else args
@@ -869,8 +871,8 @@ def _compare_across(run_job, out, values, ds, current, args, label, a, key=None,
     one compare per value, kept in out.across for the Result rows (each contrast's effect at each value, the value the
     main reading uses marked, and where an effect has the other sign than there, that fact)."""
     record = values.record
-    # the values of its choice and the one the main reading uses, as the measure's page reads them (rs._across)
-    item = rs._across(record, record['readings'], a, values.values(), list(values.jobs.values()), values.params,
+    # the values of its choice and the one the main reading uses, as the measure's page reads them (readings.across_reading)
+    item = readings.across_reading(record, record['readings'], a, values.values(), list(values.jobs.values()), values.params,
                       values.per == 'group', bool(record['readings'].get('change')))
     name, file, choice, by, ref, groups = (item[k] for k in ('name', 'file', 'choice', 'by', 'ref', 'values'))
     if a.get('_depth_draw'):
@@ -881,8 +883,8 @@ def _compare_across(run_job, out, values, ds, current, args, label, a, key=None,
     if not groups:
         out.not_compared[name] = 'no value in this call'
         return
-    if len(groups) > rs.ACROSS_COMPARED:
-        out.not_compared[name] = (f'{len(groups)} values, more than {rs.ACROSS_COMPARED} to compare one by one; each '
+    if len(groups) > readings.ACROSS_COMPARED:
+        out.not_compared[name] = (f'{len(groups)} values, more than {readings.ACROSS_COMPARED} to compare one by one; each '
                                   f'value is in {file}')
         return
     if ref is None:
@@ -917,9 +919,9 @@ def _reading_by_sample(values, reading):
     if values.per != 'sample':
         return None, f'one value per {values.per}, not per sample'
     by = {}
-    for key, v, _ in rs.reading_rows(values.record, reading, values.values(), list(values.jobs.values())):
+    for key, v, _ in reading_rows(values.record, reading, values.values(), list(values.jobs.values())):
         sample = dict(key).get('job')
         if sample in by:
             return None, 'several rows per sample'
-        by[sample] = float(v) if rs.is_number(v) else float('nan')
+        by[sample] = float(v) if rv.is_number(v) else float('nan')
     return (by, '') if by else (None, 'no value in this call')

@@ -156,7 +156,7 @@ READING_KEYS = {'column', 'table', 'where', 'answers', 'differs_by', 'of', 'abse
 # `direction: true` on a signed across reading: the row of the reading it reads along says whether each row's direction
 # state holds at every value of the choice (a flank comparison at several flank widths)
 ACROSS_KEYS = {'table', 'column', 'by', 'param', 'at', 'answers', 'of', 'where', 'differs_by', 'why_empty', 'neutral',
-               'basis', 'direction', 'value_notes'}
+               'basis', 'direction'}
 AUTO_KEYS = {'rule', 'source', 'needs', 'fallback', 'fallback_means', 'means', 'scope'}
 PROBLEM_KEYS = {'kind', 'when', 'object', 'count', 'facts', 'means', 'action', 'table', 'when_source', 'registered_input'}
 

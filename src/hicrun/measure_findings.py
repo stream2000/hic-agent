@@ -2,9 +2,11 @@
 import csv
 from pathlib import Path
 
-from hicrun import catalog, config, design as study_design, ledger, maps, result as rs, runlog
+from hicrun import catalog, choices, config, design as study_design, ledger, maps, problems as gates
+from hicrun import result_values as rv, runlog
 from hicrun.call_result import MeasureResult
 from hicrun.maps import EQUAL
+from hicrun.readings import readings
 
 
 def _method_flags(result):
@@ -29,7 +31,7 @@ def collect(result, rows, problems, run_choices, why, inputs_given, unit_samples
     if result.errors:
         firsts = list(dict.fromkeys(e.splitlines()[0] for e in result.errors))
         bad = [j.label for j in jobs if j.error]
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'failed jobs', f'jobs of {name}', '; '.join(firsts) + '.',     # every failed job with its reason
             'these have no values in this call', "each job's log.txt (jobs.tsv) says why; the same call reuses "
             'the jobs that ended', n=len(bad), of=len(jobs), unit='jobs', items=bad, measure=name))
@@ -40,7 +42,7 @@ def collect(result, rows, problems, run_choices, why, inputs_given, unit_samples
     equal = equal if equal and equal[1] else None
     if finer or equal:
         pools = record.get('pools')
-        pooled = (pools, [r.get(pools) for r in rows]) if pools and any(rs.is_number(r.get(pools)) for r in rows) else None
+        pooled = (pools, [r.get(pools) for r in rows]) if pools and any(rv.is_number(r.get(pools)) for r in rows) else None
         problems.append(maps.resolution_problem(result.depth, finer, resolution,
                                             result.dataset.name if result.dataset else '<dataset>', equal=equal,
                                             pooled=pooled))
@@ -70,7 +72,7 @@ def collect(result, rows, problems, run_choices, why, inputs_given, unit_samples
                             'text': f'depth_draws = 0 (default): not redone at equal depth although the maps differ in '
                                     f'depth ({ratio_text}), because {spec["why_off"]}; depth_draws=1 redoes it',
                             'fact': f'maps differ in depth: {ratio_text}',
-                            'decision': rs.first_sentence(f'not redone at equal depth because {spec["why_off"]}')})
+                            'decision': choices.first_sentence(f'not redone at equal depth because {spec["why_off"]}')})
     elif ratio and spec.get('check') and not draws:
         # a step of a query leaves this to the query, which reads the ratio between its conditions and knows whether
         # it already reads at equal depth (its own depth parameter carries the check); otherwise:
@@ -81,12 +83,12 @@ def collect(result, rows, problems, run_choices, why, inputs_given, unit_samples
         wanted = (check.get('facts') or {}).items()     # one job has to hold every fact the check names
         named = any(all(str((getattr(j, 'facts', None) or {}).get(k)) == str(v) for k, v in wanted) for j in jobs)
         step = (runlog._FRAME.get() or {}).get('step')
-        choice = rs.depth_check_choice(check, ratio['value'], 'depth_draws', 0, 0, 1, of=name) \
+        choice = choices.depth_check_choice(check, ratio['value'], 'depth_draws', 0, 0, 1, of=name) \
             if named and not step else None
         if choice:
             run_choices.append(choice)
     elif ratio and spec:
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'depth', name, f'The compared maps differ in depth ({ratio_text}) and the measure was not redone at equal '
             f'depth (depth_draws=0{"; " + spec["why_off"] if spec.get("why_off") else ""}).',
             'this measure follows depth, so part of a difference between the maps can come from depth',
@@ -94,9 +96,9 @@ def collect(result, rows, problems, run_choices, why, inputs_given, unit_samples
             n=None, measure=name))
     flags = _method_flags(result)
     for note, found in flags.items():
-        texts = rs.same_text_merged([t for _, t in found])
+        texts = choices.same_text_merged([t for _, t in found])
         hit = list(dict.fromkeys(label for label, _ in found))
-        problems.append(rs.problem(
+        problems.append(gates.problem(
             'validity', note, '; '.join(texts[:2]) + (f'; +{len(texts) - 2} other findings on the card' if len(texts) > 2
                                                       else '') + '.',
             _flag_means(note), _flag_action(note, rows),
@@ -104,11 +106,11 @@ def collect(result, rows, problems, run_choices, why, inputs_given, unit_samples
     problems += study_design.measure_problems(record, name, unit_samples, units)
     per_condition = study_design.units_per_condition(unit_samples or [], units)   # also for a declared problem's `when`
     problems += study_design.one_unit_problems(per_condition)
-    problems += rs.declared_problems(record, rows, params, ({c: len(u) for c, u in per_condition.items()},
+    problems += gates.declared_problems(record, rows, params, ({c: len(u) for c, u in per_condition.items()},
                                                             {x.name: x.condition for x in unit_samples or []}))
-    rule_choices = rs.rule_choices(record, params, result.call.get('given', {}), jobs)
+    rule_choices = choices.rule_choices(record, params, result.call.get('given', {}), jobs)
     branch = result.equal_depth[0] if result.equal_depth and not drawn else None
-    result.readings = rs.readings(record, rows, jobs, equal=(branch.values(), list(branch.jobs.values()))
+    result.readings = readings(record, rows, jobs, equal=(branch.values(), list(branch.jobs.values()))
                                   if branch is not None else None, params=params, draws=len(result.equal_depth))
     for item in result.readings:
         if item.get('depth') == 'equal':          # where the equal-depth reading is written
@@ -118,7 +120,7 @@ def collect(result, rows, problems, run_choices, why, inputs_given, unit_samples
             else:
                 item['file'] = f'{item["file"]} of the equal-depth result {branch.result_path}'
     for branch in result.equal_depth:
-        problems += rs.carried([p for p in branch.problems if p['kind'] != 'resolution'], 'the equal-depth branch')
+        problems += gates.carried([p for p in branch.problems if p['kind'] != 'resolution'], 'the equal-depth branch')
     for key, value in inputs_given.items():
         if ((result.record.get('made_by') or {}).get(key) or {}).get('each'):
             continue        # the same measure on the same maps, layer by layer: this call reports its own problems
@@ -128,10 +130,10 @@ def collect(result, rows, problems, run_choices, why, inputs_given, unit_samples
         for up in ups:
             # an input this call made itself (made_by): the agent has not seen its page, so its problems are said
             # here in full; a given input's point to the page it was read from
-            problems += (rs.carried(up.problems, f'input {key} ({up.name}, made by this call)') if made else
-                         rs.carried(up.problems, f'input {key} ({up.name})', up.result_path, up.entry))
-    result.problems = rs.merge(runlog.once_a_run(problems, result.result_path))
-    result.choices = (rs.param_choices(record, params, result.changed, result.call.get('given', {}),
+            problems += (gates.carried(up.problems, f'input {key} ({up.name}, made by this call)') if made else
+                         gates.carried(up.problems, f'input {key} ({up.name})', up.result_path, up.entry))
+    result.problems = gates.merge(runlog.once_a_run(problems, result.result_path))
+    result.choices = (choices.param_choices(record, params, result.changed, result.call.get('given', {}),
                                        params.get('_resolved'),
                                        shown={c['param'] for c in rule_choices} | set(params.get('_not_read', [])), why=why,
                                        jobs=jobs)
@@ -221,7 +223,7 @@ def _flag_action(note, rows):
     """What to do about a method note's flag: give the columns of this call that hold the number (the note's
     `flag_report.columns`) with the rows, when values.tsv has them, and the note's page; no order of reporting."""
     spec = (catalog.methods().get(note) or {}).get('flag_report') or {}
-    cols = [c for c in spec.get('columns') or [] if any(rs.is_number(r.get(c)) for r in rows)]
+    cols = [c for c in spec.get('columns') or [] if any(rv.is_number(r.get(c)) for r in rows)]
     if not cols:
         return f'hic describe {note} says how to read it'
     return f'give {", ".join(cols)} of these rows together (values.tsv); hic describe {note}'

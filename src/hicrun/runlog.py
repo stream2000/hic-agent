@@ -27,7 +27,7 @@ result file (planned()).
 
 The run's problems: <work>/PROBLEMS.md, every problem the calls of the run raised, once, in three sections (to handle;
 facts of the maps; the library's decisions the calls used), each naming the calls that
-raised it and the result file that holds it in full (result.problems_page), then the open forks of the run's calls
+raised it and the result file that holds it in full (problem_page.problems_page), then the open forks of the run's calls
 (page.forks_section): each fork once per call name, with every call's readings and their conclusions. It is rendered again from
 <work>/.problems.json, the structure of each call's problems and decisions, when each of the agent's own calls ends,
 under the run log's lock, so calls ended side by side are all in it. `hic problems` prints it."""
@@ -41,7 +41,8 @@ import sys
 import time
 from pathlib import Path
 
-from hicrun import config, ledger, result
+from hicrun import config, ledger, problem_page, problems as gates
+from hicrun.choices import is_decision
 
 _ACTIVE = contextvars.ContextVar('hicrun_runlog_active', default=False)
 _FRAME = contextvars.ContextVar('hicrun_runlog_frame', default=None)   # the call this code runs in (starting())
@@ -320,7 +321,7 @@ def write(kind, name, status, where, work=None, label=None, problems=None, choic
     again."""
     from hicrun import page
     raised = list(problems or [])
-    named = [x for x in (result.runlog_problems(problems) if problems else '', page.runlog_forks(forks or [])) if x]
+    named = [x for x in (problem_page.runlog_problems(problems) if problems else '', page.runlog_forks(forks or [])) if x]
     if named:
         status = f'{status} ({"; ".join(named)})'
     p = path(work)
@@ -345,7 +346,7 @@ def write(kind, name, status, where, work=None, label=None, problems=None, choic
                                   if record else {}),
                                'result': str(where), 'problems': [_stored(x) for x in raised],
                                'forks': page.stored_forks(forks or [], readings or []),
-                               'decisions': [_decision(c, name) for c in choices or [] if result.is_decision(c)]})
+                               'decisions': [_decision(c, name) for c in choices or [] if is_decision(c)]})
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
     return number
@@ -361,9 +362,9 @@ def problems_path(work=None):
 
 def _stored(p):
     """A problem as .problems.json keeps it: its fields, and whether the call only pointed to it (carried from an input
-    whose result holds it in full, result.pointer)."""
+    whose result holds it in full, gates.pointer)."""
     keep = ('kind', 'object', 'measure', 'n', 'of', 'unit', 'items', 'text', 'means', 'action', 'from', 'via')
-    return {**{k: p.get(k) for k in keep if k in p}, 'carried': result.pointer(p)}
+    return {**{k: p.get(k) for k in keep if k in p}, 'carried': gates.pointer(p)}
 
 
 def _decision(c, name):
@@ -390,7 +391,7 @@ def _record(work, call):
     lock)."""
     calls = calls_of(work) + [call]
     _replace(work / PROBLEMS_STORE, json.dumps({'calls': calls}, default=str, indent=1) + '\n')
-    _replace(work / PROBLEMS_PAGE, result.problems_page(calls))
+    _replace(work / PROBLEMS_PAGE, problem_page.problems_page(calls))
 
 
 def problems_text(work=None, session=None):
@@ -401,7 +402,7 @@ def problems_text(work=None, session=None):
         mine = [c for c in calls_of(work) if c.get('session_id') == session]
         if not mine:
             return f'No call of session {session} has ended yet.\n'
-        return result.problems_page(mine).replace('# Problems of this run', f'# Problems of session {session}', 1)
+        return problem_page.problems_page(mine).replace('# Problems of this run', f'# Problems of session {session}', 1)
     return p.read_text() if p.exists() else f'No call has ended in {p.parent} yet: {p.name} is written when one does.\n'
 
 
@@ -472,7 +473,7 @@ ONCE_A_RUN = {('design', 'units')}
 
 def once_a_run(problems, here):
     """`problems` with each ONCE_A_RUN problem that an earlier call of this run (not one whose result is `here`, the
-    file this call writes) wrote in full, word for word, carried from that call (result.carried: one line pointing to its
+    file this call writes) wrote in full, word for word, carried from that call (gates.carried: one line pointing to its
     result file, as a problem of an input)."""
     if not any((p['kind'], p['object']) in ONCE_A_RUN for p in problems):
         return problems
@@ -486,5 +487,5 @@ def once_a_run(problems, here):
     out = []
     for p in problems:
         c = earlier.get(said(p)) if (p['kind'], p['object']) in ONCE_A_RUN and not p.get('from') else None
-        out += result.carried([p], 'an earlier call', c['result'], c['call']) if c else [p]
+        out += gates.carried([p], 'an earlier call', c['result'], c['call']) if c else [p]
     return out

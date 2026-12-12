@@ -3,7 +3,7 @@ import hashlib
 import importlib.util
 import json
 
-from hicrun import catalog, config, ledger, page, result as rs, runlog
+from hicrun import catalog, choices, config, ledger, page, problems, runlog
 from hicrun.artifacts import atomic_text
 from hicrun.call_result import CompareResult, MeasureResult, QueryResult
 from hicrun.data import dataset as load_dataset
@@ -70,7 +70,7 @@ def _query_findings(out, spec, given, resolved, changed=None):
     from hicrun.settings import lab_text
     steps = [(k, v) for k, v in (out.results or {}).items() if isinstance(v, (MeasureResult, CompareResult))]
     out.choices = [{'param': k, 'value': v, 'how': 'changed', 'default': spec[k].get('default'),
-                    'text': f'{k} = {v!r} ({rs.given_text(spec[k].get("default"))})', **rs.decision_of(spec[k])}
+                    'text': f'{k} = {v!r} ({choices.given_text(spec[k].get("default"))})', **choices.decision_of(spec[k])}
                    for k, v in given.items() if v != spec[k].get('default')]
     out.choices += [{'param': k, 'value': c['value'], 'how': 'lab', 'default': c['default'], 'text': lab_text(k, c),
                      'decision': f'a laboratory default (hic settings history {out.name}.{k})'}
@@ -79,7 +79,7 @@ def _query_findings(out, spec, given, resolved, changed=None):
     # a parameter marked decision: at its default is a key decision of this call too, as on a measure
     out.choices += [{'param': k, 'value': resolved.get(k), 'how': 'default', 'default': e.get('default'),
                      'text': f'{k} = {resolved.get(k)!r} (default; a decision: hic describe {out.name} --detail)',
-                     **rs.decision_of(e)}
+                     **choices.decision_of(e)}
                     for k, e in spec.items() if isinstance(e, dict) and e.get('decision')
                     and (k not in given or given[k] == e.get('default'))]
     # a depth parameter whose definition checks from a depth ratio (`check: {ratio, rerun, source}`), left at a value that
@@ -88,7 +88,7 @@ def _query_findings(out, spec, given, resolved, changed=None):
         check = e.get('check') if isinstance(e, dict) else None
         if not check or resolved.get(k) == check.get('rerun'):
             continue
-        choice = rs.depth_check_choice(check, (out.depth or {}).get('ratio'), k, resolved.get(k), e.get('default'),
+        choice = choices.depth_check_choice(check, (out.depth or {}).get('ratio'), k, resolved.get(k), e.get('default'),
                                        check.get('rerun'), (out.depth or {}).get('what', ''), of=out.name)
         if choice:
             out.choices = [c for c in out.choices if c['param'] != k] + [choice]
@@ -120,7 +120,7 @@ def _page_findings(out, steps):
                   for p in step.problems if not _replaced(p, out.replaces)]
         rows.append({'step': key, 'measure': name, 'status': step.status, 'problems': len(step.problems),
                      'result': str(step.result_path)})
-    out.gates = rs.merge(gates)
+    out.gates = problems.merge(gates)
     out.readings, out.forks = page.finalize(out.readings or [], out.forks or [])
     atomic_text(out.folder / 'steps.tsv', page.steps_tsv(rows))
     failed = any(p['kind'] == 'failed jobs' for p in out.gates)

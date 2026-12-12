@@ -1,8 +1,8 @@
 """The decision page of a call: what the call found as three kinds of keyed records, and the files rendered from them.
 
-  Gate     a problem of a hard kind (rs.KINDS: failed jobs, left out, balance, resolution, depth, validity, design): a
+  Gate     a problem of a hard kind (problems.KINDS: failed jobs, left out, balance, resolution, depth, validity, design): a
            reading cannot be read as it is, or the agent is to act (run again, leave objects out). Built by gate()
-           (result.problem with the kind checked and the facts as data). The call's Problems section holds gates only.
+           (problems.problem with the kind checked and the facts as data). The call's Problems section holds gates only.
   Reading  one row of a Result table: a label of eight words or so, its value (with the numbers it rests on) and its
            basis or range (the third column: a test, an interval and what it is over, or a pointer). `conclusion` is
            what the row says (a direction, presence, an order), given by the asset from the recipe's columns, empty
@@ -29,9 +29,7 @@ Three renderings of the same records (no other text, so the three never disagree
 
 The run log line and PROBLEMS.md read the same records (hicrun.runlog): the gates and open forks are counted on the
 run log line and gathered over the run's calls in PROBLEMS.md."""
-import re
-
-from . import config, result as rs
+from hicrun import config, problems
 
 FORK_ACTION = 'Forks: give the reading the question asks for and say why, or each reading with its numbers.'
 DEFAULT_COLUMNS = ('value', 'basis or range')
@@ -44,13 +42,13 @@ def _clean(text):
 
 def gate(kind, object, text, means='', action='', n=None, of=None, unit='', items=(), measure='', facts=None,
          table=''):
-    """A problem of a hard kind (rs.KINDS): `text` says what this call found, with its numbers; `means` what it means for
+    """A problem of a hard kind (problems.KINDS): `text` says what this call found, with its numbers; `means` what it means for
     the readings (the page gives its first clause, the report all of it); `action` what can be done (a registered
     parameter value or call); `facts` {name: value} the numbers as data (for scripts: QueryResult.gates); `table` the
     file that lists every object."""
-    if kind not in rs.KINDS:
-        raise ValueError(f'gate: {kind!r} is no hard kind ({", ".join(rs.KINDS)}); readings read two ways are a fork')
-    out = rs.problem(kind, object, text, means, action, n=n, of=of, unit=unit, items=items, measure=measure)
+    if kind not in problems.KINDS:
+        raise ValueError(f'gate: {kind!r} is no hard kind ({", ".join(problems.KINDS)}); readings read two ways are a fork')
+    out = problems.problem(kind, object, text, means, action, n=n, of=of, unit=unit, items=items, measure=measure)
     out['facts'] = dict(facts or {})
     out['table'] = str(table or '')
     return out
@@ -189,11 +187,11 @@ def gate_lines(gates, forks, full=False):
     also the steps it came from and its facts."""
     lines = []
     for i, p in enumerate(gates, 1):
-        count = rs._count_text(p)
+        count = problems.count_text(p)
         items = p.get('items') or []
-        shown_ = (': ' + ', '.join(map(str, items[:rs.SHOWN_ITEMS])) + (f', +{len(items) - rs.SHOWN_ITEMS} more'
-                                                                        if len(items) > rs.SHOWN_ITEMS else '')) if items else ''
-        if rs.pointer(p) and not full:
+        shown_ = (': ' + ', '.join(map(str, items[:problems.SHOWN_ITEMS])) + (f', +{len(items) - problems.SHOWN_ITEMS} more'
+                                                                        if len(items) > problems.SHOWN_ITEMS else '')) if items else ''
+        if problems.pointer(p) and not full:
             where = '; '.join(f'run log line {v["entry"]}, {v["result"]}' if v.get('entry') else v['result']
                               for v in p['via'][:2])
             lines.append(f'{i}. {p["kind"].capitalize()} ({p["object"]}{count}{shown_}): the same problem as in its '

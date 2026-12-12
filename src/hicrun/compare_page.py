@@ -1,8 +1,9 @@
 """Comparison records, their decision page and card."""
 import json
 
-from hicrun import page, result as rs
+from hicrun import compare_rows, page, result_values as rv
 from hicrun.artifacts import atomic_text
+from hicrun.definitions import num
 
 
 def format_key(key):
@@ -20,7 +21,7 @@ def _keyed_records(out, column):
         return rec
 
     def side_rows(result):
-        return {r['contrast']: r for r in rs.result_rows(result.rows)}
+        return {r['contrast']: r for r in compare_rows.result_rows(result.rows)}
 
     columns = list(out.differs_by)
     for key, sub in out.by_key.items():
@@ -32,9 +33,9 @@ def _keyed_records(out, column):
             row = main.get(contrast)
             row_label = f'{key_text} · {contrast}'
             if row:
-                test = rs.test_row_text(row).split(': ', 1)[-1]
+                test = compare_rows.test_row_text(row).split(': ', 1)[-1]
                 others = [r for r in sub.rows if r['contrast'] == contrast and r.get('differs_by') and r is not row]
-                basis = rs.reference_range_text(row, out.design['reference'], others)
+                basis = compare_rows.reference_range_text(row, out.design['reference'], others)
                 for other in others:
                     detail = f'{other["scope"]}: {_effect_text(other)} ({other["differs_by"]})'
                     basis = '; '.join(filter(None, (basis, detail)))
@@ -52,7 +53,7 @@ def _keyed_records(out, column):
                     continue
                 scoped = _compare_units(match) != _compare_units(row)
                 effect = _effect_text(match, scoped, show_p=scoped)
-                signs = rs.sign(match.get('effect')), rs.sign(row.get('effect')) if row else None
+                signs = rv.sign(match.get('effect')), rv.sign(row.get('effect')) if row else None
                 if None not in signs and signs[0] != signs[1]:
                     effect += f'; opposite sign to {column}'
                 mine, theirs = (_fork_reads(row, sub, match, sub.beside[name]) if row and name in sub.choose_by
@@ -70,20 +71,20 @@ def _keyed_records(out, column):
             at_ref = side_rows(subs[ref]) if ref in subs else {}
             for v, side in subs.items():
                 for contrast, reading in side_rows(side).items():
-                    effect = rs.num(reading.get('effect'))
+                    effect = num(reading.get('effect'))
                     if effect is None:
                         continue
                     row = main.get(contrast)
                     same_units = _compare_units(reading) == _compare_units(row)
                     if (row and v == ref and series['column'] == column and same_units and
-                            rs.same_value(effect, row.get('effect'))):
+                            rv.same_value(effect, row.get('effect'))):
                         continue
-                    signs = rs.sign(reading.get('effect')), rs.sign(at_ref.get(contrast, {}).get('effect'))
+                    signs = rv.sign(reading.get('effect')), rv.sign(at_ref.get(contrast, {}).get('effect'))
                     fact = f'opposite sign to {choice}={ref}' if v != ref and None not in signs and signs[0] != signs[1] else ''
                     add(f'{key_text} · {contrast} at {choice}={v}' + (' (main)' if v == ref else ''),
                         _effect_text(reading, not same_units), fact, group=f'{name} ({series["file"]})',
                         table=series['file'])
-        trend, steps, largest = rs.order_texts(sub.order)
+        trend, steps, largest = compare_rows.order_texts(sub.order)
         if trend:
             add(f'{key_text}, trend over {sub.order["field"]}', trend, group='order')
             add(f'{key_text}, ordered steps', steps, largest, group='order')
@@ -98,7 +99,7 @@ def _keyed_records(out, column):
 
 def _chromosome_range_text(summary):
     return ('Range of the main effect when leaving out one chromosome: '
-            f'{rs.g(summary["low"])} to {rs.g(summary["high"])} ({summary["n"]} chromosomes; within-map)')
+            f'{rv.g(summary["low"])} to {rv.g(summary["high"])} ({summary["n"]} chromosomes; within-map)')
 
 
 def _compare_depth_records(out):
@@ -119,8 +120,8 @@ def _effect_text(r, scoped=False, show_p=True):
     units: effect ...'), for a row of a contrast the page also reads on other units (a row beside its primary test),
     so its effect and p are not taken for the other one's."""
     lead = f'{r.get("scope")}, n {r.get("n_reference")}/{r.get("n_condition")} units: ' if scoped and r.get('scope') else ''
-    effect = f'{lead}effect {rs.g(r.get("effect"))}'
-    return f'{effect}, {rs.compare_p_text(r)}' if show_p else effect
+    effect = f'{lead}effect {rv.g(r.get("effect"))}'
+    return f'{effect}, {compare_rows.compare_p_text(r)}' if show_p else effect
 
 
 def records(out, column):
@@ -142,16 +143,16 @@ def records(out, column):
         return recs[-1]
     overall = {}
     for row in out.rows:
-        if row.get('design') in {'unpaired', 'strata', 'pairs', 'pairs_blocks'} and rs.num(row.get('p')) is not None:
+        if row.get('design') in {'unpaired', 'strata', 'pairs', 'pairs_blocks'} and num(row.get('p')) is not None:
             overall.setdefault(row.get('contrast'), []).append(row)
-    mains = rs.result_rows(out.rows)
+    mains = compare_rows.result_rows(out.rows)
     main_rec = {}
     for r in mains:
         c = r.get('contrast')
-        text = rs.test_row_text(r)
+        text = compare_rows.test_row_text(r)
         # where the units lie against the reference range differs on the row beside it (other reference units):
         # both positions in one sentence leading the primary row's cell, so its position is not read alone
-        third = [rs.reference_range_text(r, design['reference'], [o for o in out.rows if o.get('contrast') == c
+        third = [compare_rows.reference_range_text(r, design['reference'], [o for o in out.rows if o.get('contrast') == c
                                                                    and o.get('differs_by') and o is not r])]
         if c in out.yardstick:
             third.append(_yardstick_text(out.yardstick[c], design['reference']))
@@ -160,15 +161,15 @@ def records(out, column):
         main_rec[c] = add(str(c), text.split(': ', 1)[-1], '; '.join(x for x in third if x))
         for other in overall.get(c, []):
             if other.get('design') != r.get('design'):
-                add(f'{c}, {other.get("design")}', rs.test_row_text(other).split(': ', 1)[-1], 'additional test')
+                add(f'{c}, {other.get("design")}', compare_rows.test_row_text(other).split(': ', 1)[-1], 'additional test')
         # the same contrast read another way beside it (one shared stratum: all units, the stratum not controlled)
         for other in (x for x in out.rows if x.get('contrast') == c and x.get('differs_by') and x is not r):
-            signs = rs.sign(other.get('effect')), rs.sign(r.get('effect'))
-            add(f'{c}, {other.get("scope")}', rs.test_row_text(other).split(': ', 1)[-1],
+            signs = rv.sign(other.get('effect')), rv.sign(r.get('effect'))
+            add(f'{c}, {other.get("scope")}', compare_rows.test_row_text(other).split(': ', 1)[-1],
                 '; '.join(x for x in [f'differs by {other["differs_by"]}',
                                       '' if None in signs or signs[0] == signs[1] else f'opposite sign to {r.get("scope")}',
-                                      rs.reference_range_text(other, design['reference'])] if x))
-    trend, steps, largest = rs.order_texts(out.order)
+                                      compare_rows.reference_range_text(other, design['reference'])] if x))
+    trend, steps, largest = compare_rows.order_texts(out.order)
     if trend:
         o = out.order
         add(f'trend over {o["field"]} ({" < ".join(o["levels"])})', trend, section='order')
@@ -180,9 +181,9 @@ def records(out, column):
     for col, sub in out.beside.items():
         differs = out.differs_by.get(col)
         first = True
-        for b in rs.result_rows(sub.rows):
+        for b in compare_rows.result_rows(sub.rows):
             m = by_contrast.get(b.get('contrast'))
-            signs = rs.sign(b.get('effect')), rs.sign((m or {}).get('effect'))
+            signs = rv.sign(b.get('effect')), rv.sign((m or {}).get('effect'))
             # an effect missing (or 0) on one side has no sign to set against the other
             sign = '' if None in signs else 'same sign' if signs[0] == signs[1] else f'opposite sign to {column}'
             fork = col in out.choose_by and m is not None
@@ -192,7 +193,7 @@ def records(out, column):
             # repeated description was about 8% of every compare page read)
             rec = add(f'{col}' + (f' (differs by {differs})' if differs and first else '') + f', {b.get("contrast")}',
                       _effect_text(b, b.get('contrast') in two_scopes)
-                      + (f'; by {by["field"]}: ' + ', '.join(f'{s} {rs.g(v)}' for s, v in by['effects'].items())
+                      + (f'; by {by["field"]}: ' + ', '.join(f'{s} {rv.g(v)}' for s, v in by['effects'].items())
                          if by else ''), sign, section='beside', conclusion=theirs)
             first = False
             if mine:
@@ -207,11 +208,11 @@ def records(out, column):
             forks.append(page.fork(f'{column} or {col}, order of the contrasts', keys, choose_by=out.choose_by[col]))
     for name, x in out.across.items():
         # with the main value empty in every row (Q47: between_oe at band=all) the other values print, no sign fact
-        at_ref = {q.get('contrast'): q for q in rs.result_rows(x['subs'][x['ref']].rows)} if x['ref'] in x['subs'] else {}
+        at_ref = {q.get('contrast'): q for q in compare_rows.result_rows(x['subs'][x['ref']].rows)} if x['ref'] in x['subs'] else {}
         for v, sub in x['subs'].items():
-            for q in rs.result_rows(sub.rows):
-                main = rs.sign((at_ref.get(q.get('contrast')) or {}).get('effect'))
-                mine = rs.sign(q.get('effect'))
+            for q in compare_rows.result_rows(sub.rows):
+                main = rv.sign((at_ref.get(q.get('contrast')) or {}).get('effect'))
+                mine = rv.sign(q.get('effect'))
                 fact = '' if v == x['ref'] or None in (main, mine) or main == mine else \
                     f'opposite sign to {x["choice"]}={x["ref"]}'
                 add(f'{q.get("contrast")} at {x["choice"]}={v}' + (' (main)' if v == x['ref'] else ''),
@@ -227,27 +228,27 @@ def records(out, column):
 
 def _fork_reads(m, out, b, sub):
     """(what the compared row reads, what the beside row reads) where two readings of one thing read a contrast
-    differently (rs.fork_differences on its direction state over all units, by the row's interval where it gives one,
+    differently (rv.fork_differences on its direction state over all units, by the row's interval where it gives one,
     and in each stratum of the yardstick), else ('', ''): 'higher (batch S1 higher, S2 lower)'."""
     ya, yb = (o.yardstick.get(r.get('contrast')) or {} for o, r in ((out, m), (sub, b)))
     ea, eb = ya.get('effects') or {}, yb.get('effects') or {}
-    va, vb = rs.with_interval(m, 'effect'), rs.with_interval(b, 'effect')
-    differ, _ = rs.fork_differences({None: va, **ea}, {None: vb, **eb})
+    va, vb = rv.with_interval(m, 'effect'), rv.with_interval(b, 'effect')
+    differ, _ = rv.fork_differences({None: va, **ea}, {None: vb, **eb})
     if not differ:
         return '', ''
-    both = [s for s in ea if s in eb and None not in (rs.direction(ea[s]), rs.direction(eb[s]))]
+    both = [s for s in ea if s in eb and None not in (rv.direction(ea[s]), rv.direction(eb[s]))]
 
     def reads(v, effects, y):
-        return (rs.direction_state(v)[1]
-                + (f' ({y["field"]} ' + ', '.join(f'{s} {rs.direction_state(effects[s])[1]}' for s in both) + ')'
+        return (rv.direction_state(v)[1]
+                + (f' ({y["field"]} ' + ', '.join(f'{s} {rv.direction_state(effects[s])[1]}' for s in both) + ')'
                    if both else ''))
     return reads(va, ea, ya), reads(vb, eb, yb)
 
 
 def _fork_orders(out, sub):
     """The order of the contrasts by effect on the two readings ('B vs A > C vs A') where it differs
-    (rs.fork_differences), else None."""
-    _, order = rs.fork_differences(*({r.get('contrast'): r.get('effect') for r in rs.result_rows(o.rows)}
+    (rv.fork_differences), else None."""
+    _, order = rv.fork_differences(*({r.get('contrast'): r.get('effect') for r in compare_rows.result_rows(o.rows)}
                                      for o in (out, sub)))
     return tuple(' > '.join(o) for o in order) if order else None
 
@@ -270,7 +271,7 @@ def _files(out):
 def write(out, column, label):
     """Set the records and status once, before writing either file."""
     design = out.design
-    design_line = rs.design_line(design)
+    design_line = compare_rows.design_line(design)
     if out.by_key:
         recs, forks, columns = _keyed_records(out, column)
         design_line += (f' BH covers {design["family_size"]} primary two-sided tests across all row keys and '
@@ -293,10 +294,10 @@ def write(out, column, label):
 def _yardstick_text(y, reference):
     """The change set against the difference between strata at the reference: the answer first (larger in k of K),
     then the numbers. The same words as the strata_* columns of comparison.tsv."""
-    return (f'larger than the difference between {y["field"]} at {reference} ({rs.g(y["spread"])}): {_verdict(y)}'
+    return (f'larger than the difference between {y["field"]} at {reference} ({rv.g(y["spread"])}): {_verdict(y)}'
             + f' in {y["larger"]} of {y["of"]} (the change by {y["field"]}: '
-            + ', '.join(f'{s} {rs.g(v)}' for s, v in y['effects'].items())
-            + f'; {reference} by {y["field"]}: ' + ', '.join(f'{s} {rs.g(v)}' for s, v in y['reference'].items()) + ')')
+            + ', '.join(f'{s} {rv.g(v)}' for s, v in y['effects'].items())
+            + f'; {reference} by {y["field"]}: ' + ', '.join(f'{s} {rv.g(v)}' for s, v in y['reference'].items()) + ')')
 
 
 def _verdict(y):
@@ -310,7 +311,7 @@ def _against_yardstick(y, reference):
     it: the paired interval is within one map and does not hold the difference between strata."""
     if not y:
         return ''
-    return (f'; larger than the difference between {y["field"]} at {reference} ({rs.g(y["spread"])}): {_verdict(y)}, in '
+    return (f'; larger than the difference between {y["field"]} at {reference} ({rv.g(y["spread"])}): {_verdict(y)}, in '
             f'{y["larger"]} of {y["of"]} (this interval is within one map and does not hold that difference)')
 
 
@@ -321,21 +322,21 @@ def _paired_text(x, y=None, reference=None):
         iv, lo = x['interval'], x['left_out']
         return (f'paired by chromosome pair ({x["n"]} pairs of {x["chromosomes"]} chromosomes'
                 + (f', the change inside each {x["field"]} first, then averaged' if x['strata'] else '') + '): '
-                f'change {rs.g(x["change"])} '
-                + (f'(95% delete-one-chromosome jackknife {rs.g(iv[0])} to {rs.g(iv[1])}'
+                f'change {rv.g(x["change"])} '
+                + (f'(95% delete-one-chromosome jackknife {rv.g(iv[0])} to {rv.g(iv[1])}'
                    if iv else f'(no interval: fewer than {3} chromosomes')
-                + (f'; with one chromosome left out {rs.g(lo[0])} to {rs.g(lo[1])})' if lo else ')') + against
+                + (f'; with one chromosome left out {rv.g(lo[0])} to {rv.g(lo[1])})' if lo else ')') + against
                 + f'; {x["higher"]} pairs higher, {x["lower"]} lower; within-map: the chromosomes of one map, '
                 'not biological replicates')
     pb, iv = x['pair_by'], x['interval']
     head = (f'paired by {pb} ({x["n"]} {pb} values'
             + (f', the change inside each {x["field"]} first, then averaged' if x['strata'] else '') + '): '
-            f'median change {rs.g(x["median"])}, mean {rs.g(x["mean"])} '
-            + (f'(95% over {pb} draws {rs.g(iv[0])} to {rs.g(iv[1])})' if iv else f'(no interval: fewer than 3 {pb} values)')
+            f'median change {rv.g(x["median"])}, mean {rv.g(x["mean"])} '
+            + (f'(95% over {pb} draws {rv.g(iv[0])} to {rv.g(iv[1])})' if iv else f'(no interval: fewer than 3 {pb} values)')
             + against + f'; {x["higher"]} higher, {x["lower"]} lower')
-    each = '; '.join(f'{s} median {rs.g(d["median"])} ({d["higher"]} higher, {d["lower"]} lower)'
+    each = '; '.join(f'{s} median {rv.g(d["median"])} ({d["higher"]} higher, {d["lower"]} lower)'
                      for s, d in x['strata'].items())
-    within = rs.WITHIN_MAP if pb == 'chrom' else f'within-map: the {pb} values of one map paired, not biological replicates'
+    within = rv.WITHIN_MAP if pb == 'chrom' else f'within-map: the {pb} values of one map paired, not biological replicates'
     return head + (f'; in each {x["field"]}: {each}' if each else '') + f'; {within}'
 
 
@@ -355,11 +356,11 @@ def _write_card(out, column):
 
     def row_text(row):
         key = row.get('row_key')
-        return (f'{format_key(json.loads(key).items())}: ' if key else '') + rs.test_row_text(row)
+        return (f'{format_key(json.loads(key).items())}: ' if key else '') + compare_rows.test_row_text(row)
 
     lines = [f'# Comparison of {column}: {out.status}', '',
              'Primary test (the test over the design):',
-             *[f'- {row_text(r)}' for r in rs.result_rows(table)],
+             *[f'- {row_text(r)}' for r in compare_rows.result_rows(table)],
              *[f'- {c}: {_yardstick_text(y, design["reference"])}' for c, y in out.yardstick.items()],
              *[f'- {c}: {_paired_text(x, out.yardstick.get(c), design["reference"])}' for c, x in out.paired.items()], '',
              f'Reference: {design["reference"]}; compared: {", ".join(design["conditions"])}; strata: '
