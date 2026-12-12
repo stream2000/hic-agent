@@ -89,6 +89,14 @@ class Reading:
                 self.origins[st.st_dev, st.st_ino] = (origin, name)
         self.shown = set()            # the figures of the list the answer shows
 
+    def _clean(self, text):
+        """Sanitize paths/credentials in record-derived text when `public` is True."""
+        text = str(text)
+        if not self.public:
+            return text
+        from hicrun.ui import unpathed
+        return unpathed(self.pages.transform(text))
+
     def number_of(self, path):
         """The number of `path` in the session's list of figures (the same file: a hard link counts), or None."""
         import os
@@ -182,7 +190,8 @@ class Reading:
         elif kind == 'script':
             said = [f'drawn by {link(what)}']
             if more:
-                said.append('it reads ' + ', '.join(escape(r) for r in more[:4]) + (' …' if len(more) > 4 else ''))
+                shown = [self._clean(r) for r in more[:4]]
+                said.append('it reads ' + ', '.join(escape(r) for r in shown) + (' …' if len(more) > 4 else ''))
         else:
             said = ['no script in the record made it']
         return f'<span class="src-note">{" · ".join(said)} · <span class="mono">{escape(name)}</span></span>'
@@ -210,7 +219,7 @@ class Reading:
         result page. Its problems are said once each above (keep_in_mind), naming the calls."""
         state = (f'<span class="fail">failed</span>: {escape(blocks.failure_text(call))}' if call.get('status') == 'failed'
                  else escape(str(call.get('status') or '')))
-        computed = ' · '.join(escape(text) + (' <span class="agent">(set by the agent)</span>' if mine else '')
+        computed = ' · '.join(escape(self._clean(text)) + (' <span class="agent">(set by the agent)</span>' if mine else '')
                               for text, mine in blocks.computed_on(call))
         path = call.get('path')
         where = (f'<a href="{links.call_page(call["number"])}">result</a>' if self.call_pages else
@@ -227,8 +236,9 @@ class Reading:
             return ''
         items = ''.join(
             f'<li><b>{escape(e["title"])}</b> ' + ' '.join(self.marker(n) for n in e['calls'])
-            + (f'<p>{escape(e["text"])}</p>' if e['text'] else '')
-            + (f'<details><summary>What to do</summary><p>{escape(e["action"])}</p></details>' if e['action'] else '')
+            + (f'<p>{escape(self._clean(e["text"]))}</p>' if e['text'] else '')
+            + (f'<details><summary>What to do</summary><p>{escape(self._clean(e["action"]))}</p></details>'
+               if e['action'] else '')
             + '</li>' for e in entries)
         return ('<section class="card review" id="keep"><h2>To keep in mind</h2><p class="meta lead">What the library '
                 'found in the calls\' records, once each, with the calls it holds for. The agent\'s own account is in '
@@ -239,6 +249,8 @@ class Reading:
         rows = blocks.choices(self.calls, self.session)
         if not rows:
             return ''
+        if self.public:
+            rows = [{**r, 'value': self._clean(r['value'])} for r in rows]
         main = [r for r in rows if r['who'] != 'default']
         rest = [r for r in rows if r['who'] == 'default']
         out = ['<section class="card review" id="choices"><h2>Choices</h2><p class="meta lead">Where another value '
@@ -267,6 +279,7 @@ class Reading:
             if top == 'scripts' or (session_folder.kind(path) == 'scripts' and top != 'report'
                                     and not session_folder.is_log(name)):
                 reads, writes = session_folder.script_io(path, folder, self.pages.work, listed, commands)
+                reads = [self._clean(r) for r in reads]
                 said = '; '.join(filter(None, ['reads ' + ', '.join(escape(r) for r in reads) if reads else '',
                                                'writes ' + ', '.join(link(w) for w in writes) if writes else '']))
                 items.append(f'<li>{link(name)}' + (f' <span class="meta">{said}</span>' if said else '') + '</li>')
@@ -288,11 +301,12 @@ class Reading:
             if n == 1 and (h1 := re.match(r'\s*<h1>(.*?)</h1>', html, re.S)):
                 title, html = re.sub(r'<[^>]+>', '', h1[1]).strip(), html[h1.end():]
             asked = (f'<p class="asked"><b>{"Asked" if len(answers) == 1 else f"Question {n}"}:</b> '
-                     f'{escape(question)}</p>') if question else ''
+                     f'{escape(self._clean(question))}</p>') if question else ''
             out.append(f'<section class="card answer" id="q{n}">{asked}<div class="prose">{html}</div></section>')
         if stopped:
             out.append('<section class="card"><p class="meta">' + '; '.join(
-                f'Question {n} was stopped before an answer: “{escape(q)}”' for n, q in stopped) + '.</p></section>')
+                f'Question {n} was stopped before an answer: “{escape(self._clean(q))}”' for n, q in stopped)
+                + '.</p></section>')
         others = [(n, title_, path) for n, (title_, path) in enumerate(self.figures, 1) if n not in self.shown]
         if others:
             grid = ''.join(f'<figure><a href="{self.pages.asset(path)}"><img loading="lazy" src="{self.pages.asset(path)}" '

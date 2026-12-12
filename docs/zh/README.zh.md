@@ -1,10 +1,10 @@
 ---
 title: "HiCAgent"
 status: current
-source: "README.md (git blob 595a6d6d2c57)"
+source: "README.md (git blob f2afd7b112ce)"
 ---
 
-> 中文镜像，以英文原文 `README.md` 为准（git blob 595a6d6d2c57，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `README.md` 为准（git blob f2afd7b112ce，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # HiCAgent
 
@@ -29,7 +29,7 @@ curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
 
 ```sh
 cd ~/my-project
-claude                                                                       # 或 codex
+claude                                 # 或：codex --sandbox danger-full-access
 ```
 
 ```text
@@ -37,7 +37,7 @@ My maps are in ~/data/hic (mm10): UT is untreated, IAA is after auxin, two indep
 What changes after auxin?
 ```
 
-agent 就地登记这些图（不复制），告诉你它读到了什么（核对条件、重复和基因组版本），运行分析并回答。`hic ui` 在浏览器里给出问题、回答、调用和图。手头没有图：请它登记两张公开的[示例图](../your-data.md#example-data)，并告诉你去掉黏连蛋白后有什么变化；这个问题用 Claude Code 花了 15 分钟（第一次还要下载镜像和基因组文件，轻量版 3.3 GB）。
+agent 就地登记这些图（不复制），告诉你它读到了什么（核对条件、重复和基因组版本），运行分析并回答。`hic ui` 在浏览器里给出问题、回答、调用和图。手头没有图：请它登记两张公开的[示例图](../your-data.md#example-data)，并告诉你去掉黏连蛋白后有什么变化；这个问题用 Claude Code 花了 15 分钟（第一次运行在轻量版下共 3.7 GB：0.4 GB 示例图加 3.3 GB 镜像和基因组文件）。
 
 要一个普通用户账号和一个容器引擎（Apptainer、Docker 或 Podman）；分析软件都在镜像里，某个作业第一次用到某个镜像时才下载。HiCAgent 在 Linux 和一台 Apple 芯片的 Mac 上测试过（Colima 加 Rosetta）。[快速开始](quickstart.zh.md)：一个问题从头到尾，以及得到了什么；[例子](examples.zh.md)；[安装细节](install.zh.md)：要求、macOS、轻量版和完整版、卸载、从克隆的仓库用。
 
@@ -80,7 +80,7 @@ hic clean --dry-run                    # hic 能腾出多少磁盘（只算它�
 
 ## 改库
 
-库是一个 git 仓库。结果页上显示某个分析选择定得不适合你的数据、或缺一个分析时，在分支上改它（在 `assets/` 文件夹里开编码 agent，有 `AUTHORING.md` 和现有分析可以照着写），用库的测试检查，再用这个分支把同一个问题跑一遍，对比两份结果页：[改库](assets.zh.md)。
+库是一个 git 仓库。结果页上显示某个分析选择定得不适合你的数据、或缺一个分析时，在分支上改它（在 `assets/` 文件夹里开编码 agent，有 `AUTHORING.md` 和现有分析可以照着写），用库的测试检查，再用这个分支把同一个问题跑一遍，对比两份结果页：[改库](../customize.md#change-the-library)。
 
 ## 文档
 

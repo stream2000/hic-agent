@@ -69,7 +69,7 @@ hic settings set serve_asset_refs main,fix-eigenvector \
 ```
 
 The Submit page (Advanced: Asset version) and `hic_submit` (`assets="fix-eigenvector"`) now offer the branch, and
-"Run again with other settings" on a session page opens the form with that session's question and data. The job
+"Run again" on a session page opens the form with that session's question and data. The job
 runs on a read-only snapshot of the branch, so you can keep editing.
 
 ///

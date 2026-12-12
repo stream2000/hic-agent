@@ -27,7 +27,7 @@ Then start your coding agent in your project folder and say what you want; the a
 
 ```sh
 cd ~/my-project
-claude                                                                       # or codex
+claude                                 # or: codex --sandbox danger-full-access
 ```
 
 ```text
@@ -38,8 +38,8 @@ What changes after auxin?
 The agent registers the maps where they are (nothing is copied), tells you what it read (check the conditions, the
 replicates and the genome), runs the analyses and answers. `hic ui` shows the questions, answers, calls and figures
 in the browser. No maps at hand: ask it to register the two public [example maps](docs/your-data.md#example-data)
-and tell you what changes when cohesin is removed; that question took 15 minutes with Claude Code (the images and
-genome files, 3.3 GB in the light edition, come on top the first time).
+and tell you what changes when cohesin is removed; that question took 15 minutes with Claude Code (3.7 GB on first
+run in the light edition: 0.4 GB of maps plus 3.3 GB of images and genome files).
 
 You need an ordinary user account and a container engine (Apptainer, Docker or Podman); the analysis software is in
 the images, each downloaded the first time a job needs it. HiCAgent is tested on Linux and on an Apple-silicon Mac
@@ -108,7 +108,7 @@ only; on a remote machine forward the port (`ssh -L 8765:localhost:8765 <host>`)
 The library is a git repository. When a result page shows an analysis choice settled in a way that does not fit your data, or an
 analysis is missing, change it on a branch (a coding agent in the `assets/` folder has `AUTHORING.md` and the existing analyses to
 write from), check it with the library's tests, run the same question again with that branch, and compare the two
-result pages: [Changing the library](docs/assets.md).
+result pages: [Changing the library](docs/customize.md#change-the-library).
 
 ## Documentation
 

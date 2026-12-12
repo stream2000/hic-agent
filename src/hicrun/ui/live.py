@@ -52,8 +52,21 @@ def _text_of(content):
 
 
 def _short_path(path_text):
-    parts = [p for p in str(path_text or '').split('/') if p]
-    return '/'.join(parts[-2:]) if len(parts) > 2 else str(path_text or '')
+    text = str(path_text or '')
+    if text.startswith(('…/', '[')):
+        return text
+    parts = [p for p in text.split('/') if p]
+    return '/'.join(parts[-2:]) if len(parts) > 2 else text
+
+
+def _scrub_value(value, scrub):
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, list):
+        return [_scrub_value(v, scrub) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrub_value(v, scrub) for k, v in value.items()}
+    return value
 
 
 def _tool_summary(name, inp):
@@ -90,10 +103,14 @@ def _is_wait_exit(command, exit_code):
     return exit_code == 3 and 'hic wait' in (command or '')
 
 
-def events(session):
-    """Parse the full `transcript.jsonl` (Codex, Claude Code, or generic JSONL) into chronological stream items."""
+def events(session, *, transform=None, public=False):
+    """Parse the full `transcript.jsonl` (Codex, Claude Code, or generic JSONL) into chronological stream items.
+    When `transform` is given, raw paths, commands, tool inputs and outputs are transformed before `_short_path` or
+    truncation so local prefixes cannot be stripped into unredacted fragments. When `public` is True, internal
+    `thought` blocks (`reasoning` / `thinking`) are omitted."""
     path = local(session['directory'], session.get('transcript') or 'transcript.jsonl')
     running_now = session.get('status') == 'running'
+    scrub = transform or (lambda value: value)
     out, by_id, tasks = [], {}, {}
     idx = 0
     turn_starts = 0
@@ -126,13 +143,13 @@ def events(session):
             continue
 
         if kind == 'turn.failed' or (kind == 'error' and ev.get('message')):
-            msg = str(ev.get('message') or (ev.get('error') or {}).get('message') or 'Turn failed')
+            msg = scrub(str(ev.get('message') or (ev.get('error') or {}).get('message') or 'Turn failed'))
             out.append({'kind': 'error', 'key': next_key('err'), 'text': msg})
             continue
 
         if kind == 'result':
             if ev.get('is_error'):
-                out.append({'kind': 'error', 'key': next_key('err'), 'text': str(ev.get('result') or 'Run failed')})
+                out.append({'kind': 'error', 'key': next_key('err'), 'text': scrub(str(ev.get('result') or 'Run failed'))})
             continue
 
         # ---- Claude Code runtime system events (background tasks, permissions, etc.)
@@ -146,7 +163,7 @@ def events(session):
                 tasks[ev.get('task_id')] = entry
             elif sub == 'task_started':
                 tid = ev.get('task_id') or next_key('task')
-                desc = str(ev.get('description') or ev.get('task_type') or 'Background task')
+                desc = scrub(str(ev.get('description') or ev.get('task_type') or 'Background task'))
                 entry = {'kind': 'event', 'key': f'task-{tid}', 'badge': 'Task',
                          'text': desc, 'state': 'running' if running_now else 'ok'}
                 tasks[tid] = entry
@@ -163,7 +180,7 @@ def events(session):
             elif sub == 'task_notification':
                 tid = ev.get('task_id')
                 st = str(ev.get('status') or '')
-                summary = str(ev.get('summary') or '')
+                summary = scrub(str(ev.get('summary') or ''))
                 dur = f' ({ev["duration_ms"] / 1000:.0f}s)' if ev.get('duration_ms') else ''
                 if tid in tasks:
                     tasks[tid]['state'] = 'failed' if st == 'failed' else 'ok'
@@ -175,9 +192,9 @@ def events(session):
                                 'text': f'{summary}{dur}', 'state': 'failed' if st == 'failed' else 'ok'})
             elif sub == 'permission_denied':
                 tool = ev.get('tool_name') or 'Tool'
-                reason = ev.get('decision_reason') or ev.get('message') or 'Permission denied'
+                reason = scrub(str(ev.get('decision_reason') or ev.get('message') or 'Permission denied'))
                 out.append({'kind': 'event', 'key': next_key('perm'), 'badge': f'Denied · {tool}',
-                            'text': str(reason)[:160], 'state': 'failed'})
+                            'text': reason[:160], 'state': 'failed'})
             continue
 
         # ---- Codex stream items
@@ -186,7 +203,7 @@ def events(session):
             raw_id = item.get('id')
             if itype == 'command_execution':
                 entry = by_id.get(raw_id) if raw_id else None
-                cmd = _unwrapped(item.get('command') or '')
+                cmd = scrub(_unwrapped(item.get('command') or ''))
                 if entry is None:
                     entry = {
                         'kind': 'command',
@@ -204,12 +221,12 @@ def events(session):
                     code = item.get('exit_code')
                     entry['command'] = cmd or entry['command']
                     entry['summary'] = entry['command'].splitlines()[0] if entry['command'] else entry['summary']
-                    entry['output'] = item.get('aggregated_output') or ''
+                    entry['output'] = scrub(item.get('aggregated_output') or '')
                     entry['exit_code'] = code
                     entry['state'] = 'failed' if (code not in (0, None) and not _is_wait_exit(entry['command'], code)) else 'ok'
             elif itype == 'file_change':
                 entry = by_id.get(raw_id) if raw_id else None
-                changes = item.get('changes') or []
+                changes = _scrub_value(item.get('changes') or [], scrub)
                 labels = [f'{c.get("kind", "edit")} {_short_path(c.get("path", ""))}' for c in changes[:3]]
                 more = f' (+{len(changes) - 3})' if len(changes) > 3 else ''
                 detail = '\n'.join(f'{c.get("kind", "edit")}: {c.get("path", "")}' for c in changes)
@@ -232,12 +249,13 @@ def events(session):
                 entry = by_id.get(raw_id) if raw_id else None
                 tool_name = f'{item.get("server") or "MCP"} · {item.get("tool") or ""}'.strip(' ·')
                 if entry is None:
+                    args_clean = _scrub_value(item.get('arguments') or {}, scrub)
                     entry = {
                         'kind': 'tool',
                         'key': str(raw_id or next_key('mcp')),
                         'tool': 'MCP',
                         'summary': tool_name,
-                        'detail': json.dumps(item.get('arguments') or {}, indent=2, ensure_ascii=False)[:1500],
+                        'detail': json.dumps(args_clean, indent=2, ensure_ascii=False)[:1500],
                         'output': '',
                         'state': 'running' if (kind == 'item.started' and running_now) else 'ok',
                     }
@@ -247,16 +265,18 @@ def events(session):
                 if kind == 'item.completed':
                     entry['state'] = 'failed' if item.get('status') == 'failed' or item.get('error') else 'ok'
                     if item.get('result') is not None:
-                        entry['output'] = json.dumps(item['result'], indent=2, ensure_ascii=False)[:OUTPUT_LIMIT]
+                        result_clean = _scrub_value(item['result'], scrub)
+                        entry['output'] = json.dumps(result_clean, indent=2, ensure_ascii=False)[:OUTPUT_LIMIT]
             elif itype == 'web_search':
                 entry = by_id.get(raw_id) if raw_id else None
+                query_text = scrub(str(item.get('query') or ''))
                 if entry is None:
                     entry = {
                         'kind': 'tool',
                         'key': str(raw_id or next_key('web')),
                         'tool': 'Web',
-                        'summary': str(item.get('query') or ''),
-                        'detail': str(item.get('query') or ''),
+                        'summary': query_text,
+                        'detail': query_text,
                         'output': '',
                         'state': 'running' if (kind == 'item.started' and running_now) else 'ok',
                     }
@@ -266,7 +286,7 @@ def events(session):
                 if kind == 'item.completed':
                     entry['state'] = 'ok'
             elif itype == 'todo_list':
-                items = [(str(t.get('text') or ''), bool(t.get('completed'))) for t in (item.get('items') or [])
+                items = [(scrub(str(t.get('text') or '')), bool(t.get('completed'))) for t in (item.get('items') or [])
                          if isinstance(t, dict) and t.get('text')]
                 if items:
                     entry = by_id.get(raw_id) if raw_id else None
@@ -278,32 +298,35 @@ def events(session):
                     else:
                         entry['items'] = items
             elif kind == 'item.completed' and itype == 'reasoning':
-                text = (item.get('text') or '').strip()
-                if not text and isinstance(item.get('summary'), list):
-                    text = '\n'.join(str(s) for s in item['summary'] if s).strip()
-                if text:
-                    out.append({'kind': 'thought', 'key': str(raw_id or next_key('thought')), 'text': text})
+                if not public:
+                    text = (item.get('text') or '').strip()
+                    if not text and isinstance(item.get('summary'), list):
+                        text = '\n'.join(str(s) for s in item['summary'] if s).strip()
+                    if text:
+                        out.append({'kind': 'thought', 'key': str(raw_id or next_key('thought')), 'text': scrub(text)})
             elif kind == 'item.completed' and itype == 'agent_message':
                 text = (item.get('text') or '').strip()
                 if text:
                     is_ask = text.startswith(ASK_PREFIX)
+                    body = text[len(ASK_PREFIX):].strip() if is_ask else text
                     out.append({
                         'kind': 'ask' if is_ask else 'agent',
                         'key': str(raw_id or next_key('msg')),
-                        'text': text[len(ASK_PREFIX):].strip() if is_ask else text,
+                        'text': scrub(body),
                     })
             elif kind == 'item.completed' and itype == 'error' and item.get('message'):
-                out.append({'kind': 'error', 'key': str(raw_id or next_key('err')), 'text': str(item['message'])})
+                out.append({'kind': 'error', 'key': str(raw_id or next_key('err')), 'text': scrub(str(item['message']))})
             elif itype:
                 # Generic fallback: keep any other harness item type visible rather than silently dropping it
+                clean_item = _scrub_value(item, scrub)
                 entry = by_id.get(raw_id) if raw_id else None
                 if entry is None:
                     entry = {
                         'kind': 'tool',
                         'key': str(raw_id or next_key('item')),
                         'tool': str(itype),
-                        'summary': str(item.get('text') or item.get('name') or item.get('status') or itype)[:120],
-                        'detail': json.dumps(item, indent=2, ensure_ascii=False)[:2000],
+                        'summary': str(clean_item.get('text') or clean_item.get('name') or clean_item.get('status') or itype)[:120],
+                        'detail': json.dumps(clean_item, indent=2, ensure_ascii=False)[:2000],
                         'output': '',
                         'state': 'running' if (kind == 'item.started' and running_now) else 'ok',
                     }
@@ -311,7 +334,7 @@ def events(session):
                         by_id[raw_id] = entry
                     out.append(entry)
                 if kind == 'item.completed':
-                    entry['detail'] = json.dumps(item, indent=2, ensure_ascii=False)[:2000]
+                    entry['detail'] = json.dumps(clean_item, indent=2, ensure_ascii=False)[:2000]
                     entry['state'] = 'failed' if item.get('status') == 'failed' else 'ok'
             continue
 
@@ -325,25 +348,27 @@ def events(session):
                     continue
                 btype = block.get('type')
                 if kind == 'assistant' and btype == 'thinking':
-                    text = (block.get('thinking') or '').strip()
-                    if text:
-                        out.append({'kind': 'thought', 'key': next_key('thought'), 'text': text})
+                    if not public:
+                        text = (block.get('thinking') or '').strip()
+                        if text:
+                            out.append({'kind': 'thought', 'key': next_key('thought'), 'text': scrub(text)})
                 elif kind == 'assistant' and btype == 'text':
                     text = (block.get('text') or '').strip()
                     if text:
                         is_ask = text.startswith(ASK_PREFIX)
+                        body = text[len(ASK_PREFIX):].strip() if is_ask else text
                         out.append({
                             'kind': 'ask' if is_ask else 'agent',
                             'key': next_key('msg'),
-                            'text': text[len(ASK_PREFIX):].strip() if is_ask else text,
+                            'text': scrub(body),
                         })
                 elif kind == 'assistant' and btype == 'tool_use':
                     bid = block.get('id')
                     name = block.get('name') or 'Tool'
                     inp = block.get('input') or {}
                     if name == 'Bash':
-                        cmd = _unwrapped(inp.get('command') or '')
-                        desc = (inp.get('description') or '').strip()
+                        cmd = scrub(_unwrapped(inp.get('command') or ''))
+                        desc = scrub((inp.get('description') or '').strip())
                         entry = {
                             'kind': 'command',
                             'key': str(bid or next_key('cmd')),
@@ -357,17 +382,18 @@ def events(session):
                             by_id[bid] = entry
                         out.append(entry)
                     elif name == 'TodoWrite':
-                        items = [(str(t.get('content') or ''), t.get('status') == 'completed')
+                        items = [(scrub(str(t.get('content') or '')), t.get('status') == 'completed')
                                  for t in (inp.get('todos') or []) if isinstance(t, dict) and t.get('content')]
                         if items:
                             out.append({'kind': 'plan', 'key': str(bid or next_key('plan')), 'items': items})
                     else:
+                        clean_inp = _scrub_value(inp, scrub)
                         entry = {
                             'kind': 'tool',
                             'key': str(bid or next_key('tool')),
                             'tool': name,
-                            'summary': _tool_summary(name, inp),
-                            'detail': _tool_detail(name, inp),
+                            'summary': _tool_summary(name, clean_inp),
+                            'detail': _tool_detail(name, clean_inp),
                             'output': '',
                             'state': 'running' if running_now else 'ok',
                         }
@@ -378,7 +404,7 @@ def events(session):
                     bid = block.get('tool_use_id')
                     if bid in by_id:
                         entry = by_id[bid]
-                        entry['output'] = _text_of(block.get('content'))
+                        entry['output'] = scrub(_text_of(block.get('content')))
                         is_err = bool(block.get('is_error'))
                         if entry['kind'] == 'command' and is_err and 'hic wait' in entry.get('command', ''):
                             is_err = False
@@ -421,9 +447,9 @@ def _active_calls(work, session_id, waiting_on=()):
 
 # ---- the line under the title ----------------------------------------------------------------------------------
 
-def head_attrs(session, calls):
+def head_attrs(session, calls, *, public=False):
     """Who runs it on what data since when, and what it has made so far: one muted line under the title."""
-    facts = session_folder.about(session)
+    facts = session_folder.about(session, public=public)
     total, _, failed, _ = blocks.counts(calls)
     problems = len(blocks.keep_in_mind(calls))
     spec = session.get('spec') or {}
@@ -435,9 +461,9 @@ def head_attrs(session, calls):
         out.append(f'<span class="warn">{problems} problem{"" if problems == 1 else "s"}</span>')
     if failed:
         out.append(f'<span class="fail">{failed} failed</span>')
-    if facts.get('cores'):
+    if not public and facts.get('cores'):
         out.append(f'{escape(facts["cores"])} cores')
-    if spec.get('submitted_by'):
+    if not public and spec.get('submitted_by'):
         out.append('by ' + escape(str(spec['submitted_by'])))
     return tuple(out)
 
@@ -545,33 +571,37 @@ def _agent(pages, session, transcript_path, text, *, asks=False):
     return f'<div class="msg msg-agent">{body}</div>'
 
 
-def stream_html(pages, session, calls):
+def stream_html(pages, session, calls, *, transform=None, public=None):
     """The thread, in the order it happened. A message that is the session's answer is one line that links to the
     overview, where the answer is read (the Log of a finished session)."""
+    public = getattr(pages, 'public', False) if public is None else bool(public)
+    if transform is None and getattr(pages, 'has_transform', False):
+        transform = pages.transform
+    scrub = transform or (lambda value: value)
     transcript_path = session_folder.found(session['directory'], 'transcript.jsonl')
-    items = events(session)
+    items = events(session, transform=transform, public=public)
     _tie_calls(items, calls)
     from hicrun.ui.history import answer_body
-    answer = ' '.join(answer_body(session_folder.read_answer(session['directory'])).split())
+    answer_text = ' '.join(answer_body(scrub(session_folder.read_answer(session['directory']))).split())
 
     out = []
-    chips = [str(d) for d in (session.get('data') or (session.get('spec') or {}).get('data') or [])]
+    chips = [scrub(str(d)) for d in (session.get('data') or (session.get('spec') or {}).get('data') or [])]
     turns = session.get('turns') or []
     if len(turns) > 1:
         for n, turn in enumerate(turns[:-1], 1):
-            out.append(_user(str(turn.get('question') or ''), label=f'Turn {n}', chips=chips if n == 1 else ()))
-            answer = Path(session['directory']) / str(turn.get('answer') or f'answer-{n}.md')
-            if answer.is_file() and read_text(answer).strip():
-                out.append(_agent(pages, session, answer, read_text(answer)))
-        out.append(_user(str(turns[-1].get('question') or ''), label=f'Follow-up {len(turns) - 1}'))
+            out.append(_user(scrub(str(turn.get('question') or '')), label=f'Turn {n}', chips=chips if n == 1 else ()))
+            turn_answer = Path(session['directory']) / str(turn.get('answer') or f'answer-{n}.md')
+            if turn_answer.is_file() and read_text(turn_answer).strip():
+                out.append(_agent(pages, session, turn_answer, read_text(turn_answer)))
+        out.append(_user(scrub(str(turns[-1].get('question') or '')), label=f'Follow-up {len(turns) - 1}'))
     else:
         question = str((turns[0].get('question') if turns else None) or session.get('question') or '')
         if question:
-            out.append(_user(question, chips=chips))
+            out.append(_user(scrub(question), chips=chips))
 
     exchanges = list(session.get('exchanges') or [])
     asked = 0
-    open_ask = (session.get('asks') or '').strip() if session.get('status') == 'asking' else ''
+    open_ask = scrub((session.get('asks') or '').strip()) if session.get('status') == 'asking' else ''
     group, groups = [], 0
 
     def flush():
@@ -597,9 +627,9 @@ def stream_html(pages, session, calls):
             if not (open_ask and i == len(items) - 1 and item['text'].strip() == open_ask):   # the dock shows it
                 out.append(_agent(pages, session, transcript_path, item['text'], asks=True))
             if asked < len(exchanges):
-                out.append(_user(str(exchanges[asked].get('reply') or ''), label='Your reply'))
+                out.append(_user(scrub(str(exchanges[asked].get('reply') or '')), label='Your reply'))
                 asked += 1
-        elif answer and ' '.join(answer_body(item['text']).split()) == answer:
+        elif answer_text and ' '.join(answer_body(item['text']).split()) == answer_text:
             out.append(f'<div class="msg msg-agent"><p class="meta">The agent wrote its answer: <a href="'
                        f'{links.session_page(session)}">read it on the overview</a>.</p></div>')
         else:
@@ -607,9 +637,9 @@ def stream_html(pages, session, calls):
     flush()
     for ex in exchanges[asked:]:
         if ex.get('asks'):
-            out.append(_agent(pages, session, transcript_path, str(ex['asks']), asks=True))
+            out.append(_agent(pages, session, transcript_path, scrub(str(ex['asks'])), asks=True))
         if ex.get('reply'):
-            out.append(_user(str(ex['reply']), label='Your reply'))
+            out.append(_user(scrub(str(ex['reply'])), label='Your reply'))
     return ''.join(out)
 
 
@@ -659,7 +689,8 @@ def dock(pages, session, items=None):
                 f'<span class="meta">hic serve resumes the agent when {"the first of these calls" if many else "this call"}'
                 ' ends</span></div>' + ''.join(_call_row(r) for r in recs) + '</div>')
     if state == 'running':
-        items = events(session) if items is None else items
+        items = events(session, transform=pages.transform if getattr(pages, 'has_transform', False) else None,
+                       public=getattr(pages, 'public', False)) if items is None else items
         now = next((i for i in reversed(items) if i.get('state') == 'running'), None)
         doing = (now.get('summary') or now.get('tool') or '') if now else ''
         recs = _active_calls(work, session['id'])

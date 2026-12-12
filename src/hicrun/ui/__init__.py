@@ -22,6 +22,7 @@ from hicrun.ui.history import (History, answer_summary, image_size, local, read_
 from hicrun.ui.shell import LONG_TITLE, Head
 
 DOWNLOADS = TABLES | SCRIPTS | {'.pdf', '.txt', '.md', '.json', '.bed', '.bedpe', '.parquet', '.xlsx', '.npz'}
+PUBLIC_MAX_ASSET_KB = 512
 
 
 def status(text):
@@ -126,12 +127,168 @@ def _session_title(session):
 # an absolute path of two parts or more in text, or one under ~ (not a URL's path, not a closing tag): the public
 # report keeps its name
 PATH = re.compile(r'(?<![\w:/<.~-])~?/[\w.-]+(?:/[\w.@+-]+)+')
+TILDE_USER_PATH = re.compile(r'(?<![\w:/<.~-])~[A-Za-z_][\w.-]*/[^\s\x22\x27<>\x60),;\]]*')
+SSH_TARGET = re.compile(r'(?i)(\bssh(?:\s+-[^\s]+(?:\s+[^\s]+)?)*\s+)[\w.-]+@[\w.-]+')
+PRIVATE_USER_HOST = re.compile(
+    r'\b[\w.-]+@(?:(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)'
+    r'|[\w.-]+\.(?:local|internal|lan|cluster|hpc))\b'
+)
+_RAW_BLOCK = re.compile(r'(?is)(<style\b[^>]*>.*?</style\s*>|<script\b[^>]*>.*?</script\s*>)')
+_HTML_PART = re.compile(r'(<[^>]+>)')
+_TEXT_ATTR = re.compile(r'\b(title|alt|data-copy)="([^"]*)"')
+_URL_ATTR = re.compile(r'\b(href|src)="([^"]*)"')
 
 
 def unpathed(text):
     """`text` with every absolute path cut to its last part (…/inter_30.txt): what the public report shows of a path
     in the user's question, the answer and the problem lines."""
     return PATH.sub(lambda m: '…/' + m.group(0).rstrip('/').rsplit('/', 1)[-1], text)
+
+
+def _shorten_local_path(raw):
+    """Cut a local filesystem path to `…/<name>`, or `[local path]` when the last part would expose a user or root."""
+    trail = ''
+    while raw and raw[-1] in '.:;!?':
+        trail = raw[-1] + trail
+        raw = raw[:-1]
+    head, sep, layer = raw.partition('::')
+    parts = [p for p in head.split('/') if p]
+    if not parts:
+        return '[local path]' + sep + layer + trail
+    first = parts[0]
+    if first in ('home', 'Users') and len(parts) <= 2:
+        return '[local path]' + sep + layer + trail
+    if first.startswith('~') and len(parts) <= 1:
+        return '[local path]' + sep + layer + trail
+    if (first in ('tmp', 'workspace') or re.fullmatch(r'work\d*', first)) and len(parts) <= 2 and '.' not in parts[-1]:
+        return '[local path]' + sep + layer + trail
+    if first == 'var' and len(parts) >= 2 and parts[1] == 'tmp' and len(parts) <= 3 and '.' not in parts[-1]:
+        return '[local path]' + sep + layer + trail
+    tail = parts[-1] + ('/' if head.endswith('/') else '')
+    return '…/' + tail + sep + layer + trail
+
+
+def _known_roots(work=None, extra_roots=()):
+    candidates = []
+    for item in (work, *extra_roots):
+        if item:
+            p = Path(item)
+            candidates.extend([p, p.resolve()])
+    for home in (os.environ.get('HOME'), Path.home()):
+        if home:
+            p = Path(home)
+            candidates.extend([p, p.resolve()])
+    for getter in (config.assets, config.references, config.images, config.data):
+        try:
+            p = Path(getter())
+            candidates.extend([p, p.resolve()])
+        except (OSError, ValueError, RuntimeError):
+            pass
+    try:
+        for p in config.registry_roots():
+            candidates.extend([Path(p), Path(p).resolve()])
+    except (OSError, ValueError, RuntimeError):
+        pass
+    roots = []
+    for p in candidates:
+        text = str(p).rstrip('/')
+        if text.startswith('/') and text.count('/') >= 2:
+            roots.append(text)
+    return sorted(set(roots), key=len, reverse=True)
+
+
+def public_transform(work=None, extra_roots=()):
+    """Reusable plain-text sanitizer for `--public` static exports: redacts credentials, known local roots
+    (`work`, `$HOME`, config/registry/session roots), `/home/*`, `/Users/*`, `/tmp/*`, `~user/*`,
+    other absolute filesystem paths, SSH targets, and machine-specific hostnames."""
+    from hicrun import export
+
+    roots = _known_roots(work, extra_roots)
+    root_set = set(roots)
+    root_re = (re.compile(r'(?<![\w:/])(?:' + '|'.join(re.escape(r) for r in roots)
+                          + r')(?:/[^\s\x22\x27<>\x60),;\]]*)?')
+               if roots else None)
+
+    def replace_root(match):
+        raw = match.group(0)
+        stripped = raw.rstrip('.:;!?').rstrip('/')
+        if stripped in root_set:
+            trail = raw[len(stripped):].lstrip('/')
+            return '[local path]' + trail
+        return _shorten_local_path(raw)
+
+    user = os.environ.get('USER') or os.environ.get('LOGNAME') or ''
+    nodename = os.uname().nodename if hasattr(os, 'uname') else ''
+    short_host = nodename.split('.')[0] if nodename else ''
+    uh_parts = []
+    if nodename and nodename != 'localhost':
+        uh_parts.append(r'\b[\w.-]+@' + re.escape(nodename) + r'\b')
+    if user and short_host and short_host != 'localhost':
+        uh_parts.append(r'\b' + re.escape(user) + r'@' + re.escape(short_host) + r'\b')
+    user_host_re = re.compile('|'.join(uh_parts)) if uh_parts else None
+    host_re = (re.compile(r'(?<![\w.-])' + re.escape(nodename) + r'(?![\w.-])')
+               if nodename and nodename != 'localhost'
+               and ('.' in nodename or '-' in nodename or any(c.isdigit() for c in nodename))
+               else None)
+
+    def scrub(text):
+        if not text:
+            return text
+        text = export.CREDENTIAL.sub('[redacted]', text)
+        if root_re is not None:
+            text = root_re.sub(replace_root, text)
+        text = export.REDACT.sub(lambda m: _shorten_local_path(m.group(0)), text)
+        text = TILDE_USER_PATH.sub(lambda m: _shorten_local_path(m.group(0)), text)
+        text = PATH.sub(lambda m: _shorten_local_path(m.group(0)), text)
+        text = SSH_TARGET.sub(r'\1[host]', text)
+        text = PRIVATE_USER_HOST.sub('[redacted]', text)
+        if user_host_re is not None:
+            text = user_host_re.sub('[redacted]', text)
+        if host_re is not None:
+            text = host_re.sub('[host]', text)
+        return text
+
+    return scrub
+
+
+def _transform_html(html, fn):
+    """Apply plain-text sanitizer `fn` to HTML text nodes and human-text attributes (`title`, `alt`, `data-copy`),
+    leaving `<style>`, `<script>` (CSP hash) and site-internal `href`/`src` paths intact."""
+    from html import unescape
+    from hicrun import export
+
+    def clean_attr(match):
+        return f'{match[1]}="{escape(fn(unescape(match[2])), quote=True)}"'
+
+    def clean_url(match):
+        val = unescape(match[2])
+        cleaned = export.CREDENTIAL.sub('[redacted]', val)
+        return match[0] if cleaned == val else f'{match[1]}="{escape(cleaned, quote=True)}"'
+
+    def clean_chunk(chunk):
+        out = []
+        for part in _HTML_PART.split(chunk):
+            if not part:
+                continue
+            if part.startswith('<'):
+                if not part.startswith(('</', '<!')):
+                    part = _TEXT_ATTR.sub(clean_attr, part)
+                    part = _URL_ATTR.sub(clean_url, part)
+                out.append(part)
+            else:
+                out.append(escape(fn(unescape(part)), quote=False))
+        return ''.join(out)
+
+    parts = _RAW_BLOCK.split(html)
+    return ''.join(part if i % 2 else clean_chunk(part) for i, part in enumerate(parts))
+
+
+def _size_text(nbytes):
+    if nbytes >= 1024 * 1024:
+        return f'{nbytes / (1024 * 1024):.1f} MB'
+    if nbytes >= 1024:
+        return f'{nbytes / 1024:.0f} KB'
+    return f'{nbytes} B'
 
 
 _session_page = links.session_page
@@ -243,7 +400,10 @@ class Pages:
     figures/x.png): the server sends it from there, a copy puts it at the same path beside its pages."""
 
     def __init__(self, history, target, transform=None, export_instructions=True, script_root=None, settings_token=None,
-                 submit=False, live=False, wanted=None):
+                 submit=False, live=False, wanted=None, *, include_catalog=None, public=False, max_asset_kb=None,
+                 extra_roots=()):
+        if max_asset_kb is not None and max_asset_kb < 0:
+            raise ValueError('--max-asset-kb must be 0 or greater')
         self.wanted = wanted
         self.rendered = None
         self.settings_token = settings_token      # the live server's: the Settings pages and their forms
@@ -252,13 +412,24 @@ class Pages:
         self.target = target
         self.files = {}
         self.figures = {}         # a session's pictures and a call's files, read once for all their tabs
-        self.transform = transform or (lambda value: value)
-        self.export_instructions = export_instructions
-        self.include_catalog = export_instructions
+        self.public = bool(public)
+        self.has_transform = self.public or transform is not None
+        if self.public:
+            roots = [getattr(history, 'artifact_root', None), *extra_roots]
+            scrub = public_transform(self.work, extra_roots=roots)
+            self.transform = (lambda value, a=scrub, b=transform: b(a(value))) if transform else scrub
+        else:
+            self.transform = transform or (lambda value: value)
+        self.export_instructions = False if self.public else export_instructions
+        self.include_catalog = ((True if self.public else export_instructions)
+                                if include_catalog is None else bool(include_catalog))
         self.script_root = script_root
         self.submit = submit      # hic serve: the Submit page, Cancel, Run again, the zip
         self.live = live or submit
-        self.where = transform is None            # a copy for elsewhere (hic export) does not name this machine's folders
+        self.where = not self.public and transform is None   # a copy for elsewhere does not name this machine's folders
+        effective_kb = PUBLIC_MAX_ASSET_KB if (self.public and max_asset_kb is None) else max_asset_kb
+        self.max_asset_bytes = effective_kb * 1024 if (effective_kb is not None and effective_kb > 0) else None
+        self.included_sessions = None
         self.refresh = 0          # seconds after which the page reloads itself (a session that is still going)
         self.titles = {}          # session id -> the title the agent gave its answer (ui.reading), if any
         self.in_place = None      # a folder whose files the pages link where they are (report: the session's folder)
@@ -268,8 +439,9 @@ class Pages:
     def html(self, head, body, bare=False):
         items = ['sessions', 'datasets'] + (['submit'] if self.submit else []) + (
             ['analyses'] if self.include_catalog else []) + (['settings'] if self.settings_token else [])
-        return self.transform(shell.render(head, body, items=items, host=os.uname().nodename if self.live else '',
-                                           bare=bare, refresh=self.refresh))
+        rendered = shell.render(head, body, items=items, host=os.uname().nodename if self.live else '',
+                                bare=bare, refresh=self.refresh)
+        return _transform_html(rendered, self.transform) if self.has_transform else rendered
 
     def wants(self, address, *, under=False):
         """Whether the page at `address` (with `under`: or one below it) is to be rendered."""
@@ -319,6 +491,19 @@ class Pages:
         return f'<a{css} href="/files?{what}&amp;path={quote(str(path))}">{label}</a>'
 
     # ---- pieces ------------------------------------------------------------------------------------------------
+
+    def _file_size(self, path):
+        try:
+            return Path(path).stat().st_size
+        except OSError:
+            return 0
+
+    def _too_large(self, path):
+        """True when `path` is a non-figure asset larger than `max_asset_bytes` (skipped in static copy)."""
+        path = Path(path)
+        if self.max_asset_bytes is None or path.suffix.lower() in IMAGES:
+            return False
+        return self._file_size(path) > self.max_asset_bytes
 
     def asset(self, path, name=None):
         """The address of a file a page shows or links: its path in the work folder (/sessions/<id>/figures/x.png).
@@ -391,6 +576,8 @@ class Pages:
                 if suffix in SCRIPTS and self.script_root and not path_in_work.is_relative_to(self.script_root):
                     return None
                 if suffix in IMAGES or not image and suffix in DOWNLOADS:
+                    if not image and self._too_large(path_in_work):
+                        return None
                     return self.asset(path_in_work)
             return None
 
@@ -448,6 +635,8 @@ class Pages:
         (no script, no outside resource) applies to it."""
         text = read_text(path)
         text = re.sub(r'(?is)<(script|style|iframe|object|embed)\b.*?</\1\s*>', '', text)
+        if self.public:
+            text = re.sub(r'(?s)<!--.*?-->', '', text)
         body = re.search(r'(?is)<body[^>]*>(.*)</body>', text)
         return '<div class="prose">' + (body[1] if body else text) + '</div>'
 
@@ -462,7 +651,7 @@ class Pages:
             state = str(session.get('status') or 'unknown')
             tags = {'queued': 'running', 'running': 'running', 'paused': 'running', 'asking': 'running', 'failed': 'failed', 'stopped': 'failed'}.get(state, 'done')
             tags += ' problems' if problems or failed else ''
-            facts = session_folder.about(session)
+            facts = session_folder.about(session, public=self.public)
             latest, turn = self.history.latest_answer(session)
             summary = answer_summary(latest)
             if summary and turn > 1:
@@ -549,7 +738,7 @@ class Pages:
 
     def session_head(self, session, calls, tab, *, compact=False):
         going = session.get('status') in ('queued', 'running', 'paused')
-        facts = session_folder.about(session)
+        facts = session_folder.about(session, public=self.public)
         state = 'needs action' if session.get('needs_action') else str(session.get('status') or 'unknown')
         total, problems, failed, again = blocks.counts(calls)
         summary = []
@@ -569,13 +758,13 @@ class Pages:
                     ('Problems', f'<a class="warn" href="{_session_page(session)}#keep">{problems}</a>' if problems
                      else '0')]
         summary += [('Failed', f'<span class="fail">{failed}</span>')] if failed else []
-        summary += [('Cost', escape(facts['cost']))] if 'cost' in facts else []
+        summary += [('Cost', escape(facts['cost']))] if 'cost' in facts and not self.public else []
         attrs = [f'started {escape(facts["when"])}'] if facts.get('when') and facts.get('took') else []
         attrs += ['headless run (to the end, no questions)'] if session.get('run') == 'headless' else []
-        attrs += [f'profile {escape(facts["profile"])}'] if 'profile' in facts else []
-        attrs += [f'{escape(facts["cores"])} cores'] if 'cores' in facts else []
+        attrs += [f'profile {escape(facts["profile"])}'] if 'profile' in facts and not self.public else []
+        attrs += [f'{escape(facts["cores"])} cores'] if 'cores' in facts and not self.public else []
         spec = session.get('spec') or {}
-        if spec.get('submitted_by'):
+        if spec.get('submitted_by') and not self.public:
             attrs.append('submitted by ' + escape(str(spec['submitted_by'])))
         if spec.get('assets'):
             version = spec['assets']
@@ -606,7 +795,7 @@ class Pages:
         title = self.titles.get(session['id']) or _session_title(session)
         if compact:         # the live page: the question is the thread's first message, the facts one line
             title = title if len(title) <= 90 else title[:90].rsplit(' ', 1)[0] + ' …'
-            attrs, summary = live.head_attrs(session, calls), ()
+            attrs, summary = live.head_attrs(session, calls, public=self.public), ()
         return Head(title, nav='sessions', crumbs=(('Sessions', '/'), (session['id'], None)),
                     actions=tuple(actions), attrs=tuple(attrs), notes=notes, state=pill(state),
                     summary=tuple(summary), aside=self.session_aside(session, calls, tab),
@@ -672,7 +861,7 @@ class Pages:
             self.page(_session_page(session), head(_session_page(session), compact=active), overview)
         self.refresh = 4 if going else 0
         if self.wants(_session_page(session, 'figures')):
-            said = reading.Reading(self, session, calls)
+            said = reading.Reading(self, session, calls, public=self.public)
             items = [(self.asset(path), title, said.source(path) + f'<b>Figure {n}.</b> {escape(title)}'
                       + said.footnote(path), _wide(path)) for n, (title, path) in enumerate(self.session_figures(session), 1)]
             self.page(_session_page(session, 'figures'), head(_session_page(session, 'figures')),
@@ -715,7 +904,7 @@ class Pages:
             if steps:
                 out.append(card(f'Steps so far ({len(steps)})', f'<ol class="trajectory" start="{max(len(steps) - 9, 1)}">'
                                 + ''.join(f'<li><pre><code>{escape(v)}</code></pre></li>' for v in steps[-10:]) + '</ol>'))
-        joined = reading.Reading(self, session, calls, call_pages=True)
+        joined = reading.Reading(self, session, calls, call_pages=True, public=self.public)
         reproduce = ('<p class="meta takeaway">Take it home: <code>'
                      + escape(shlex.join(['hic', 'export', session['id'], './run-bundle', '--zip']))
                      + '</code> bundles the folder as it is here, the calls\' results and a replay checked against the '
@@ -730,21 +919,24 @@ class Pages:
     def group_records(self, calls):
         """Calls outside a session: their records (ui.reading), as for a session with no answer."""
         holder = {'id': '', 'question': '', 'status': 'done', 'directory': self.work / '.no-session', 'turns': []}
-        return reading.Reading(self, holder, calls, call_pages=True).build()[1]
+        return reading.Reading(self, holder, calls, call_pages=True, public=self.public).build()[1]
 
     def log(self, session, calls):
         """How the agent went about it, as the live page shows a session still going (ui.live): the question, the
         agent's own words, each stretch of tool work folded to one line that opens to every command and what it
         printed, a command that ran a hic call linked to it; then the log files, folded."""
-        thread = live.stream_html(self, session, calls)
+        thread = live.stream_html(self, session, calls,
+                                  transform=self.transform if self.has_transform else None,
+                                  public=self.public)
         out = [f'<section class="thread-page"><div class="thread">{thread}</div></section>' if thread else
                card('How the agent went about it', '<p class="meta">No steps recorded (the agent\'s transcript is '
                                                    'empty or not kept).</p>')]
-        logs = [name for name in session_folder.files(session['directory']) if session_folder.is_log(name)]
-        if logs:
-            out.append(card('', '<details><summary>Log files (' + str(len(logs)) + ')</summary><ul class="files">'
-                            + ''.join(f'<li>{self.file_link(escape(name), name, session)}</li>' for name in logs)
-                            + '</ul></details>'))
+        if not self.public:
+            logs = [name for name in session_folder.files(session['directory']) if session_folder.is_log(name)]
+            if logs:
+                out.append(card('', '<details><summary>Log files (' + str(len(logs)) + ')</summary><ul class="files">'
+                                + ''.join(f'<li>{self.file_link(escape(name), name, session)}</li>' for name in logs)
+                                + '</ul></details>'))
         return ''.join(out)
 
     def outside(self, filename, index, group):
@@ -757,11 +949,7 @@ class Pages:
 
     # ---- the report: one page, no links to the rest of the site -------------------------------------------------
 
-    def report(self, session, calls, audience='internal'):
-        """The report of a session as one standalone page (hicrun.report): the answer the agent wrote, laid out by
-        question and joined to the run's records (ui.reading: each number opens its call's record in place), what no
-        answer uses folded at the end, and how to reproduce it. `public` leaves out what only the lab needs (the
-        agent's steps, cost, paths)."""
+    def _report_doc(self, session, calls, audience='internal'):
         public = audience == 'public'
         spec = session.get('spec') or {}
         assets = spec.get('assets') or {}
@@ -779,32 +967,64 @@ class Pages:
         if assets:
             attrs.append(escape(f'assets {assets.get("ref")} {str(assets.get("sha") or "")[:7]}'.strip()))
         scrub = unpathed if public else (lambda text: text)
-        folder = Path(session['directory'])
-        if self.target.resolve().is_relative_to(folder.resolve()):
-            self.in_place = folder          # the report in the session folder links its figures where they are
-        reproduce = (f'<p>Question, data, assets version and every parameter are recorded with the run; '
-                     f'<code>{escape(shlex.join(["hic", "export", session["id"], "./run-bundle", "--zip"]))}</code> '
-                     'bundles the results with a checked replay.'
-                     + (f' Assets {escape(str(assets.get("ref")))} {escape(str(assets.get("sha") or ""))}.' if assets
-                        else '') + '</p>')
+        if self.public:
+            reproduce = ('<p>Question, data, assets version and every parameter are recorded with the run.'
+                         + (f' Assets {escape(str(assets.get("ref")))} {escape(str(assets.get("sha") or ""))}.'
+                            if assets else '') + '</p>')
+        else:
+            reproduce = (f'<p>Question, data, assets version and every parameter are recorded with the run; '
+                         f'<code>{escape(shlex.join(["hic", "export", session["id"], "./run-bundle", "--zip"]))}</code> '
+                         'bundles the results with a checked replay.'
+                         + (f' Assets {escape(str(assets.get("ref")))} {escape(str(assets.get("sha") or ""))}.' if assets
+                            else '') + '</p>')
         title, body = reading.Reading(self, session, calls, call_pages=False, public=public).build(reproduce=reproduce)
         out = []
         if not title and len(_session_title(session)) > LONG_TITLE and 'class="card answer"' not in body:
             out.append(card('Question', f'<p>{escape(scrub(_session_title(session)))}</p>'))
-        out.append(scrub(body))
+        out.append(_transform_html(body, scrub) if public and not self.has_transform else body)
         if session.get('run') == 'headless':
             attrs.append('headless run (to the end, no questions)')
         head = Head(scrub(title or _session_title(session)), attrs=tuple(attrs),
                     state=pill(str(session.get('status') or 'done')), summary=tuple(summary),
                     where='' if public or not self.where else str(session['directory']))
-        self.page('report.html', head, ''.join(out), bare=True)
+        return head, ''.join(out)
+
+    def report(self, session, calls, audience='internal'):
+        """The report of a session as one standalone page (hicrun.report): the answer the agent wrote, laid out by
+        question and joined to the run's records (ui.reading: each number opens its call's record in place), what no
+        answer uses folded at the end, and how to reproduce it. `public` leaves out what only the lab needs (the
+        agent's steps, cost, paths)."""
+        folder = Path(session['directory'])
+        if self.target.resolve().is_relative_to(folder.resolve()):
+            self.in_place = folder          # the report in the session folder links its figures where they are
+        head, body = self._report_doc(session, calls, audience)
+        self.page('report.html', head, body, bare=True)
+
+    def _write_public_report(self, session, name):
+        """Write a clean standalone `audience='public'` report into `<target>/<name>/report/report.html` without
+        copying internal report files, scripts, or oversized tables."""
+        report_dir = self.target / name / 'report'
+        report_dir.mkdir(parents=True, exist_ok=True)
+        prev_in_place, prev_refresh = self.in_place, self.refresh
+        self.in_place, self.refresh = None, 0
+        try:
+            head, body = self._report_doc(session, session['items'], audience='public')
+            html = self.html(head, body, bare=True)
+        finally:
+            self.in_place, self.refresh = prev_in_place, prev_refresh
+        (report_dir / 'report.html').write_text(links.relative(html, f'/{name}/report'), encoding='utf-8')
 
     def report_link(self, session):
         """Where a session's report is: sessions/<id>/report/report.html, its path in the work folder (the server
         sends it from there); a copy puts the session's report/, figures/, tables/, calls/ and scripts/ beside its
-        pages as in the session folder (hard links where they can be), so the report's links (../figures/...) hold."""
+        pages as in the session folder (hard links where they can be), so the report's links (../figures/...) hold.
+        In `public` mode a fresh `audience='public'` report is rendered instead of copying the internal one."""
         name = 'sessions/' + re.sub(r'[^\w.-]', '_', session['id'])
         destination = self.target / name if self.target is not None and self.wanted is None else None
+        if self.public:
+            if destination is not None and not (destination / 'report' / 'report.html').exists():
+                self._write_public_report(session, name)
+            return f'/{name}/report/report.html'
         if destination is not None and not (destination / 'report').exists():
             for part in ('report', 'figures', 'tables', 'calls', 'scripts'):     # what the report links
                 if (session['directory'] / part).is_dir():
@@ -814,7 +1034,8 @@ class Pages:
                 if path.is_file() and path.suffix.lower() in TABLES | SCRIPTS | {'.md', '.txt', '.json', '.html'}:
                     text = read_text(path)
                     path.unlink()                   # a hard link: the session's own file is left as it is
-                    path.write_text(self.transform(text), encoding='utf-8')
+                    cleaned = _transform_html(text, self.transform) if path.suffix.lower() == '.html' else self.transform(text)
+                    path.write_text(cleaned, encoding='utf-8')
         return f'/{name}/report/report.html'
 
     # ---- a call: Result, Tables, Figures, Files (live) ---------------------------------------------------------
@@ -829,9 +1050,15 @@ class Pages:
         if self.wants(_call_page(number, 'tables')):
             self.call_tables(call, tables, head)
         if self.wants(_call_page(number, 'figures')):
-            figures = self.figure_grid([(self.asset(p), p.stem, escape(p.name)) for p in pictures]) + ('<ul>' + ''.join(
-                f'<li><a href="{self.asset(p)}" download="{escape(self.table_name(call, p))}">{escape(p.name)}</a></li>'
-                for p in pdfs) + '</ul>' if pdfs else '')
+            pdf_items = []
+            for p in pdfs:
+                if self._too_large(p):
+                    pdf_items.append(f'<li>{escape(p.name)} <span class="meta">({_size_text(self._file_size(p))})</span></li>')
+                else:
+                    pdf_items.append(f'<li><a href="{self.asset(p)}" download="{escape(self.table_name(call, p))}">'
+                                     f'{escape(p.name)}</a></li>')
+            figures = (self.figure_grid([(self.asset(p), p.stem, escape(p.name)) for p in pictures])
+                       + ('<ul>' + ''.join(pdf_items) + '</ul>' if pdf_items else ''))
             self.page(_call_page(number, 'figures'), head(_call_page(number, 'figures')),
                       figures or '<p class="meta">This call drew no figure.</p>')
 
@@ -843,8 +1070,12 @@ class Pages:
                 rows = list(islice(csv.reader(handle, delimiter='\t' if table.suffix.lower() == '.tsv' else ','), 11))
             stored = self.table_name(call, table)
             name = escape(stored.removeprefix(f'call-{number}-'))
-            out.append(f'<h3 class="mono">{name}</h3><p class="meta"><a download="{escape(stored)}" '
-                       f'href="{self.asset(table)}">Download</a> · the first {max(len(rows) - 1, 0)} rows</p>'
+            if self._too_large(table):
+                lead = f'{_size_text(self._file_size(table))} (preview only) · the first {max(len(rows) - 1, 0)} rows'
+            else:
+                lead = (f'<a download="{escape(stored)}" href="{self.asset(table)}">Download</a>'
+                        f' · the first {max(len(rows) - 1, 0)} rows')
+            out.append(f'<h3 class="mono">{name}</h3><p class="meta">{lead}</p>'
                        + (markdown.table(rows[0], rows[1:]) if rows else '<p class="meta">Empty table</p>'))
         self.page(_call_page(number, 'tables'), head(_call_page(number, 'tables')),
                   card('', ''.join(out) or '<p class="meta">This call wrote no table.</p>', css='result'))
@@ -886,6 +1117,8 @@ class Pages:
             tabs.append(('Files', _call_page(number, 'files'), None))
         tabs = [entry for entry in tabs if entry[2] != 0 or entry[1] == tab]     # a tab with nothing in it is left out
         command = shlex.join(['hic', *map(str, call['argv'])]) if call.get('argv') else f'hic {call["kind"]} {call["name"]}'
+        if self.has_transform:
+            command = self.transform(command)
         summary = [('Ended', escape(_call_time(call)))]
         summary += [('Took', escape(_call_duration(call)))] if _call_duration(call) else []
         summary += [('Data', escape(str(call['record']['dataset'])))] if call['record'].get('dataset') else []
@@ -901,7 +1134,10 @@ class Pages:
 
     def owner(self, call):
         """The session a call belongs to, or None."""
-        return next((s for s in self.history.sessions if any(c['number'] == call['number'] for c in s['items'])), None)
+        sessions = self.history.sessions
+        if self.included_sessions is not None:
+            sessions = [s for s in sessions if s['id'] in self.included_sessions]
+        return next((s for s in sessions if any(c['number'] == call['number'] for c in s['items'])), None)
 
     def call_drawn(self, call):
         """The entries of the library's figures a call drew when it ended (<call folder>/figures/figures.json)."""
@@ -958,8 +1194,10 @@ class Pages:
                     own_intro, own = _sections(read_text(extra_path))
                     extra = '\n\n'.join(([own_intro] if name == 'CARD.md' else [])
                                         + [block for heading, block in own if heading not in published])
-                    out.append(f'<details><summary>{label}</summary>'
-                               f'<p><a href="{self.asset(extra_path)}">Open {name}</a></p>'
+                    open_link = (f'<p class="meta">{escape(name)} ({_size_text(self._file_size(extra_path))})</p>'
+                                 if self._too_large(extra_path) else
+                                 f'<p><a href="{self.asset(extra_path)}">Open {name}</a></p>')
+                    out.append(f'<details><summary>{label}</summary>{open_link}'
                                + self.prose(extra_path, extra) + '</details>')
         return ''.join(out)
 
@@ -1001,20 +1239,29 @@ class Pages:
             dataset = data.Dataset(name, path)
             samples = dataset.table()
             conditions = ', '.join(dict.fromkeys(str(r['condition']) for r in samples if r.get('condition')))
+            reg_cell = '' if self.public else f'<td class="mono">{escape(str(path))}</td>'
             rows.append(f'<tr><td><a href="{dataset_page(name)}">{escape(name)}</a></td><td class="num">{len(samples)}'
                         f'</td><td>{escape(conditions)}</td><td>{escape(str(dataset.assembly or ""))}</td>'
-                        f'<td class="mono">{escape(str(path))}</td></tr>')
+                        f'{reg_cell}</tr>')
+
+            def render_cell(i, cell):
+                if fields[i] == 'resolutions':
+                    if re.fullmatch(r'\d+(?:,\d+)*', cell):
+                        return _resolution_list(cell)
+                    return escape(self.transform(cell) if self.has_transform else cell)
+                return escape(self.transform(cell) if self.has_transform else cell)
+
             table = markdown.table(['Resolutions (bp)' if key == 'resolutions' else key.capitalize() for key in fields],
                                    ([row.get(key, '') for key in fields] for row in samples),
-                                   render_cell=lambda i, cell: _resolution_list(cell) if fields[i] == 'resolutions'
-                                   else escape(cell))
+                                   render_cell=render_cell)
             head = Head(name, nav='datasets', crumbs=(('Datasets', '/datasets'), (name, None)),
                         attrs=tuple(escape(x) for x in filter(None, [str(dataset.assembly or ''), f'{len(samples)} samples',
                                                                      conditions])),
                         where=str(Path(path).parent) if self.where else '')
             self.page(dataset_page(name), head, f'<div class="table-scroll">{table}</div>')
+        reg_head = '' if self.public else '<th>Registered in</th>'
         body = ('<div class="table-scroll"><table><thead><tr><th>Name</th><th class="num">Samples</th><th>Conditions</th>'
-                '<th>Assembly</th><th>Registered in</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>'
+                f'<th>Assembly</th>{reg_head}</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>'
                 if rows else '<p class="meta">No datasets are registered.</p>')
         self.page('/datasets', Head('Datasets', nav='datasets'), body)
 
@@ -1051,14 +1298,81 @@ asset_page = links.analysis_page
 dataset_page = links.dataset_page
 
 
+def _select_sessions(history, specs):
+    """Resolve repeatable `--session` selectors (exact ID, else unique prefix/suffix) in given order."""
+    selected, seen = [], set()
+    for spec in specs:
+        hits = [s for s in history.sessions if s['id'] == spec]
+        if not hits:
+            hits = [s for s in history.sessions if s['id'].startswith(spec) or s['id'].endswith(spec)]
+        if not hits:
+            raise ValueError(f'no session matching {spec!r} in {history.work}')
+        if len(hits) > 1:
+            names = ', '.join(s['id'] for s in hits)
+            raise ValueError(f'session {spec!r} matches multiple sessions: {names}')
+        if hits[0]['id'] not in seen:
+            seen.add(hits[0]['id'])
+            selected.append(hits[0])
+    return selected
+
+
+def _referenced_datasets(history, sessions, calls):
+    """Registered datasets referenced by `sessions` or `calls` (so filtered/public builds never dump the whole registry)."""
+    registered = data.datasets()
+    candidates = set()
+    for session in sessions:
+        for item in [*(session.get('data') or []), *((session.get('spec') or {}).get('data') or [])]:
+            if isinstance(item, str) and item:
+                candidates.add(item)
+    for call in calls:
+        record = call.get('record') or {}
+        for ds in (record.get('dataset'), (record.get('context') or {}).get('dataset')):
+            if isinstance(ds, str) and ds:
+                candidates.add(ds)
+        for job_id in [record.get('job'), *(record.get('jobs') or [])]:
+            job = history.by_id.get(job_id) or {}
+            ds = (job.get('context') or {}).get('dataset')
+            if isinstance(ds, str) and ds:
+                candidates.add(ds)
+    out = {}
+    for name in sorted(candidates):
+        if name in registered:
+            out[name] = registered[name]
+        else:
+            path = Path(name)
+            if path.stem in registered:
+                out[path.stem] = registered[path.stem]
+            elif path.suffix.lower() in {'.yaml', '.yml'} and path.is_file():
+                out[path.stem] = path
+    return out
+
+
 def build(history, target, sessions=None, calls=None, datasets=None, *, transform=None, export_instructions=True,
+          include_catalog=None, public=False, max_asset_kb=None,
           catalog_groups=None, settings_token=None, submit=False, live=False, wanted=None):
     """Render a complete history or an exported subset into an existing empty directory; or, with `wanted` (an
     address, ui.links), the one page the server was asked for, returned as HTML (None: no such page). With
     `settings_token` (the live server's), the Settings pages too (ui.settings_page), whose forms carry the token."""
+    filtered_sessions = sessions is not None
+    sessions = list(history.sessions if sessions is None else sessions)
+    groups = history.outside
+    if calls is not None:
+        chosen = {call['number'] for call in calls}
+        groups = [[call for call in group if call['number'] in chosen] for group in groups]
+        groups = [group for group in groups if group]
+    groups = list(enumerate(groups, 1))
+    chosen_calls = list(history.calls if calls is None else calls)
+    if datasets is None and (public or filtered_sessions):
+        ds_calls = [c for s in sessions for c in s['items']] if (filtered_sessions and calls is None) else chosen_calls
+        datasets = _referenced_datasets(history, sessions, ds_calls)
+    extra_roots = ([Path(p).parent for p in (datasets or {}).values()]
+                   + [s['directory'] for s in sessions]) if public else ()
     script_root = sessions[0]['directory'] if calls is not None and sessions and len(sessions) == 1 else None
     pages = Pages(history, Path(target) if target else None, transform, export_instructions, script_root,
-                  settings_token, submit, live, wanted)
+                  settings_token, submit, live, wanted, include_catalog=include_catalog, public=public,
+                  max_asset_kb=max_asset_kb, extra_roots=extra_roots)
+    if filtered_sessions:
+        pages.included_sessions = {s['id'] for s in sessions}
     under = lambda address: wanted is None or wanted == address or wanted.startswith(address + '/')
     if settings_token and under('/settings'):
         from hicrun.ui import settings_page
@@ -1073,14 +1387,6 @@ def build(history, target, sessions=None, calls=None, datasets=None, *, transfor
             except FileNotFoundError:
                 catalog_groups = []
         pages.catalog(catalog_groups)
-    sessions = history.sessions if sessions is None else sessions
-    groups = history.outside
-    if calls is not None:
-        chosen = {call['number'] for call in calls}
-        groups = [[call for call in group if call['number'] in chosen] for group in groups]
-        groups = [group for group in groups if group]
-    sessions = list(sessions)
-    groups = list(enumerate(groups, 1))
     if pages.wants('/'):
         pages.home(sessions, groups)
     parents = {}
@@ -1094,7 +1400,7 @@ def build(history, target, sessions=None, calls=None, datasets=None, *, transfor
         if under(address):
             pages.outside(address, index, group)
         parents.update({call['number']: ('Calls outside a session', address) for call in group})
-    for call in history.calls if calls is None else calls:
+    for call in chosen_calls:
         number = call['number']
         if under(_call_page(number)):
             pages.call(call, parents.get(number, ('Sessions', '/')))
@@ -1331,15 +1637,29 @@ def command(args):
     # A copied project can retain both its hic/ history and linked result files beside it.
     if not (work / 'RUNLOG.md').exists() and (work / 'hic' / 'RUNLOG.md').is_file():
         work = (work / 'hic').resolve()
+    public = bool(getattr(args, 'public', False))
+    selected_specs = list(getattr(args, 'session', None) or ())
+    max_asset_kb = getattr(args, 'max_asset_kb', None)
+    if not args.build and (public or selected_specs or max_asset_kb is not None):
+        raise ValueError('--public, --session and --max-asset-kb require --build DIRECTORY')
+    if max_asset_kb is not None and max_asset_kb < 0:
+        raise ValueError('--max-asset-kb must be 0 or greater')
     if args.build:
         target = Path(args.build).resolve()
         if target == work:
             raise ValueError('the build destination must differ from the work folder')
+        history = History(work, artifact_root)
+        sessions = _select_sessions(history, selected_specs) if selected_specs else None
+        if sessions is not None:
+            selected_nums = {c['number'] for s in sessions for c in s['items']}
+            calls = [c for c in history.calls if c['number'] in selected_nums]
+        else:
+            calls = None
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='.hic-ui-', dir=target.parent) as scratch:
             staging = Path(scratch) / 'site'
             staging.mkdir()
-            build(History(work, artifact_root), staging)
+            build(history, staging, sessions=sessions, calls=calls, public=public, max_asset_kb=max_asset_kb)
             os.replace(staging, target)
         print(target / 'index.html')
     else:

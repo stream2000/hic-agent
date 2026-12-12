@@ -33,9 +33,10 @@ server unless the agent opens one.
 **Can I use a local model?** Yes: HiCAgent does not choose the model. Point your coding agent at the model you run
 (for example Codex with a local OpenAI-compatible endpoint), or give `hic ask --model`.
 
-**How much disk does it take?** The code is about 35 MB. Images, genome files and results grow with use: about 5.3 GB
-after the compartment comparison of the [example maps](your-data.md#example-data) in the light edition. `hic doctor --disk` shows what each part takes; `hic clean --dry-run` shows how
-much `hic clean` can free (only what `hic` fetched and can fetch again).
+**How much disk does it take?** The code is about 35 MB. Images, genome files, and results grow with use: in the light
+edition, the compartment comparison of the [example maps](your-data.md#example-data) downloads 3.7 GB (0.4 GB maps +
+3.3 GB images and references) and takes about 5.3 GB on disk once unpacked and computed. `hic doctor --disk` shows usage
+by folder; `hic clean --dry-run` shows what `hic clean` can safely remove (only what `hic` fetched and can fetch again).
 
 **Do I need tmux or screen?** For long analyses on a server you reach by ssh, yes: start your agent inside `tmux`
 or `screen`, so that a dropped connection does not end the conversation. A `hic` call itself runs in a process of
@@ -239,7 +240,7 @@ claude mcp remove --scope user hicagent
 
 ///
 
-/// details | The agent cannot read a file on the server ("The run environment could not access ...")
+/// details | The agent cannot read a file on the server
 
 Your laptop's agent reads nothing on the server by itself. Ask it to hand the question over with the file: "Give my
 sample sheet /data/project/samples.tsv to the agent on the server with the question". The server's agent reads it as
@@ -249,18 +250,16 @@ it is. Tables of a finished call come back through the agent, or in the session'
 
 /// details | My question waits: "Waiting in the queue: 2 queued question(s) before it ..."
 
-By default `hic serve` starts every question when it is submitted. A queue exists only when the server's owner set a
-limit (`serve_max_jobs`); then the reply and the session page say how many questions it waits behind and how many run,
-and it starts by itself when one ends. The owner lifts the limit with `hic settings set serve_max_jobs 0 --reason "..."`.
+Queuing happens only when the server owner sets a concurrency limit (`serve_max_jobs`); your question starts
+automatically when a slot opens. The owner can lift it with `hic settings set serve_max_jobs 0 --reason "..."`
+([Settings](serve.md#settings)).
 
 ///
 
 /// details | Other people on the server can reach my `hic serve`
 
-It listens on 127.0.0.1, which every account logged in to the server can reach, not only your tunnel, and the agent
-that answers a handed-over question runs as you, with your rights on the server: whoever reaches it can have that agent
-read or change what your account can. On a machine you share, start it with a password: `hic serve --auth
-USER:PASSWORD` ([Start it](serve.md#start-it)).
+`hic serve` listens on `127.0.0.1`, which any local user on the server can reach, and runs handed-over agents under your
+account. On a shared machine, start it with `hic serve --auth USER:PASSWORD` ([Start it](serve.md#start-it)).
 
 ///
 
@@ -297,10 +296,8 @@ names no sample is refused with the sample names.
 /// details | The dataset list is full of names I do not recognise
     attrs: {id: dataset-names}
 
-On a shared `hic serve` everyone sees every dataset: there are no accounts. A question handed over with map files
-registers them under a name taken from their folders (for CustardPy output, the study folder above
-`CustardPyResults`, such as `GSE95015_Haarhuis`), or uses the dataset that already holds exactly those maps. Each
-dataset records the paths of its maps, so the agent can tell you which are yours. **Say to the agent:**
+A shared `hic serve` has no user accounts, so every registered dataset appears in one list ([Start it](serve.md#start-it)).
+Each dataset records its map paths, so ask the agent to find yours by folder. **Say to the agent:**
 
 ```text
 Which datasets hold my maps under /data/project? Register them as hap1_wapl if none does, and use that from now on.
@@ -396,10 +393,10 @@ figures); each session's folder, `hic/sessions/<id>/`, has a README of what is w
 
 /// details | The session page has no figures
 
-Each call draws the library's figure of its analysis when it ends: it is on the call's page and in the session's
-Figures as soon as the call ends. The overview's figures, with what to look for in each, come with the report, made
-when the agent records its answer: reload the page after the answer; if the agent did not record one, ask it to. A
-call with no figure ran an analysis the library draws none for (`hic figure list` names those it draws).
+Each call's library figure appears on its call page and in the session's **Figures** tab as soon as the call finishes.
+Active session pages update in place and switch to **Overview** once the run finishes, showing the agent's inline
+figures plus **More figures of this session** with source labels (library call, agent script, or added by the agent). A
+call with no figure ran an analysis that has no built-in plot (`hic figure list` lists those that draw one).
 
 ///
 

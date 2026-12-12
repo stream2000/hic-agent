@@ -15,6 +15,9 @@
   work-folder paths. Routes use `/`, `/sessions/<id>` (`/figures`, `/log`, `/files`, `.zip`), `/calls/<n>`,
   `/datasets`, `/analyses`, and `/settings`, with short `/<id>` redirects; offline exports keep relative links.
   Restarting `hic serve` preserves queued, paused, and asking runs.
+- **Public static UI export**: `hic ui --build --public [--session ID ...] [--max-asset-kb N]` writes a clean static
+  site for selected sessions without local paths, server commands, credentials, cost/submitter metadata, unreferenced
+  datasets, or oversized job tables.
 - **Latest channel and versioned docs**: `/latest/install.sh` tracks `dev`, and the documentation site serves both the
   tagged stable release (`/docs/`) and `latest` (`/latest/docs/`) via a version selector.
 
@@ -151,9 +154,6 @@ a colleague.
   (`codex --sandbox danger-full-access`); `hic doctor` and the FAQ say so. The Codex rules file
   (`~/.codex/rules/hicagent.rules`) is no longer written; `hic setup agents` (the installer runs it) removes the one an
   earlier version wrote. A `hic serve` profile that still sets `own_code` is refused with a line that says to remove it.
-
-- **From a trial with CustardPy users.** An agent whose own sandbox stops `hic` says what access it needs instead of
-  redoing the analysis. `hic serve` runs as many questions at a time as the machine has 16-core shares (at
 - **One place for a session's figures and tables; the answer shown as written.** When a call of a session ends, its
   figures and the tables its page names are placed in the session's `figures/` and `tables/` (hard links, named
   `call-<n>-…`); the agent's own are written there, and pictures or tables its answer names from elsewhere join them
@@ -171,10 +171,8 @@ a colleague.
   so its pictures show (they were all missing under `hic serve`). A call's result page is placed in the session's
   `calls/` when the call ends and the report links it there, so the zip holds it once; "More figures" lists only the
   figures the answer does not show; and `hic compare` links its measure's figure rather than drawing the same one again.
-- **From a trial with CustardPy users.** Codex runs hic's analysis commands without asking and outside its sandbox:
-  `hic setup agents` writes `~/.codex/rules/hicagent.rules` from the same list the Claude Code skill allows (the
-  sandbox mode and approval setting are not changed); an agent whose own sandbox stops `hic` says what access it needs
-  instead of redoing the analysis. `hic serve` runs as many questions at a time as the machine has 16-core shares (at
+- **From a trial with CustardPy users.** An agent whose own sandbox stops `hic` says what access it needs instead of
+  redoing the analysis. `hic serve` runs as many questions at a time as the machine has 16-core shares (at
   least 2; `serve_max_jobs` still wins), a queued question's reply and page say what it waits behind, and the links
   in its replies use the address the agent reached it at, so a tunnel on another port needs no `serve_public_url`.
   `hic register` prints a proposed `--condition … --replicate …` line when sample names read as replicates

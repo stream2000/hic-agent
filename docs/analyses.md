@@ -82,7 +82,7 @@ $ hic describe compartment_comparison
 compartment_comparison [query]: A/B compartments compared between conditions, both questions in one call (switching and segregation)
   Answers: How A/B compartments differ between two conditions end to end: which bins switch and whether more than the samples show between themselves (compartment_switching), and how strongly A and B segregate, with the contact change by class pair (compartment_segregation), in one call.
   Not for: One of the two questions alone (compartment_switching, compartment_segregation: fewer steps), subcompartments (subcompartment_profile), … or a gain of long-range cis contacts between conditions, which is a distance-decay reading, not a compartment one (decay_ratio: each map's cis share per distance band).
-  Steps: compartment_eigenvector, compartment_baseline, compartment_split_half, e1_concordance, compartment_profiles, ab_contact_ratio, compartment_strength, class_contact_change, compare
+  Steps: compartment_eigenvector, compartment_baseline, compartment_split_half, e1_concordance, compartment_profiles, compartment_quartile_classes, ab_contact_ratio, compartment_strength, class_contact_change, compare
 ```
 
 `hic describe <name> --detail` is the definition page: every parameter with its default, its source and the

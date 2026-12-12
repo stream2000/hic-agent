@@ -38,15 +38,15 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 | `hic register <name> <files, folders or URLs>...` | record which `.mcool`, `.cool` or `.hic` contact map (a file where it is, the maps under a folder, one a sample, or a public URL) is which sample, condition and replicate, as one dataset (from a CustardPy sample folder also its QC and loop calls); the same files again update it | `hic register huvec CustardPyResults/Cooler_hg38 --replicates biological` |
 | `hic register <name> --check` | check a dataset file against its files | `hic register rad21 --check` |
 | `hic datasets` | the datasets | `hic datasets` |
-| `hic samples <dataset> [--depth]` | samples with condition, unit (independent biological replicate), pairs, resolutions; `--depth` adds contacts and map resolution | `hic samples demo_rad21 --depth` |
+| `hic samples <dataset> [--depth] [--detail]` | samples with condition, unit (independent biological replicate), pairs, resolutions; `--depth` adds contacts and map resolution, `--detail` prints each feature file's path | `hic samples demo_rad21 --depth` |
 
 ## Ask an agent
 
 | Command | What it does | Example |
 |---|---|---|
-| `hic ask "<question>" [--headless]` | answer with your coding agent, recorded as a session; `--data` takes files or a dataset, `--agent` auto, claude or codex; `--headless` runs to the end with no questions and puts the analysis process first on the page (default interactive: figures for a reader) | `hic ask "Do TAD boundaries weaken after auxin?" --data demo_rad21` |
+| `hic ask "<question>" [--headless]` | answer with your coding agent, recorded as a session; `--data` takes files or a dataset, `--agent` auto, claude or codex, `--model` chooses the model; `--headless` runs to the end with no questions (default interactive: figures for a reader) | `hic ask "Do TAD boundaries weaken after auxin?" --data demo_rad21` |
 | `hic session start`, `ask`, `answer` | in an agent's own chat: record the question, the calls and the answer as a session | `hic session start "Do loops change?"` |
-| `hic serve` | the service on the machine with the data: Submit page, result pages, queue of headless agents, MCP endpoint for the app on your laptop; `--print-mcp-config` prints the tunnel and the lines that register it | `hic serve --print-mcp-config` |
+| `hic serve` | the service on the machine with the data: Submit page, result pages, queue of headless agents, MCP endpoint for the app on your laptop; takes `--port`, `--bind`, `--auth USER:PASSWORD`, `--max-jobs N`, and `--print-mcp-config` (prints the tunnel and registration lines) | `hic serve --print-mcp-config` |
 
 ## Come back to a run
 
@@ -54,12 +54,12 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 |---|---|---|
 | `hic` | the last session or call, and the commands to go on | `hic` |
 | `hic history [-n 20] [--session ID \| --all]` | your own session (a headless run's, or the open question of a chat) and one line per call of it; outside a session, or with `--all`, one line per session and call, in local time | `hic history --all` |
-| `hic ui` | the history in the browser: questions, calls, result pages, figures | `hic ui --port 8765` |
+| `hic ui [--port N] [--work DIR] [--build DIR]` | the history in the browser: questions, calls, result pages, figures; `--build` writes a static site (`--public`, `--session ID`, `--max-asset-kb N` for shareable public pages) | `hic ui --port 8765` |
 | `hic problems [--session ID \| --all]` | every problem of your session's calls, once (outside a session, or with `--all`: the whole work folder's, `PROBLEMS.md`) | `hic problems` |
 | `hic ledger [kind] [--json]` | the call log: everything computed in this project's `./hic` | `hic ledger --json` |
-| `hic methods [<session>] [--bib]` | a methods section drafted from the call log of that run | `hic methods --bib` |
+| `hic methods [<session or call>] [--bib]` | a methods section drafted from the call log of that run | `hic methods --bib` |
 | `hic report <session> [--public]` | the report of a session as one page; made already when a session ends and each time an agent records its answer | `hic report last --public` |
-| `hic export <session> <folder> [--zip]` | a standalone package (the export bundle) that reruns and verifies the run without the agent | `hic export 20261210-095925-b6d8 bundle --zip` |
+| `hic export <session or work folder> <folder> [--zip]` | a standalone package (the export bundle) that reruns and verifies the run without the agent | `hic export 20261210-095925-b6d8 bundle --zip` |
 | `hic figure list`, `render <name> <call>...` | the library's figures: which measure each draws from; draw one from calls (several calls of one measure in one figure, such as six loci side by side). In `hic serve` and `hic ask` each call's figure is drawn when it ends | `hic figure render region_tracks 3 4 5 6 7 8` |
 
 ## Settings and setup
@@ -70,7 +70,8 @@ Parameter values are read as YAML: `resolution=100000`, `chroms=[chr1,chr6]`.
 | `hic version` (or `hic --version`) | hicrun's version and commit, the first line of `hic doctor` | `hic --version` |
 | `hic guide` | the usage guide your agent reads (the skill holds the same text) | `hic guide` |
 | `hic settings` | runtime settings and laboratory defaults, with who changed each and why | `hic settings` |
-| `hic settings set <key> <value>` | change a setting or a laboratory default; `--reason "..."` is required | `hic settings set prefer_light_images false --reason "full edition"` |
+| `hic settings set <key> <value>`, `unset <key>` | change or clear a setting or laboratory default; `--reason "..."` is required | `hic settings set prefer_light_images false --reason "full edition"` |
+| `hic settings history [<key>]` | every settings change, newest first (when, who, from, to, reason) | `hic settings history` |
 | `hic settings parameters [<name>]` | the parameters a laboratory default can be set for | `hic settings parameters loop_strength` |
 | `hic setup images [<names>] [--all]` | fetch the container images now (else on first use) | `hic setup images --all` |
 | `hic setup references <assembly>` | prepare an assembly's genome files now (hg38, hg19, mm10, mm39) | `hic setup references hg38` |

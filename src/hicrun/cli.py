@@ -352,6 +352,15 @@ def _main(argv):
                    'settings changed it; when it is in use, the next free one, said on the first line); on a remote '
                    'machine forward it: ssh -L 8765:localhost:8765 <host>')
     p.add_argument('--build', metavar='DIRECTORY', help='write a static site to DIRECTORY instead of serving it')
+    p.add_argument('--public', action='store_true', help='with --build: strip local paths, server commands, '
+                   'credentials, cost, profile/submitter metadata, log file listings, internal thoughts and '
+                   'unreferenced datasets for public hosting')
+    p.add_argument('--session', action='append', default=[], metavar='ID',
+                   help='with --build: include only this session (repeatable; full ID or unique suffix/prefix), its '
+                   'calls and its datasets')
+    p.add_argument('--max-asset-kb', type=int, default=None, metavar='KB',
+                   help='with --build: skip copying non-figure assets larger than KB kilobytes (preview tables stay; '
+                   '0 = unlimited; default 512 with --public)')
     p = sub.add_parser('export', help='bundle a session or work folder for checked replay')
     p.add_argument('source', metavar='SESSION_OR_WORK', help='a session id (hic history lists them) or a work folder')
     p.add_argument('output', metavar='DIRECTORY', help='a new folder for the bundle (reproduce.sh, verify.sh, ...)')
