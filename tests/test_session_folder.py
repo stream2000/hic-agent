@@ -154,3 +154,19 @@ def test_hic_submit_passes_the_model_and_refuses_the_retired_own_code(queue_env)
     assert not failed and spec['profile']['model'] == 'other-model'
     text, failed = call('hic_submit', question='q', own_code='host')
     assert failed and 'unknown parameter own_code' in text
+
+
+def test_each_figure_says_where_it_came_from_a_call_a_copy_of_one_a_script_or_nothing_recorded(tmp_path):
+    folder = tmp_path / 'sessions' / 's1'
+    (folder / 'figures').mkdir(parents=True)
+    (folder / 'scripts').mkdir()
+    (folder / 'figures' / 'call-9-pileup.png').write_bytes(b'\x89PNG call nine')
+    (folder / 'figures' / 'lib_pileup.png').write_bytes(b'\x89PNG call nine')          # the agent's copy
+    (folder / 'figures' / 'summary.png').write_bytes(b'\x89PNG drawn')
+    (folder / 'figures' / 'other.png').write_bytes(b'\x89PNG other')
+    (folder / 'scripts' / 'plot.py').write_text("plt.savefig('figures/summary.png')\n")
+    found = session_folder.origins(tmp_path, {'id': 's1', 'directory': folder})
+    assert found['figures/call-9-pileup.png'] == ('call', 9, '')
+    assert found['figures/lib_pileup.png'] == ('call', 9, 'copy')
+    assert found['figures/summary.png'][:2] == ('script', 'scripts/plot.py')
+    assert found['figures/other.png'] == ('agent', '', '')

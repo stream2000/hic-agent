@@ -112,7 +112,7 @@ def submit_page(pages, notice='', form=None):
                 + '<label>Parameters to fix for this run<textarea name="parameters" rows="3" placeholder="boundary_comparison.window=200000">'
                 + escape(form.get('parameters', '')) + '</textarea></label>'
                 '<p class="meta">One per line, <code>measure-or-query.parameter=value</code>; only parameters a laboratory may '
-                'set (<a href="settings-parameters.html">the list, with what each decision does</a>). Left empty, every '
+                'set (<a href="/settings/parameters">the list, with what each decision does</a>). Left empty, every '
                 'parameter keeps its definition\'s default and nothing is added to what the agent sees.</p></details>')
     notice_html = f'<p class="fail">{escape(notice)}</p>' if notice else ''
     body = f'''{notice_html}<form method="post" action="/submit" class="form">
@@ -136,7 +136,7 @@ def follow_up_page(pages, form, notice=''):
     notice_html = f'<p class="fail">{escape(notice)}</p>' if notice else ''
     body = f'''{notice_html}<form method="post" action="/submit" class="form">
 <input type="hidden" name="session" value="{escape(form.get("session", ""))}">
-<p class="meta">A follow-up to <a href="session-{quote(form.get("session", ""))}.html">{escape(record.get("question") or form.get("session", ""))}</a>:
+<p class="meta">A follow-up to <a href="/sessions/{quote(form.get("session", ""))}">{escape(record.get("question") or form.get("session", ""))}</a>:
 the same agent goes on from where it ended, with the same data, and the answer joins that session's page.</p>
 <label>Question<textarea name="question" required rows="5">{escape(form.get("question", ""))}</textarea></label>
 <button type="submit" class="primary">Submit</button>
@@ -221,7 +221,7 @@ class App:
             except ValueError as exc:
                 self._send(handler, 400, str(exc), 'text/plain; charset=utf-8')
                 return True
-            self._send(handler, 303, '', headers=[('Location', f'/session-{quote(form.get("id", ""))}.html')])
+            self._send(handler, 303, '', headers=[('Location', f'/sessions/{quote(form.get("id", ""))}')])
             return True
         items = [form.get('data', '')] + form.get('files', '').split()
         if form.get('session'):         # a follow-up to a finished job: the same conversation, the same page
@@ -230,7 +230,7 @@ class App:
             except ValueError as exc:
                 self._send(handler, 400, follow_up_page(self.pages(), form, str(exc)))
                 return True
-            self._send(handler, 303, '', headers=[('Location', f'/session-{quote(sid)}.html')])
+            self._send(handler, 303, '', headers=[('Location', f'/sessions/{quote(sid)}')])
             return True
         try:
             sid = jobs.submit(form.get('question', ''), items, form.get('profile') or None, via='web',
@@ -241,5 +241,5 @@ class App:
         except ValueError as exc:
             self._send(handler, 400, submit_page(self.pages(), str(exc), form))
             return True
-        self._send(handler, 303, '', headers=[('Location', f'/session-{quote(sid)}.html')])
+        self._send(handler, 303, '', headers=[('Location', f'/sessions/{quote(sid)}')])
         return True

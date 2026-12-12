@@ -15,6 +15,9 @@ a few seconds.
 curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
 ```
 
+This line installs the last tagged version. The same line with `/latest/install.sh` installs the newest commit of the
+`dev` branch instead; rerunning whichever line you used upgrades along the same track.
+
 You need an ordinary user account and a container engine (Apptainer, Docker or Podman); with none, the installer
 prints the one command that installs Apptainer in your home. Everything goes into your home (`~/.hicagent/` and the
 command `~/.local/bin/hic`); the analysis software is in container images, each downloaded the first time a job needs

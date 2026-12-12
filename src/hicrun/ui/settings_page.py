@@ -11,11 +11,11 @@ from hicrun import catalog, settings
 from hicrun.describe import _param_lines
 from hicrun.ui.shell import Head
 
-BACK = re.compile(r'settings[\w%.-]*\.html(#[\w%.-]*)?')      # where a form returns to: one of these pages
+BACK = re.compile(r'/settings(/[\w%.-]+)*(#[\w%.-]*)?')      # where a form returns to: one of these pages
 
 
 def asset_page(name):
-    return 'settings-asset-' + quote(name, safe='') + '.html'
+    return '/settings/analyses/' + quote(name, safe='')
 
 
 def _shown(value):
@@ -57,8 +57,8 @@ def _changes(rows):
             f'<th>Reason</th></tr>{body}</table></div>')
 
 
-TABS = (('Runtime', 'settings.html', None), ('Measure parameters', 'settings-parameters.html', None),
-        ('History', 'settings-history.html', None))
+TABS = (('Runtime', '/settings', None), ('Measure parameters', '/settings/parameters', None),
+        ('History', '/settings/history', None))
 
 
 def _head(title, tab, crumbs=()):
@@ -80,7 +80,7 @@ def runtime(pages, token):
         out.append(f'<article class="panel" id="{escape(r["key"])}"><div class="heading"><h3><code>{escape(r["key"])}'
                    f'</code> = {escape(_shown(r["value"]) or "(empty)")}</h3><span class="meta">{_source(r)}</span></div>'
                    f'<p class="meta">{escape(r["help"])} Default: {escape(_shown(r["default"]) or "(empty)")}.{env}</p>'
-                   + warn + _form(token, r['key'], f'settings.html#{r["key"]}', r['value'], r['choices'],
+                   + warn + _form(token, r['key'], f'/settings#{r["key"]}', r['value'], r['choices'],
                                   unset=r['source'] == 'settings database') + '</article>')
     out.append('</section><section><h2>Set in the config file</h2><div><p class="meta">Folders and the '
                'engine are written by <code>hic setup config --set key=value</code> (or their environment '
@@ -105,11 +105,11 @@ def runtime(pages, token):
         out.append('</table></div>')
     else:
         out.append('<p class="meta">None: every call reads the defaults of the definitions.</p>')
-    out.append('<p><a href="settings-parameters.html">Measure and query parameters a laboratory may set</a></p>'
+    out.append('<p><a href="/settings/parameters">Measure and query parameters a laboratory may set</a></p>'
                '</div></section><section><h2>Recent changes</h2><div>'
-               + _changes(settings.history(limit=8)) + '<p><a href="settings-history.html">Full history</a></p>'
+               + _changes(settings.history(limit=8)) + '<p><a href="/settings/history">Full history</a></p>'
                '</div></section>')
-    pages.page('settings.html', _head('Settings', 'settings.html'), ''.join(out))
+    pages.page('/settings', _head('Settings', '/settings'), ''.join(out))
 
 
 def parameters(pages, token):
@@ -134,7 +134,7 @@ def parameters(pages, token):
                    f'<td>{labs or ""}</td></tr>')
         asset_settings(pages, token, asset, items)
     out.append('</table></div></div>')
-    pages.page('settings-parameters.html', _head('Settings', 'settings-parameters.html'), ''.join(out))
+    pages.page('/settings/parameters', _head('Settings', '/settings/parameters'), ''.join(out))
 
 
 def asset_settings(pages, token, asset, items):
@@ -182,8 +182,8 @@ def asset_settings(pages, token, asset, items):
         out.append('<section><h2>Set on each call</h2><p>'
                    + ', '.join(f'<code>{escape(q)}</code>' for q in question)
                    + ' (level question: the caller chooses them for the question)</p></section>')
-    pages.page(asset_page(asset), _head(asset, '', (('Settings', 'settings.html'),
-                                                    ('Measure parameters', 'settings-parameters.html'))), ''.join(out))
+    pages.page(asset_page(asset), _head(asset, '', (('Settings', '/settings'),
+                                                    ('Measure parameters', '/settings/parameters'))), ''.join(out))
 
 
 def _status(text):
@@ -191,7 +191,7 @@ def _status(text):
 
 
 def history(pages):
-    pages.page('settings-history.html', _head('Settings', 'settings-history.html'), _order() + _changes(settings.history()))
+    pages.page('/settings/history', _head('Settings', '/settings/history'), _order() + _changes(settings.history()))
 
 
 def build(pages, token):

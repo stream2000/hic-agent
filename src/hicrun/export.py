@@ -449,7 +449,7 @@ def _session_folder(bundle, session, target):
             shutil.copyfile(path, destination)
     pages = 'results/' if target == bundle.target else '../../results/'
     return redact(session_folder.readme(bundle.work, session, session['items'],
-                                        lambda call: f'{pages}call-{call["number"]}.html'))
+                                        lambda call: f'{pages}calls/{call["number"]}/index.html'))
 
 
 def _scripts(bundle):
@@ -482,8 +482,9 @@ def _readme(bundle, environment, session=''):
     assets, core = environment['assets_commit'], environment['core_commit']
     text = (session + '\n## The bundle\n\n' if session else '# HiCAgent run bundle\n\n') + f"""\
 Open [results/index.html](results/index.html) for questions, answers, calls, flagged problems, tables and figures.
-The calls' tables are in `results/files/`, each named `call-<number>-<analysis>-<sample>-<table>` (a table of the
-call's own folder: `call-<number>-<its name>`), as on the call's Tables tab (`results/call-<number>-tables.html`).
+The files the pages show are beside them at their paths in the work folder (`results/sessions/<id>/figures/`, a call's
+folder, its jobs' `out/`); a call's Tables tab (`results/calls/<number>/tables/index.html`) lists its tables, each
+downloaded as `call-<number>-<analysis>-<sample>-<table>`.
 Replay reruns only registered recipe jobs. The result pages, agent answers and scripts document the original run. Local paths and recognizable
 credentials are masked in exported text.
 
@@ -583,7 +584,7 @@ def create(source, destination, *, zipped=False, quiet=False):
             'number': call['number'], 'kind': call['kind'], 'name': redact(call['name']), 'time': call['time'],
             'status': call['status'], 'dataset': redact(str(call['record'].get('dataset') or '')),
             'changed': _replace(call['record'].get('changed', {}), redact),
-            'ledger_id': call['record'].get('id'), 'result_page': f'results/call-{call["number"]}.html',
+            'ledger_id': call['record'].get('id'), 'result_page': f'results/calls/{call["number"]}/index.html',
         } for call in call_list])
         dump(staging / 'inputs.json', list(bundle.inputs.values()))
         dump(staging / 'replay.json', {'version': 1, 'jobs': bundle.jobs, 'gaps': list(dict.fromkeys(bundle.issues)),

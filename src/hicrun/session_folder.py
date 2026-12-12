@@ -292,6 +292,52 @@ def script_io(path, folder, work, listed, commands=()):
     return list(dict.fromkeys(reads)), list(dict.fromkeys(writes))
 
 
+def origins(work, session):
+    """{name in the session folder: (where it came from, what, more)} of its figures and tables, from the record:
+    ('call', n, '' or 'copy') for a call's (named call-<n>- when the call ended, or the same bytes as one: a copy the
+    agent made), ('script', its name, [what the script reads]) for what a script of the session writes (script_io),
+    ('agent', '', '') for one the agent put there with no script recorded. A reviewer checks the last two as they
+    would a colleague's own code."""
+    import hashlib
+    work, folder = Path(work), Path(session['directory'])
+    listed = files(folder)
+    kept = {name: path for name, path in listed.items() if name.split('/')[0] in ('figures', 'tables')}
+    out, by_bytes = {}, {}
+
+    def digest(path):
+        try:
+            return hashlib.sha1(path.read_bytes()).hexdigest()
+        except OSError:
+            return ''
+    def size(path):
+        try:
+            return path.stat().st_size
+        except OSError:
+            return -1
+    calls_ = {}
+    for name, path in kept.items():
+        if match := re.match(r'call-(\d+)-', Path(name).name):
+            out[name] = ('call', int(match[1]), '')
+            calls_.setdefault(size(path), []).append((path, int(match[1])))
+    from hicrun.ui.history import trajectory
+    commands = [value for what, value in trajectory(session, '') if what == 'command']
+    for name, path in listed.items():
+        if name.split('/')[0] == 'scripts' or (kind(path) == 'scripts' and name.split('/')[0] != 'report'
+                                                and not is_log(name)):
+            reads, writes = script_io(path, folder, work, listed, commands)
+            for made in writes:
+                out.setdefault(made, ('script', name, reads))
+    for name, path in kept.items():         # a copy of a call's file: the same bytes (read only where sizes match)
+        if name not in out:
+            same = calls_.get(size(path), [])
+            if same:
+                for other, n in same:
+                    by_bytes.setdefault(digest(other), n)
+            n = by_bytes.get(digest(path)) if same else None
+            out[name] = ('call', n, 'copy') if n else ('agent', '', '')
+    return out
+
+
 def _rerun(work, sid):
     from hicrun import calls
     return [shlex.join(['hic', *map(str, r['argv'])]) for r in calls.records(work)

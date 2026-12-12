@@ -109,7 +109,7 @@ def test_the_answer_is_shown_as_written_with_its_calls_marked_and_one_line_per_c
     site = work.parent / 'site'
     site.mkdir()
     build(History(work), site, datasets={}, catalog_groups=[])
-    page = (site / f'session-{record["id"]}.html').read_text()
+    page = (site / 'sessions' / record['id'] / 'index.html').read_text()
     answer = page.split('class="card answer"')[1].split('</section>')[0]
     assert 'Loops after knockdown' in page and '<h1>Loops after knockdown' not in answer     # its title is the page's
     order = [answer.index(s) for s in ('<h2>Loops</h2>', 'Loops are weaker', '<figure>', '<h3>What was done',
@@ -120,7 +120,9 @@ def test_the_answer_is_shown_as_written_with_its_calls_marked_and_one_line_per_c
     lines = page.split('class="calllines"')[1]
     assert all(f'id="call-{n}"' in lines for n in (1, 2, 3, 4))       # every call, one line each, nothing folded
     assert re.search(r'id="call-2".*?a, b \(d, hg38\).*?chr1 <span class="agent">\(set by the agent\)', lines, re.S)
-    assert 'failed</span>: stopped' in lines and 'Loops left out' in lines and 'In short' not in page
+    assert 'failed</span>: stopped' in lines and 'Loops left out' not in lines and 'In short' not in page
+    keep = page.split('id="keep"')[1].split('</section>')[0]            # each problem once, above the calls
+    assert '<b>Loops left out' in keep and '<b>One unit a condition' in keep and 'Failed' not in keep
 
 
 def test_a_session_of_calls_without_an_answer_shows_its_figures_and_calls_and_says_nothing_was_stopped(work):
@@ -136,7 +138,7 @@ def test_a_session_of_calls_without_an_answer_shows_its_figures_and_calls_and_sa
     site = work.parent / 'site'
     site.mkdir()
     build(History(work), site, datasets={}, catalog_groups=[])
-    page = (site / f'session-{record["id"]}.html').read_text()
+    page = (site / 'sessions' / record['id'] / 'index.html').read_text()
     assert 'stopped before an answer' not in page and '<details open><summary>Figures (1)' in page
     assert 'id="call-1"' in page
 
@@ -257,7 +259,7 @@ def test_the_served_report_and_every_image_it_links_are_found(work, monkeypatch)
     while 'it' not in server:
         assert thread.is_alive()
     base = f'http://127.0.0.1:{server["it"].server_port}/'
-    page = urllib.request.urlopen(base + f'session-{record["id"]}.html').read().decode()
+    page = urllib.request.urlopen(base + f'{record["id"]}').read().decode()
     href = re.search(r'href="([^"]*report\.html)"', page)[1]
     served = urllib.request.urlopen(base + href).read().decode()
     sources = re.findall(r'<img [^>]*src="([^"]+)"', served)

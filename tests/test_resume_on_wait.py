@@ -286,3 +286,26 @@ def test_the_agent_texts_give_cores_as_a_word(tmp_path):
     from hicrun.setup import agents
     assert 'HICRUN_CORES' not in config.cores_text(4) and 'cores=<n>' in config.cores_text(4)
     assert 'figure' in agents.ANALYSIS_COMMANDS and 'Bash(hic figure *)' in agents.skill_text()
+
+
+def test_a_server_started_again_keeps_the_runs_going_and_fails_one_that_ended_without_its_end(queue_env, monkeypatch):  # noqa: F811
+    """The agents run in sessions of their own and the queue reads the records each time, so a queue started again
+    (hic serve restarted) leaves a run that goes on as it is, and fails one on this host whose process is gone."""
+    import subprocess
+    gone = subprocess.Popen(['true'])
+    gone.wait()
+    states = {}
+    for name, pid, host in (('going', os.getpid(), os.uname().nodename), ('gone', gone.pid, os.uname().nodename),
+                            ('elsewhere', gone.pid, 'another-host')):
+        sid = jobs.submit(name, [], None)
+        folder = queue_env / 'sessions' / sid
+        record = json.loads((folder / 'session.json').read_text())
+        record.update(status='running', pid=pid, host=host)
+        ask.write_session(folder, record)
+        states[name] = sid
+    monkeypatch.setattr(jobs.subprocess, 'Popen', lambda *a, **k: (_ for _ in ()).throw(AssertionError('no launch')))
+    jobs.Queue().tick()                     # a new queue: no child of its own
+    saved = {name: json.loads((queue_env / 'sessions' / sid / 'session.json').read_text()) for name, sid in states.items()}
+    assert saved['going']['status'] == 'running'
+    assert saved['gone']['status'] == 'failed' and 'without recording an end' in saved['gone']['error']
+    assert saved['elsewhere']['status'] == 'running'          # another host's run is not judged here

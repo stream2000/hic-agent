@@ -128,8 +128,10 @@ def _samples(record):
 
 
 def inputs(call):
-    """The calls whose results this one read, from its RESULT.md (`from call 7`, `run log line 9`)."""
-    path = call.get('path')
+    """The calls whose results this one read, from its RESULT.md (`from call 7`, `run log line 9`): the copy its
+    session kept when it ended (`page`) where there is one, since a later call with the same settings writes the
+    folder's page again."""
+    path = call.get('page') or call.get('path')
     try:
         text = path.read_text(encoding='utf-8', errors='replace') if path else ''
     except OSError:
@@ -284,6 +286,72 @@ def decisions(calls, session=None):
             group['calls'].append(call['number'])
     order = {'agent': 0, 'call': 0, 'job': 1, 'lab': 2, 'data': 3, 'rule': 4, 'default': 5}
     return sorted(groups.values(), key=lambda g: (order.get(g['who'], 9), g['of'] or '', g['param'] or ''))
+
+
+WHO = {'agent': 'the agent', 'call': 'on the call', 'lab': 'lab default', 'job': 'fixed for this run',
+       'data': 'from the data', 'rule': 'library rule', 'default': 'library default'}
+
+
+def value_said(key, value):
+    """A setting's value alone (its name is said beside it): 500 kb, all nuclear chromosomes, none."""
+    if value is None:
+        return 'none'
+    if isinstance(value, bool):
+        return 'on' if value else 'off'
+    if isinstance(value, (list, tuple)):
+        return ', '.join(map(str, value)) or 'none'
+    if key == 'region':
+        return region_text(value)
+    if key in BP and isinstance(value, (int, float)) and value >= 1000:
+        return bp(value)
+    return WORDS.get(str(value), str(value))
+
+
+def choices(calls, session=None):
+    """Each choice the calls rest on, once, as a reviewer reads it: [{of, param, value, who, decision, calls}]. What
+    the caller set (the agent, in a session an agent ran) comes first, then the library's rules and what the data
+    decided, then the library's defaults; `decision` is the first sentence of the definition's own `decision:` (what
+    the other value does), where the definition has one."""
+    ds = decisions(calls, session)
+    said = {(g['of'], g['param']): g['decision'] for g in ds if g['decision']}
+    caller = 'agent' if str((session or {}).get('agent') or '') in AGENTS else 'call'
+    rows = {}
+    for call in calls:
+        record = call.get('record') or {}
+        params = record.get('params') or {}
+        changed = dict(record.get('changed') or {})
+        if all(k in changed for k in ('chrom', 'start', 'end')):
+            changed = {k: v for k, v in changed.items() if k not in ('chrom', 'start', 'end')}
+            params = dict(params, region=f'{params.get("chrom")}:{params.get("start")}-{params.get("end")}')
+            changed['region'] = {}
+        for key, entry in changed.items():
+            if key in DISPLAY or key.startswith('_'):
+                continue
+            value = params.get(key, entry.get('value') if isinstance(entry, dict) else entry)
+            lab = (entry.get('lab_default') or {}) if isinstance(entry, dict) else {}
+            who = ('job' if settings.JOB_REASON in str(lab.get('reason') or '') else 'lab') if lab else caller
+            row = rows.setdefault((call['name'], key, repr(value), who), {
+                'of': call['name'], 'param': key, 'value': value_said(key, value), 'who': who,
+                'decision': first_sentence(said.get((call['name'], key), '')), 'calls': []})
+            row['calls'].append(call['number'])
+    set_here = {(r['of'], r['param']) for r in rows.values()}
+    for g in ds:
+        if (g['of'], g['param']) in set_here:
+            continue
+        value = rule_said(g) if g['who'] == 'rule' else value_said(g['param'], g['value'])
+        row = rows.setdefault((g['of'], g['param'], value, g['who']), {
+            'of': g['of'], 'param': g['param'], 'value': value, 'who': g['who'],
+            'decision': first_sentence(g['decision']), 'calls': []})
+        row['calls'] += g['calls']
+    order = {'agent': 0, 'call': 0, 'lab': 1, 'job': 1, 'data': 2, 'rule': 2, 'default': 3}
+    for row in rows.values():
+        row['calls'] = sorted(set(row['calls']))
+    return sorted(rows.values(), key=lambda r: (order.get(r['who'], 9), r['of'] or '', r['param'] or ''))
+
+
+def keep_in_mind(calls):
+    """The problems of the calls a reviewer keeps in mind, once each (care), a failure left out (said by its status)."""
+    return [e for e in care(calls) if e['kind'] != 'failed jobs']
 
 
 def first_sentence(text):

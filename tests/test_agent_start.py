@@ -111,7 +111,7 @@ def test_a_run_that_ends_at_its_start_needs_action_on_its_page_and_over_mcp(tmp_
     site = tmp_path / 'site'
     site.mkdir()
     ui.build(history.History(tmp_path), site, datasets={}, catalog_groups=[], submit=True)
-    page = (site / f'session-{sid}.html').read_text()
+    page = (site / 'sessions' / sid / 'index.html').read_text()
     assert 'needs action</span>' in page and 'then press Run again.' in page
 
 

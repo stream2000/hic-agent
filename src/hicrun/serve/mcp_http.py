@@ -218,7 +218,7 @@ def call(name, args):
             place = jobs.waiting(sid)
             return (f'Job {sid} queued.' + (f' {jobs.waiting_text(place)}' if place else '')
                     + f' Read it with hic_job(session="{sid}", wait=50); the page will be at '
-                    f'{base_url()}/session-{sid}.html'), False
+                    f'{base_url()}/sessions/{sid}'), False
         if name == 'hic_run':
             return remote.run(args), False
         if name in ('hic_job', 'hic_cancel') and not (args.get('session') or args.get('id')):

@@ -1,10 +1,10 @@
 ---
 title: "安装"
 status: current
-source: "docs/install.md (git blob 90b7971393d4)"
+source: "docs/install.md (git blob d678e85a629b)"
 ---
 
-> 中文镜像，以英文原文 `docs/install.md` 为准（git blob 90b7971393d4，2026-12-11 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
+> 中文镜像，以英文原文 `docs/install.md` 为准（git blob d678e85a629b，2026-12-12 翻译）。原文改了，这份同一个提交跟着改；`python3 scripts/docs/zh_status.py` 列出过期的镜像。
 
 # 安装
 
@@ -15,6 +15,8 @@ source: "docs/install.md (git blob 90b7971393d4)"
 ```sh
 curl -fsSL https://hicagent.japaneast.cloudapp.azure.com/install.sh | bash
 ```
+
+这一行装的是最近打了标签的版本。把它换成 `/latest/install.sh` 的同一行，装的是 `dev` 分支最新的提交；重跑你当初用的那一行，就沿着同一条线升级。
 
 要一个普通用户账号和一个容器引擎（Apptainer、Docker 或 Podman）；没有引擎时，安装程序打印把 Apptainer 装进你 home 的那条命令。所有东西都装进你的 home（`~/.hicagent/` 和命令 `~/.local/bin/hic`）；分析软件在容器镜像里，某个作业第一次用到时才下载。安装程序把 HiCAgent 技能链接进它找到的编码 agent，检查这台机器，最后给出下一步：
 
